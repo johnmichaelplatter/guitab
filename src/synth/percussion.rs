@@ -112,6 +112,20 @@ fn soft_ceiling_085(x: f32) -> f32 {
     }
 }
 
+/// Transparent C1-continuous soft-limiter for the inside of `DispersionLoop`:
+/// exact `1.0x` linear identity (`y == x`) for `|x| <= 0.72` so quiet sustain tails suffer
+/// zero per-pass attenuation, smoothly saturating above `0.72` toward ceiling `0.98`.
+#[inline(always)]
+fn loop_soft_limit_072(x: f32) -> f32 {
+    let ax = x.abs();
+    if ax <= 0.72 {
+        x
+    } else {
+        let excess = (ax - 0.72) * (1.0 / 0.26);
+        (0.72 + 0.26 * tanh_pade(excess)).copysign(x)
+    }
+}
+
 /// Allocates a zeroed `Box<[f32; N]>` directly on the heap without staging on the stack.
 fn alloc_box_array<const N: usize>() -> Box<[f32; N]> {
     match vec![0.0_f32; N].into_boxed_slice().try_into() {
@@ -159,9 +173,11 @@ fn read_hermite_ring<const N: usize>(
 
 /// Stage 1: Self-Feeding Dispersion Loop for Rides and Crashes/Splash/China.
 ///
-/// Sums `exc_in + delayed * eff_fb` upfront so Pass 0 immediately traverses
-/// `3-Stage All-Pass -> Slow Vibrato -> Clean Hermite Self-PM -> DC Blocker -> Soft Limiter`,
-/// writing the processed wash to `base_buf` and feeding Stage 2 wet-only comb banks.
+/// Sums `exc_in + delayed * eff_fb` upfront (using a unity-magnitude 1st-order Thiran all-pass
+/// fractional delay on `base_buf` so hundreds of recirculations never roll off 8–16 kHz shimmer),
+/// then traverses `3-Stage All-Pass -> Slow Vibrato -> Clean Hermite Self-PM -> Unity-HF DC Blocker
+/// -> Linear-Below-0.72 Soft Limiter` into `base_buf`. Bass-trim and gentle feed-forward tail
+/// normalization (`1.0..=2.2x`) are applied strictly on the output tap feeding Stage 2 combs.
 #[derive(Clone, Debug)]
 pub struct DispersionLoop {
     base_buf: Box<[f32; DISP_BASE_LEN]>,
@@ -170,7 +186,11 @@ pub struct DispersionLoop {
     base_write: usize,
     vib_write: usize,
     pm_write: usize,
-    base_delay_samples: f32,
+    /// Static base delay using 1st-order Thiran all-pass interpolation (0 dB HF loss up to Nyquist).
+    base_delay_int: usize,
+    base_thiran_a: f32,
+    base_thiran_x1: f32,
+    base_thiran_y1: f32,
     fb_gain: f32,
     /// 3 staggered 1st-order all-pass filters (`[0.52, -0.74, 0.85]` scaled by `allpass_smear`).
     ap_coeffs: [f32; DISP_AP_STAGES],
@@ -192,9 +212,16 @@ pub struct DispersionLoop {
     pm_lp_alpha: f32,
     pm_lp_z1: f32,
     pm_prev_delay: f32,
-    /// Gentle DC blocker inside feedback loop.
+    /// Unity-HF DC blocker (`R = 0.9985`) inside feedback loop.
     dc_x1: f32,
     dc_y1: f32,
+    /// Output-tap-only 1-pole bass trim (kept completely outside the feedback loop).
+    tap_trim_alpha: f32,
+    tap_lp_z1: f32,
+    /// Feed-forward tail normalizer on Stage 2 tap (`atk ~ 25 ms`, `rel ~ 300 ms`, `1.0..=2.2x`).
+    norm_env: f32,
+    norm_atk: f32,
+    norm_rel: f32,
     /// Instantaneous loop energy tracker for auto-deactivation and air-sizzle coupling.
     energy_env: f32,
 }
@@ -208,7 +235,10 @@ impl DispersionLoop {
             base_write: 0,
             vib_write: 0,
             pm_write: 0,
-            base_delay_samples: 280.0,
+            base_delay_int: 279,
+            base_thiran_a: 0.0,
+            base_thiran_x1: 0.0,
+            base_thiran_y1: 0.0,
             fb_gain: 0.96,
             ap_coeffs: [0.52, -0.74, 0.85],
             ap_x1: [0.0; DISP_AP_STAGES],
@@ -229,6 +259,11 @@ impl DispersionLoop {
             pm_prev_delay: 10.0,
             dc_x1: 0.0,
             dc_y1: 0.0,
+            tap_trim_alpha: 0.02,
+            tap_lp_z1: 0.0,
+            norm_env: 0.06,
+            norm_atk: 0.0008,
+            norm_rel: 0.00007,
             energy_env: 0.0,
         }
     }
@@ -241,6 +276,8 @@ impl DispersionLoop {
         self.base_write = 0;
         self.vib_write = 0;
         self.pm_write = 0;
+        self.base_thiran_x1 = 0.0;
+        self.base_thiran_y1 = 0.0;
         self.ap_x1 = [0.0; DISP_AP_STAGES];
         self.ap_y1 = [0.0; DISP_AP_STAGES];
         self.lfo_walk = 0.0;
@@ -251,6 +288,8 @@ impl DispersionLoop {
         self.pm_prev_delay = self.pm_center_samples;
         self.dc_x1 = 0.0;
         self.dc_y1 = 0.0;
+        self.tap_lp_z1 = 0.0;
+        self.norm_env = 0.06;
         self.energy_env = 0.0;
     }
 
@@ -269,27 +308,20 @@ impl DispersionLoop {
         pm_drive: f32,
         pm_tone_hz: f32,
         velocity: f32,
-        is_ride: bool,
+        _is_ride: bool,
     ) {
         let sr = sample_rate.max(8_000.0);
         let vel = velocity.clamp(0.05, 1.0);
 
-        // 1. Base Dispersion Delay mapped smoothly into the Haas-fused `2.0..=12.0 ms` bronze wash window
+        // 1. Base Dispersion Delay mapped smoothly into the Haas-fused `2.0..=12.0 ms` bronze wash window,
+        //    configured as a 1st-order Thiran all-pass fractional delay (`delta in [0.35, 1.35)`).
         let raw_ms = dispersion_size_ms.clamp(1.0, 25.0) / bronze_size_pitch.clamp(0.35, 3.0);
         let eff_ms = (1.65 + 0.41 * raw_ms).clamp(2.0, 12.0);
         let max_base = (DISP_BASE_LEN - 6) as f32;
-        self.base_delay_samples = (eff_ms * 0.001 * sr).max(3.0).min(max_base);
-
-        // Sustained DispersionLoop feedback (`0.88..=0.985`) derived smoothly from `decay_t60_sec` and `eff_ms`
-        // so Stage 1 carries the cymbal's natural blooming wash and tail!
-        let disp_t60 = if is_ride {
-            (decay_t60_sec * 0.46).clamp(0.32, 2.35)
-        } else {
-            (decay_t60_sec * 0.58).clamp(0.35, 2.55)
-        };
-        let rt_sec = (eff_ms * 0.001) + 0.0005;
-        let raw_fb = 10.0_f32.powf((-3.0 * rt_sec / disp_t60).max(-1.0));
-        self.fb_gain = raw_fb.clamp(0.88, 0.985);
+        let base_delay_samples = (eff_ms * 0.001 * sr).max(3.0).min(max_base);
+        self.base_delay_int = (base_delay_samples - 0.35).floor() as usize;
+        let base_delta = (base_delay_samples - (self.base_delay_int as f32)).clamp(0.35, 1.35);
+        self.base_thiran_a = (1.0 - base_delta) / (1.0 + base_delta);
 
         // 2. 3-Stage Staggered 1st-Order All-Pass Cascade (`[0.52, -0.74, 0.85]` — zero laser-chirp dispersion)
         const BASE_AP_3: [f32; DISP_AP_STAGES] = [0.52, -0.74, 0.85];
@@ -331,18 +363,38 @@ impl DispersionLoop {
         self.pm_prev_delay = self.pm_center_samples;
         let tone = pm_tone_hz.clamp(200.0, (sr * 0.35).min(6_500.0));
         self.pm_lp_alpha = (1.0 - (-TAU * tone / sr).exp()).clamp(0.01, 0.75);
+
+        // 5. True Total Loop Delay -> Full-Range T60 Feedback (`fb_gain` in `0.75..=0.9968` for 4–10 s tails)
+        let vib_center_samples = 2.0 + 0.5 * self.vib_excursion_samples;
+        let total_loop_sec =
+            (base_delay_samples + vib_center_samples + self.pm_center_samples) / sr;
+        let loop_t60 = (decay_t60_sec * 0.90).clamp(0.15, 10.0);
+        self.fb_gain = 10.0_f32
+            .powf((-3.0 * total_loop_sec / loop_t60).max(-1.5))
+            .clamp(0.75, 0.9968);
+
+        // 6. Output-tap bass trim (`~175 Hz`, outside feedback loop) & feed-forward tail normalizer (`atk ~ 25 ms`, `rel ~ 300 ms`)
+        self.tap_trim_alpha = (1.0 - (-TAU * 175.0 / sr).exp()).clamp(0.002, 0.15);
+        self.norm_atk = (1.0 - (-1.0 / (0.025 * sr)).exp()).clamp(0.0001, 0.05);
+        self.norm_rel = (1.0 - (-1.0 / (0.300 * sr)).exp()).clamp(0.00001, 0.005);
+        self.norm_env = 0.06 * vel;
     }
 
     #[inline(always)]
     pub fn process(&mut self, exc_in: f32, choke_fb_scale: f32, rng: &mut u32) -> f32 {
-        // 1. Sum `exc_in + delayed * eff_fb` upfront so Pass 0 is immediately dispersed & phase-modulated
-        let delayed = read_hermite_ring(
-            &self.base_buf,
-            self.base_write,
-            self.base_delay_samples,
-            DISP_BASE_MASK,
+        // 1. Read static `base_buf` via 1st-order Thiran all-pass fractional delay (zero HF rolloff!)
+        //    and sum `exc_in + delayed * eff_fb` upfront so Pass 0 is immediately dispersed & phase-modulated
+        let x_int =
+            self.base_buf[self.base_write.wrapping_sub(self.base_delay_int) & DISP_BASE_MASK];
+        let delayed = flush_denormal(
+            self.base_thiran_a * x_int
+                + self.base_thiran_x1
+                - self.base_thiran_a * self.base_thiran_y1,
         );
-        let eff_fb = (self.fb_gain * choke_fb_scale).clamp(0.0, 0.985);
+        self.base_thiran_x1 = flush_denormal(x_int);
+        self.base_thiran_y1 = delayed;
+
+        let eff_fb = (self.fb_gain * choke_fb_scale).clamp(0.0, 0.9968);
         let mut sig = exc_in + delayed * eff_fb;
 
         // 2. 3-stage staggered 1st-order All-Pass Cascade
@@ -400,20 +452,40 @@ impl DispersionLoop {
         self.pm_prev_delay = pm_delay;
         let pm_out = read_hermite_ring(&self.pm_buf, self.pm_write, pm_delay, DISP_PM_MASK);
 
-        // 5. Unity-Nyquist DC blocker + transparent soft-limiter -> `base_buf` AND Stage 2
-        let dc_y = flush_denormal(0.9975 * (pm_out - self.dc_x1) + 0.995 * self.dc_y1);
+        // 5. Unity-HF DC blocker (`R = 0.9985`) + exact-linear-below-0.72 soft-limiter -> `base_buf`
+        let dc_y = flush_denormal(0.99925 * (pm_out - self.dc_x1) + 0.9985 * self.dc_y1);
         self.dc_x1 = flush_denormal(pm_out);
         self.dc_y1 = dc_y;
-        let loop_out = flush_denormal(tanh_pade(dc_y * 1.06) * (1.0 / 1.06));
+        let loop_out = flush_denormal(loop_soft_limit_072(dc_y));
 
         self.base_buf[self.base_write] = loop_out;
         self.base_write = (self.base_write + 1) & DISP_BASE_MASK;
 
-        let abs_o = loop_out.abs();
-        let e_c = if abs_o > self.energy_env { 0.05 } else { 0.0018 };
+        // 6. Output Tap ONLY (outside feedback loop): bass-trim + gentle feed-forward tail normalization (`1.0..=2.2`)
+        self.tap_lp_z1 =
+            flush_denormal(self.tap_lp_z1 + self.tap_trim_alpha * (loop_out - self.tap_lp_z1));
+        let tap_trimmed = flush_denormal(loop_out - 0.26 * self.tap_lp_z1);
+
+        let abs_tap = tap_trimmed.abs();
+        let norm_c = if abs_tap > self.norm_env {
+            self.norm_atk
+        } else {
+            self.norm_rel
+        };
+        self.norm_env = flush_denormal(self.norm_env + norm_c * (abs_tap - self.norm_env));
+
+        let level_ref = self.norm_env.max(abs_tap * 0.75).max(1.0e-5);
+        let raw_makeup = (0.048 / level_ref).clamp(1.0, 2.2);
+        let gate_t = ((self.norm_env - 0.0004) * (1.0 / (0.0022 - 0.0004))).clamp(0.0, 1.0);
+        let gate = gate_t * gate_t * (3.0 - 2.0 * gate_t) * choke_fb_scale.clamp(0.0, 1.0);
+        let makeup = 1.0 + (raw_makeup - 1.0) * gate;
+        let tap_out = flush_denormal(tap_trimmed * makeup);
+
+        let abs_o = tap_out.abs().max(loop_out.abs());
+        let e_c = if abs_o > self.energy_env { 0.05 } else { 0.0012 };
         self.energy_env = flush_denormal(self.energy_env + e_c * (abs_o - self.energy_env));
 
-        loop_out
+        tap_out
     }
 }
 
@@ -448,7 +520,7 @@ impl WetCombMeta {
             thiran_y1: 0.0,
             fb_gain,
             in_norm,
-            lp_alpha: lp_alpha.clamp(0.03, 0.9985),
+            lp_alpha: lp_alpha.clamp(0.03, 0.9997),
             lp_z1: 0.0,
         }
     }
@@ -470,7 +542,7 @@ impl WetCombMeta {
         self.thiran_x1 = flush_denormal(x_int);
         self.thiran_y1 = delayed;
 
-        let eff_lp = (self.lp_alpha * choke_lp_scale).clamp(0.03, 0.9985);
+        let eff_lp = (self.lp_alpha * choke_lp_scale).clamp(0.03, 0.9997);
         let damped = flush_denormal(self.lp_z1 + eff_lp * (delayed - self.lp_z1));
         self.lp_z1 = damped;
 
@@ -871,35 +943,42 @@ impl CymbalEngineState {
         let sr = sample_rate.max(8_000.0);
         let size_pitch = bronze_size_pitch.clamp(0.30, 3.0);
         let spread = shimmer_spread.clamp(0.25, 3.0);
-        let t60 = decay_t60_sec.clamp(0.020, 9.0);
+        let t60 = decay_t60_sec.clamp(0.020, 14.0);
         self.serial_mode = serial_mode;
 
         // Delay-compensated internal 1-pole low-pass material damping ONLY inside all 12 comb loops
-        let damp_hz = comb_damping_hz.clamp(900.0, sr * 0.47);
-        let hf_loss_ref = ((-TAU * damp_hz / sr).exp()).powf(1.55);
+        let damp_hz = comb_damping_hz.clamp(900.0, sr * 0.48);
+        let is_hat = matches!(archetype, CombArchetype::HiHat);
+        let hf_loss_ref = if is_hat {
+            ((-TAU * damp_hz / sr).exp()).powf(1.55)
+        } else {
+            ((-TAU * damp_hz / sr).exp()).powf(2.05) * 0.45
+        };
         let d_ref = (0.0022 * sr).max(16.0);
         self.comb_lp_alpha = 1.0;
         self.comb_fb_scale = 1.0;
         self.comb_choke_ramp = 1.0;
 
-        // Moderate modal comb decay times (prevents 5-second organ-pipe sine ringing!):
-        // - Rides: heavily hammered dispersed modes (`0.18..0.55 s` Bank A, `0.25..0.75 s` Bank B)
-        // - Crashes: moderate-to-high modal density (`0.35..1.10 s`) fed by sustaining DispersionLoop
-        // - Hi-Hats: moderate feedback (`fb` capped around `0.78..0.94`) driven by shaped noise trail
-        let (t60_a, t60_b, fb_cap_a, fb_cap_b, gain_scale) = match archetype {
+        // Scale Stage 2 modal comb decay smoothly with `decay_t60_sec`:
+        // - Rides: hammered whole-plate Bank A (`0.35 * t60`, `<= 3.0 s`), singing shimmer Bank B (`0.72 * t60`, `<= 6.0 s`)
+        // - Crashes: resonant body Bank A (`0.55 * t60`, `<= 3.5 s`), long shimmer Bank B (`0.72 * t60`, `<= 6.0 s`)
+        // - Hi-Hats: crisp damped two-plate modes (`fb` capped around `0.78..0.94`)
+        let (t60_a, t60_b, fb_cap_a, fb_cap_b, gain_scale, norm_floor) = match archetype {
             CombArchetype::Ride => (
-                (t60 * 0.12).clamp(0.18, 0.55),
-                (t60 * 0.16).clamp(0.25, 0.75),
-                0.968,
-                0.975,
+                (t60 * 0.35).clamp(0.05, 3.0),
+                (t60 * 0.72).clamp(0.05, 6.0),
+                0.993,
+                0.9968,
                 0.56,
+                0.055,
             ),
             CombArchetype::Crash => (
-                (t60 * 0.20).clamp(0.35, 0.95),
-                (t60 * 0.25).clamp(0.35, 1.10),
-                0.980,
-                0.984,
+                (t60 * 0.55).clamp(0.05, 3.5),
+                (t60 * 0.72).clamp(0.05, 6.0),
+                0.994,
+                0.9968,
                 0.58,
+                0.055,
             ),
             CombArchetype::HiHat => {
                 let hat_fb_ceil = (0.78 + 0.16 * (t60 / 1.4).clamp(0.0, 1.0)).clamp(0.78, 0.94);
@@ -909,6 +988,7 @@ impl CymbalEngineState {
                     hat_fb_ceil.min(0.92),
                     hat_fb_ceil,
                     0.66,
+                    0.16,
                 )
             }
         };
@@ -923,8 +1003,12 @@ impl CymbalEngineState {
             let fb = 10.0_f32
                 .powf((-3.0 * (d / sr) / t60_a).max(-2.5))
                 .clamp(0.18, fb_cap_a);
-            let in_norm = gain_scale * (1.0 - fb * fb).sqrt().max(0.16);
-            let p_i = (hf_loss_ref * (d / d_ref).powf(0.80)).clamp(0.003, 0.95);
+            let in_norm = gain_scale * (1.0 - fb * fb).sqrt().max(norm_floor);
+            let p_i = if is_hat {
+                (hf_loss_ref * (d / d_ref).powf(0.80)).clamp(0.003, 0.95)
+            } else {
+                (hf_loss_ref * (d / d_ref).powf(0.80)).clamp(0.0010, 0.94)
+            };
             self.bank_a_meta[i] = WetCombMeta::from_delay(d, fb, in_norm, 1.0 - p_i);
         }
 
@@ -956,9 +1040,13 @@ impl CymbalEngineState {
             let in_norm = if serial_mode && j < 4 {
                 0.78 * (1.0 - fb * fb).sqrt().max(0.30)
             } else {
-                (gain_scale * 1.04) * (1.0 - fb * fb).sqrt().max(0.16)
+                (gain_scale * 1.04) * (1.0 - fb * fb).sqrt().max(norm_floor)
             };
-            let p_j = (hf_loss_ref * (d / d_ref).powf(0.80)).clamp(0.0025, 0.94);
+            let p_j = if is_hat {
+                (hf_loss_ref * (d / d_ref).powf(0.80)).clamp(0.0025, 0.94)
+            } else {
+                (hf_loss_ref * 0.55 * (d / d_ref).powf(0.85)).clamp(0.0003, 0.92)
+            };
             self.bank_b_meta[j] = WetCombMeta::from_delay(d, fb, in_norm, 1.0 - p_j);
         }
     }
@@ -2058,7 +2146,7 @@ impl PolyVoice {
         };
 
         let is_ride = matches!(gm_note, 51 | 53 | 59);
-        let decay_t60 = (decay_sec * 2.15).clamp(0.06, 9.0);
+        let decay_t60 = (decay_sec * 1.25).clamp(0.06, 14.0);
 
         let cym = &mut *self.cymbal;
         cym.dirty = true;
@@ -2207,7 +2295,7 @@ impl PolyVoice {
         self.filter2 = BiquadFilter::peaking_eq(sr, mid_hz, 1.15, mid_cut_db.clamp(-24.0, 12.0));
 
         self.fast_env = 1.0;
-        self.fast_decay = (-inv_sr / 0.065).exp();
+        self.fast_decay = (-inv_sr / 0.115).exp();
         self.slow_env = 1.0;
         self.slow_decay = (-inv_sr / decay_sec.max(0.040)).exp();
     }
@@ -3063,6 +3151,8 @@ impl PolyVoice {
                     let disp_out =
                         cym.dispersion
                             .process(exc_sig, cym.comb_fb_scale, &mut self.rng_state);
+                    // Natural two-stage strike-to-halo coupling (`1.0x` on initial bloom, `0.45x` on normalized sustain halo)
+                    let coupled_disp = disp_out * (0.45 + 0.55 * self.fast_env);
                     let air_b = if cym.air_sizzle_amount > 1.0e-4 {
                         hp_air
                             * cym.dispersion.energy_env
@@ -3072,7 +3162,7 @@ impl PolyVoice {
                     } else {
                         0.0
                     };
-                    (disp_out, air_b)
+                    (coupled_disp, air_b)
                 } else {
                     (exc_sig, 0.0)
                 };
@@ -3214,9 +3304,9 @@ impl PolyVoice {
                 self.fast_env = flush_denormal(self.fast_env * self.fast_decay);
                 self.slow_env = flush_denormal(self.slow_env * self.slow_decay);
 
-                if exc_done && disp_env < 1.5e-5 && comb_env < 1.5e-5 && self.age_samples > 1024 {
+                if exc_done && disp_env < 2.0e-6 && comb_env < 2.0e-6 && self.age_samples > 2048 {
                     self.cymbal.quiet_samples += 1;
-                    if self.cymbal.quiet_samples > 512 {
+                    if self.cymbal.quiet_samples > 1024 {
                         self.clear();
                         return (0.0, 0.0);
                     }
@@ -3950,7 +4040,7 @@ impl PercussionAndGmPool {
                 };
                 let (eff_vel, eff_hard) =
                     self.apply_hit_variation(velocity, c.stick_hardness, c.hit_variation);
-                let decay = (c.decay_ms * 0.001).clamp(0.04, 8.0);
+                let decay = (c.decay_ms * 0.001).clamp(0.04, 15.0);
                 self.voices[slot].trigger_cymbal_two_stage(
                     gm_drum_note,
                     c.bronze_size_pitch,
@@ -3983,7 +4073,7 @@ impl PercussionAndGmPool {
                 let r: RideCymbalParams = self.drum_params.ride1_and_bell;
                 let (eff_vel, eff_hard) =
                     self.apply_hit_variation(velocity, r.stick_hardness, r.hit_variation);
-                let decay = (r.bow_decay_ms * 0.001).clamp(0.05, 8.0);
+                let decay = (r.bow_decay_ms * 0.001).clamp(0.05, 15.0);
                 self.voices[slot].trigger_cymbal_two_stage(
                     51,
                     r.bronze_size_pitch,
@@ -4019,7 +4109,7 @@ impl PercussionAndGmPool {
                     (r.stick_hardness + 0.16).min(1.5),
                     r.hit_variation,
                 );
-                let decay = (r.bell_decay_ms * 0.001).clamp(0.05, 8.0);
+                let decay = (r.bell_decay_ms * 0.001).clamp(0.05, 15.0);
                 self.voices[slot].trigger_cymbal_two_stage(
                     53,
                     r.bronze_size_pitch * 1.15,
@@ -4615,10 +4705,18 @@ mod tests {
             crash_voice.cymbal.dispersion.pm_max_excursion
         );
         assert!(
-            (0.88..=0.985).contains(&crash_voice.cymbal.dispersion.fb_gain),
-            "DispersionLoop fb_gain must sit in 0.88..=0.985 (got {})",
+            (0.75..=0.9968).contains(&crash_voice.cymbal.dispersion.fb_gain),
+            "DispersionLoop fb_gain must sit in 0.75..=0.9968 (got {})",
             crash_voice.cymbal.dispersion.fb_gain
         );
+        for &v in &[-0.72_f32, -0.35, 0.0, 0.41, 0.72] {
+            assert_eq!(
+                loop_soft_limit_072(v),
+                v,
+                "loop_soft_limit_072 must be exact identity for |x| <= 0.72"
+            );
+        }
+        assert!(loop_soft_limit_072(4.0) <= 0.98 && loop_soft_limit_072(-4.0) >= -0.98);
         for (j, m) in crash_voice.cymbal.bank_b_meta.iter().enumerate() {
             assert!(
                 m.delay_int >= 15,
@@ -4649,6 +4747,71 @@ mod tests {
             vib_rate_diff > 1.0,
             "Hammering vibrato speed (`vibrato_rate_hz`) must distinctly alter cymbal wash (diff={})",
             vib_rate_diff
+        );
+    }
+
+    #[test]
+    fn test_ride_bow_long_sustain_tail_scales_cleanly() {
+        let sr = 48_000.0;
+        let mut p_short = PercussionAndGmPool::new(sr);
+        let mut p_long = PercussionAndGmPool::new(sr);
+        p_short.drum_params.ride1_and_bell.hit_variation = 0.0;
+        p_long.drum_params.ride1_and_bell.hit_variation = 0.0;
+        p_short.drum_params.ride1_and_bell.bow_decay_ms = 800.0;
+        p_long.drum_params.ride1_and_bell.bow_decay_ms = 5_000.0;
+
+        p_short.trigger_drum(51, 0.90);
+        p_long.trigger_drum(51, 0.90);
+
+        let total_frames = (4.2 * sr) as usize;
+        let win_2p5_start = (2.4 * sr) as usize;
+        let win_2p5_end = (2.7 * sr) as usize;
+        let win_3p8_start = (3.8 * sr) as usize;
+
+        let mut short_2p5_sq = 0.0_f32;
+        let mut long_2p5_sq = 0.0_f32;
+        let mut long_3p8_sq = 0.0_f32;
+
+        for i in 0..total_frames {
+            let (ls, rs) = p_short.next_stereo_frame();
+            let (ll, rl) = p_long.next_stereo_frame();
+            assert!(
+                ls.is_finite()
+                    && rs.is_finite()
+                    && ll.is_finite()
+                    && rl.is_finite()
+                    && ll.abs() <= 2.2
+                    && rl.abs() <= 2.2,
+                "Ride Bow sustain destabilized at sample {} (ll={}, rl={})",
+                i,
+                ll,
+                rl
+            );
+            if i >= win_2p5_start && i < win_2p5_end {
+                short_2p5_sq += ls * ls + rs * rs;
+                long_2p5_sq += ll * ll + rl * rl;
+            } else if i >= win_3p8_start {
+                long_3p8_sq += ll * ll + rl * rl;
+            }
+        }
+
+        let n_2p5 = (win_2p5_end - win_2p5_start) as f32;
+        let n_3p8 = (total_frames - win_3p8_start) as f32;
+        let short_rms_2p5 = (short_2p5_sq / n_2p5).sqrt();
+        let long_rms_2p5 = (long_2p5_sq / n_2p5).sqrt();
+        let long_rms_3p8 = (long_3p8_sq / n_3p8).sqrt();
+
+        assert!(
+            long_rms_2p5 > 0.0012 && long_rms_2p5 > short_rms_2p5 * 6.0,
+            "Ride Bow `bow_decay_ms = 5000` must sustain dramatically longer at t=2.5s than `800` (short_rms={:.6}, long_rms={:.6})",
+            short_rms_2p5,
+            long_rms_2p5
+        );
+        assert!(
+            long_rms_3p8 > 0.0002 && long_rms_3p8 < long_rms_2p5,
+            "Ride Bow `bow_decay_ms = 5000` must still ring audibly at t=4.0s while decaying monotonically (rms_2.5s={:.6}, rms_3.8s={:.6})",
+            long_rms_2p5,
+            long_rms_3p8
         );
     }
 
