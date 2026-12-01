@@ -1195,8 +1195,8 @@ fn paint_drum_envelopes_preview(
             let mut bell_pts: Vec<Pos2> = Vec::with_capacity(41);
             for i in 0..=40 {
                 let u = (i as f32) / 40.0;
-                let amp_bow = (-u * (1500.0 / r.bow_decay_ms.max(30.0))).exp();
-                let amp_bell = (-u * (1500.0 / r.bell_decay_ms.max(30.0))).exp();
+                let amp_bow = (-u * (1500.0 / (r.bow_decay_ms as f32).max(30.0))).exp();
+                let amp_bell = (-u * (1500.0 / (r.bell_decay_ms as f32).max(30.0))).exp();
                 let px = rect.min.x + u * rect.width();
                 bow_pts.push(Pos2::new(px, rect.max.y - (amp_bow * (rect.height() - 20.0) + 10.0)));
                 bell_pts.push(Pos2::new(px, rect.max.y - (amp_bell * (rect.height() - 20.0) + 10.0)));
@@ -2884,6 +2884,16 @@ fn render_hihat_params_grid(ui: &mut egui::Ui, h: &mut HiHatParams) -> bool {
                     "",
                     &mut changed,
                 );
+                add_cymbal_slider_row(
+                    ui,
+                    "Stick / Mallet Mix:",
+                    "Direct hickory stick tip click mix on Closed (42) & Open (46) Hi-Hats (Pedal 44 stays purely metallic)",
+                    &mut h.stick_attack_level,
+                    def.stick_attack_level,
+                    0.0..=1.5,
+                    "",
+                    &mut changed,
+                );
             });
     });
 
@@ -2944,16 +2954,18 @@ fn render_hihat_params_grid(ui: &mut egui::Ui, h: &mut HiHatParams) -> bool {
                     " Hz",
                     &mut changed,
                 );
+                let mut hat_polish_hz_f32 = h.polish_comb_hz as f32;
                 add_cymbal_slider_row(
                     ui,
                     "Post Polish Freq:",
                     "Static post-sum low-feedback polish comb frequency for metallic sheen",
-                    &mut h.polish_comb_hz,
-                    def.polish_comb_hz,
+                    &mut hat_polish_hz_f32,
+                    def.polish_comb_hz as f32,
                     400.0..=8000.0,
                     " Hz",
                     &mut changed,
                 );
+                h.polish_comb_hz = hat_polish_hz_f32.round().clamp(100.0, 16_000.0) as u16;
                 add_cymbal_slider_row(
                     ui,
                     "Post Polish Sheen:",
@@ -2974,16 +2986,18 @@ fn render_hihat_params_grid(ui: &mut egui::Ui, h: &mut HiHatParams) -> bool {
                     " Hz",
                     &mut changed,
                 );
+                let mut hat_mid_hz_f32 = h.mid_cut_hz as f32;
                 add_cymbal_slider_row(
                     ui,
                     "Mid Scoop Freq:",
                     "Post-comb peaking EQ center frequency to clean up boxy mid-range harshness",
-                    &mut h.mid_cut_hz,
-                    def.mid_cut_hz,
+                    &mut hat_mid_hz_f32,
+                    def.mid_cut_hz as f32,
                     350.0..=3500.0,
                     " Hz",
                     &mut changed,
                 );
+                h.mid_cut_hz = hat_mid_hz_f32.round().clamp(200.0, 8_000.0) as u16;
                 add_cymbal_slider_row(
                     ui,
                     "Mid Scoop Gain:",
@@ -3115,16 +3129,18 @@ fn render_single_cymbal_params_grid(
                     "",
                     &mut changed,
                 );
+                let mut cym_pm_tone_f32 = c.pm_tone_hz as f32;
                 add_cymbal_slider_row(
                     ui,
                     "Bronze Swell Tone (Hz):",
                     "One-pole low-pass cutoff shaping the self-phase-modulating loop signal",
-                    &mut c.pm_tone_hz,
-                    def.pm_tone_hz,
+                    &mut cym_pm_tone_f32,
+                    def.pm_tone_hz as f32,
                     200.0..=8000.0,
                     " Hz",
                     &mut changed,
                 );
+                c.pm_tone_hz = cym_pm_tone_f32.round().clamp(150.0, 16_000.0) as u16;
                 add_cymbal_slider_row(
                     ui,
                     "Air Sizzle (6–18 kHz):",
@@ -3145,16 +3161,18 @@ fn render_single_cymbal_params_grid(
             .num_columns(2)
             .spacing([12.0, 4.0])
             .show(ui, |ui| {
+                let mut cym_fund_f32 = c.fundamental_cluster_hz as f32;
                 add_cymbal_slider_row(
                     ui,
                     "Fundamental Cluster Freq:",
                     "Bank A (4 lower-order whole-plate combs) tight cluster center frequency",
-                    &mut c.fundamental_cluster_hz,
-                    def.fundamental_cluster_hz,
+                    &mut cym_fund_f32,
+                    def.fundamental_cluster_hz as f32,
                     120.0..=1400.0,
                     " Hz",
                     &mut changed,
                 );
+                c.fundamental_cluster_hz = cym_fund_f32.round().clamp(60.0, 4_000.0) as u16;
                 add_cymbal_slider_row(
                     ui,
                     "Shimmer Comb Spread:",
@@ -3198,9 +3216,19 @@ fn render_single_cymbal_params_grid(
                 add_cymbal_slider_row(
                     ui,
                     "Stick Hardness:",
-                    "Excitation brightness / stick tip hardness",
+                    "Excitation brightness / hickory stick tip vs. felt mallet character",
                     &mut c.stick_hardness,
                     def.stick_hardness,
+                    0.0..=1.5,
+                    "",
+                    &mut changed,
+                );
+                add_cymbal_slider_row(
+                    ui,
+                    "Stick / Mallet Mix:",
+                    "Direct wood-tip click / felt-mallet contact transient level (0.0 = pure wash swell)",
+                    &mut c.stick_attack_level,
+                    def.stick_attack_level,
                     0.0..=1.5,
                     "",
                     &mut changed,
@@ -3300,26 +3328,30 @@ fn render_ride_and_bell_params_grid(ui: &mut egui::Ui, r: &mut RideCymbalParams)
                     def.bell_volume_db,
                     &mut changed,
                 );
+                let mut bow_decay_f32 = r.bow_decay_ms as f32;
                 add_cymbal_slider_row(
                     ui,
                     "Ride Bow Decay:",
                     "Ride Bow (GM 51) wash decay duration",
-                    &mut r.bow_decay_ms,
-                    def.bow_decay_ms,
+                    &mut bow_decay_f32,
+                    def.bow_decay_ms as f32,
                     100.0..=6000.0,
                     " ms",
                     &mut changed,
                 );
+                r.bow_decay_ms = bow_decay_f32.round().clamp(50.0, 15_000.0) as u16;
+                let mut bell_decay_f32 = r.bell_decay_ms as f32;
                 add_cymbal_slider_row(
                     ui,
                     "Ride Bell Decay:",
                     "Ride Bell (GM 53) singing cup decay duration",
-                    &mut r.bell_decay_ms,
-                    def.bell_decay_ms,
+                    &mut bell_decay_f32,
+                    def.bell_decay_ms as f32,
                     80.0..=5000.0,
                     " ms",
                     &mut changed,
                 );
+                r.bell_decay_ms = bell_decay_f32.round().clamp(50.0, 15_000.0) as u16;
                 add_cymbal_slider_row(
                     ui,
                     "Bronze Size / Pitch:",
@@ -3482,9 +3514,19 @@ fn render_ride_and_bell_params_grid(ui: &mut egui::Ui, r: &mut RideCymbalParams)
                 add_cymbal_slider_row(
                     ui,
                     "Stick Hardness (Ping):",
-                    "Pitch-enveloped stick click brightness & direct master stick ping level",
+                    "Hickory wood tip ping brightness vs. soft felt mallet thump balance",
                     &mut r.stick_hardness,
                     def.stick_hardness,
+                    0.0..=1.5,
+                    "",
+                    &mut changed,
+                );
+                add_cymbal_slider_row(
+                    ui,
+                    "Stick / Mallet Mix:",
+                    "Direct hickory stick tip / felt mallet attack mix over the ride wash (0.0 = pure wash)",
+                    &mut r.stick_attack_level,
+                    def.stick_attack_level,
                     0.0..=1.5,
                     "",
                     &mut changed,

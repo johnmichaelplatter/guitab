@@ -894,7 +894,35 @@ pub struct CymbalEngineState {
     exc_lp_z1: f32,
     exc_lp_z2: f32,
     exc_lp_alpha: f32,
+    /// Singing bronze bell cup phase & increment (decoupled from 1.8..3.4 kHz hickory wood tip)
+    bell_phase: f32,
+    bell_base_inc: f32,
+    /// Hickory wood-tip 3.2..5.5 kHz bandpass contact snap (`~2.5 ms`)
+    stick_snap_env: f32,
+    stick_snap_decay: f32,
+    stick_snap_gain: f32,
+    stick_snap_bpf: BiquadFilter,
+    /// Felt mallet / soft edge thump (`220..550 Hz`, `~8..14 ms`, inverse with `stick_hardness`)
+    thump_phase: f32,
+    thump_inc: f32,
+    thump_env: f32,
+    thump_decay: f32,
+    thump_gain: f32,
+    thump_lp_z1: f32,
+    thump_lp_alpha: f32,
+    /// Dedicated Crash wood-edge ping (`1.8..3.1 kHz`) so raw sawtooth dispersion driver stays muted
+    contact_phase: f32,
+    contact_inc: f32,
+    contact_env: f32,
+    contact_decay: f32,
+    contact_gain: f32,
+    contact_lp_z1: f32,
+    contact_lp_z2: f32,
+    contact_lp_z3: f32,
+    contact_lp_alpha: f32,
     direct_stick_mix: f32,
+    /// Zion's direct-to-resonator attack tap (`0.18` Rides, `0.08` Crashes) bypassing `DispersionLoop` delay
+    direct_resonator_tap: f32,
     /// Pre-comb Bank B Air Sizzle + Open Hat (46) plate-contact bloom state (zero raw post-comb noise!)
     air_sizzle_amount: f32,
     open_hat_contact_sizzle: f32,
@@ -964,7 +992,30 @@ impl CymbalEngineState {
             exc_lp_z1: 0.0,
             exc_lp_z2: 0.0,
             exc_lp_alpha: 0.4,
+            bell_phase: 0.0,
+            bell_base_inc: 0.01,
+            stick_snap_env: 0.0,
+            stick_snap_decay: 0.99,
+            stick_snap_gain: 0.0,
+            stick_snap_bpf: BiquadFilter::default(),
+            thump_phase: 0.0,
+            thump_inc: 0.006,
+            thump_env: 0.0,
+            thump_decay: 0.998,
+            thump_gain: 0.0,
+            thump_lp_z1: 0.0,
+            thump_lp_alpha: 0.06,
+            contact_phase: 0.0,
+            contact_inc: 0.04,
+            contact_env: 0.0,
+            contact_decay: 0.994,
+            contact_gain: 0.0,
+            contact_lp_z1: 0.0,
+            contact_lp_z2: 0.0,
+            contact_lp_z3: 0.0,
+            contact_lp_alpha: 0.45,
             direct_stick_mix: 0.0,
+            direct_resonator_tap: 0.0,
             air_sizzle_amount: 0.0,
             open_hat_contact_sizzle: 0.0,
             bloom_ramp_env: 0.0,
@@ -1027,6 +1078,18 @@ impl CymbalEngineState {
         self.exc_hp_y1 = 0.0;
         self.exc_lp_z1 = 0.0;
         self.exc_lp_z2 = 0.0;
+        self.bell_phase = 0.0;
+        self.stick_snap_env = 0.0;
+        self.stick_snap_bpf.reset();
+        self.thump_phase = 0.0;
+        self.thump_env = 0.0;
+        self.thump_lp_z1 = 0.0;
+        self.contact_phase = 0.0;
+        self.contact_env = 0.0;
+        self.contact_lp_z1 = 0.0;
+        self.contact_lp_z2 = 0.0;
+        self.contact_lp_z3 = 0.0;
+        self.direct_resonator_tap = 0.0;
         self.air_sizzle_amount = 0.0;
         self.open_hat_contact_sizzle = 0.0;
         self.bloom_ramp_env = 0.0;
@@ -2170,7 +2233,14 @@ impl PolyVoice {
         cym.dirty = true;
         cym.use_dispersion = false;
         cym.exc_kind = CymbalExcitationKind::HiHatFastPath;
-        cym.direct_stick_mix = 0.0;
+        // Direct hickory stick tip mix on Closed (42) & Open (46) Hi-Hats; Pedal Hat (44) stays 0.0 (purely metallic foot chick)
+        let hat_stick_scale = (h.stick_attack_level.max(0.0) / 0.45).clamp(0.0, 3.5);
+        cym.direct_stick_mix = if gm_note == 44 {
+            0.0
+        } else {
+            0.35 * (0.35 + 0.65 * hardness.clamp(0.0, 1.5)) * hat_stick_scale
+        };
+        cym.direct_resonator_tap = 0.0;
         cym.air_sizzle_amount = 0.0;
         // Open Hi-Hat (46): dynamic plate-contact sizzle/PM bloom as the two bronze plates vibrate against each other
         cym.open_hat_contact_sizzle = if gm_note == 46 {
@@ -2181,25 +2251,40 @@ impl PolyVoice {
         cym.bloom_ramp_env = 0.0;
         cym.bloom_ramp_inc = 1.0 / (0.022 * sr).max(1.0);
 
-        // Short pitch-enveloped metallic chick oscillator + full-length shaped noise trail
-        let osc_hz = (1_420.0 * size_pitch).clamp(350.0, sr * 0.30);
+        // Short pitch-enveloped hickory wood-tip + metallic chick oscillator (`1.8..3.4 kHz` on stick hits)
+        let osc_hz = if gm_note == 44 {
+            (1_420.0 * size_pitch).clamp(350.0, sr * 0.30)
+        } else {
+            ((1_850.0 + 1_350.0 * hardness.clamp(0.0, 1.0)) * (0.78 + 0.30 * size_pitch))
+                .clamp(1_400.0, 3_600.0_f32.min(sr * 0.34))
+        };
         cym.exc_phase1 = 0.0;
         cym.exc_phase2 = 0.0;
         cym.exc_base_inc = osc_hz * inv_sr;
-        cym.exc_ratio2 = 2.63;
+        cym.exc_ratio2 = 2.41;
         cym.exc_pitch_env = 1.0;
-        cym.exc_pitch_decay = (-inv_sr / 0.0022).exp();
-        cym.exc_pitch_span = 1.9 + 0.8 * hardness;
+        cym.exc_pitch_decay = (-inv_sr / 0.0020).exp();
+        cym.exc_pitch_span = 1.35 + 0.65 * hardness;
         cym.exc_amp_env = 1.0;
         let osc_tau = match gm_note {
             44 => 0.0052 + 0.0024 * h.plate_dispersion.clamp(0.0, 1.5),
-            _ => 0.0028 + 0.0020 * h.plate_dispersion.clamp(0.0, 1.5),
+            _ => 0.0038 + 0.0016 * h.plate_dispersion.clamp(0.0, 1.5),
         };
         cym.exc_amp_decay = (-inv_sr / osc_tau).exp();
-        cym.exc_fm_index = 1.35 + 1.65 * hardness;
-        cym.exc_osc_gain = (0.30 + 0.78 * h.bell_level.clamp(0.0, 2.0)) * (0.55 + 0.45 * vel);
+        cym.exc_fm_index = 1.15 + 1.45 * hardness;
+        cym.exc_osc_gain = 0.42 + 0.72 * h.bell_level.clamp(0.0, 2.0);
         cym.exc_bell_env = 0.0;
         cym.exc_bell_gain = 0.0;
+
+        // Crisp 3.2..5.5 kHz bandpass-focused 2.5 ms hickory wood contact snap (`self.level` carries `vel` once!)
+        let snap_hz = (3_200.0 + 2_300.0 * hardness.clamp(0.0, 1.0)).min(sr * 0.43);
+        cym.stick_snap_bpf
+            .set_coeffs_from(BiquadFilter::bandpass_peak(sr, snap_hz, 1.65));
+        cym.stick_snap_env = if gm_note == 44 { 0.0 } else { 1.0 };
+        cym.stick_snap_decay = (-inv_sr / 0.0025).exp();
+        cym.stick_snap_gain = 0.65 * hardness.clamp(0.0, 1.5);
+        cym.thump_env = 0.0;
+        cym.contact_env = 0.0;
 
         // Hi-Hat shaped noise trail:
         // - Closed (42) / Open (46): `noise_tau = 0.55 * decay_sec` so moderate-feedback combs are driven smoothly across the hat decay
@@ -2214,8 +2299,7 @@ impl PolyVoice {
         cym.exc_noise_env = 1.0;
         cym.exc_noise_decay = (-inv_sr / noise_tau).exp();
         let trail_norm = if gm_note == 46 { 0.52 } else { 0.78 };
-        cym.exc_noise_gain =
-            trail_norm * (0.75 + 0.60 * h.nonlin_shimmer.clamp(0.0, 1.5)) * (0.55 + 0.45 * vel);
+        cym.exc_noise_gain = trail_norm * (0.75 + 0.60 * h.nonlin_shimmer.clamp(0.0, 1.5));
         let lp_cut = (3_800.0 + 13_000.0 * hardness).min(sr * 0.45);
         cym.exc_lp_alpha = (1.0 - (-TAU * lp_cut / sr).exp()).clamp(0.08, 0.96);
 
@@ -2237,11 +2321,12 @@ impl PolyVoice {
         let bank_a_lp = (2_600.0 * size_pitch * (0.85 + 0.30 * hardness)).clamp(1_800.0, 4_500.0);
         let bank_b_hp = (4_200.0 * size_pitch).clamp(2_800.0, 6_500.0);
         cym.configure_bank_post_filters(sr, bank_a_lp, bank_b_hp);
-        cym.polish.configure(sr, h.polish_comb_hz, h.polish_comb_mix);
+        cym.polish
+            .configure(sr, h.polish_comb_hz as f32, h.polish_comb_mix);
 
         // Post-comb High-Pass + Mid-Cut Peaking EQ
         let hp_hz = h.highpass_cutoff_hz.clamp(400.0, sr * 0.43);
-        let mid_hz = h.mid_cut_hz.clamp(250.0, sr * 0.40);
+        let mid_hz = (h.mid_cut_hz as f32).clamp(250.0, sr * 0.40);
         self.filter1 = BiquadFilter::highpass(sr, hp_hz, 0.74);
         self.filter2 = BiquadFilter::peaking_eq(sr, mid_hz, 1.15, h.mid_cut_db.clamp(-24.0, 12.0));
 
@@ -2257,15 +2342,18 @@ impl PolyVoice {
     }
 
     /// Configures or re-triggers ONLY the strike excitation parameters of a Two-Stage Cymbal
-    /// (`RideStickAndBell` vs `CrashMutedImpulse`), scaling excitation energy cleanly by
-    /// `vel.powf(1.35) * zone_gain` with a click-free ~0.35 ms micro-attack ramp.
+    /// (`RideStickAndBell` vs `CrashMutedImpulse`), scaling excitation energy cleanly once by
+    /// `vel.powf(1.35) * zone_gain` (never double-scaling `direct_stick_mix` by velocity!) with
+    /// distinct hickory wood-tip ping/snap vs. soft felt-mallet thump.
     #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
     fn configure_cymbal_excitation(
         cym: &mut CymbalEngineState,
         gm_note: u8,
         size_pitch: f32,
         hardness: f32,
         bell: f32,
+        stick_attack_level: f32,
         vel: f32,
         zone_gain: f32,
         sr: f32,
@@ -2273,37 +2361,68 @@ impl PolyVoice {
         let inv_sr = 1.0 / sr;
         let is_ride = matches!(gm_note, 51 | 53 | 59);
         let vel_curve = vel.powf(1.35) * zone_gain;
+        let hard_norm = hardness.clamp(0.0, 1.0);
+        let malletness = ((1.0 - hard_norm) * 0.75 + (1.0 - vel) * 0.35).clamp(0.0, 1.0);
 
         cym.exc_phase1 = 0.0;
         cym.exc_phase2 = 0.0;
+        cym.bell_phase = 0.0;
+        cym.thump_phase = 0.0;
+        cym.contact_phase = 0.0;
         cym.exc_atk_env = 0.0;
         cym.exc_atk_inc = 1.0 / (0.00035 * sr).max(4.0);
 
+        // Hickory wood contact snap (`3.2..5.5 kHz` tip on Rides, `2.25..3.2 kHz` stick shoulder on Crashes)
+        let snap_hz = if is_ride {
+            (3_200.0 + 2_300.0 * hard_norm).min(sr * 0.43)
+        } else {
+            (2_250.0 + 950.0 * hard_norm).min(sr * 0.36)
+        };
+        cym.stick_snap_bpf
+            .set_coeffs_from(BiquadFilter::bandpass_peak(sr, snap_hz, 1.90));
+        cym.stick_snap_env = 1.0;
+        cym.stick_snap_decay = (-inv_sr / 0.0025).exp();
+
+        // Shared 220..550 Hz ~8..14 ms low-passed felt mallet / soft edge thump (inverse with `stick_hardness`)
+        let thump_hz = (220.0 + 240.0 * size_pitch.clamp(0.30, 1.5)).clamp(220.0, 550.0);
+        cym.thump_inc = thump_hz * inv_sr;
+        cym.thump_env = 1.0;
+        let thump_tau = 0.008 + 0.006 * malletness;
+        cym.thump_decay = (-inv_sr / thump_tau).exp();
+        let thump_lp_hz = (420.0 + 160.0 * hard_norm).min(sr * 0.35);
+        cym.thump_lp_alpha = (1.0 - (-TAU * thump_lp_hz / sr).exp()).clamp(0.02, 0.45);
+
         if is_ride {
             // Ride (51 Bow, 53 Bell, 59 Ride 2):
-            // Short, bright pitch-enveloped sine/FM stick click -> feeds DispersionLoop AND
-            // mixes lightly into master output for stick attack (plus singing bell ping on 53).
+            // 1. Hickory wood-tip FM ping (`1.8 kHz .. 3.4 kHz`, `2.41x` ratio, `click_tau ~ 4.5 ms`)
+            // 2. Bandpass-focused (`3.2..5.5 kHz`) `2.5 ms` contact snap (`0.65 * hardness`)
+            // 3. Singing bronze bell cup (`bell_phase`) + soft felt mallet thump (`220..550 Hz`)
             cym.exc_kind = CymbalExcitationKind::RideStickAndBell;
-            let base_hz = if gm_note == 53 {
-                1_180.0 * size_pitch
-            } else if gm_note == 59 {
-                820.0 * size_pitch
-            } else {
-                910.0 * size_pitch
-            }
-            .clamp(240.0, sr * 0.34);
-            cym.exc_base_inc = base_hz * inv_sr;
-            cym.exc_ratio2 = if gm_note == 53 { 2.72 } else { 2.41 };
+            cym.direct_resonator_tap = 0.18;
+            let wood_hz = ((1_800.0 + 1_600.0 * hard_norm)
+                * (0.84 + 0.24 * size_pitch.clamp(0.35, 2.0)))
+            .clamp(1_800.0, 3_400.0_f32.min(sr * 0.34));
+            cym.exc_base_inc = wood_hz * inv_sr;
+            cym.exc_ratio2 = 2.41;
             cym.exc_pitch_env = 1.0;
-            cym.exc_pitch_decay = (-inv_sr / 0.0016).exp();
-            cym.exc_pitch_span = if gm_note == 53 { 1.75 } else { 2.25 } + 0.65 * hardness;
+            cym.exc_pitch_decay = (-inv_sr / 0.0018).exp();
+            cym.exc_pitch_span = 0.85 + 0.55 * hardness;
             cym.exc_amp_env = 1.0;
-            let click_tau = if gm_note == 53 { 0.0042 } else { 0.0028 };
+            let click_tau = if gm_note == 53 { 0.0050 } else { 0.0045 };
             cym.exc_amp_decay = (-inv_sr / click_tau).exp();
-            cym.exc_fm_index = (if gm_note == 53 { 1.35 } else { 0.85 }) + 1.75 * hardness;
-            cym.exc_osc_gain = 1.20 * vel_curve;
+            cym.exc_fm_index = (if gm_note == 53 { 1.25 } else { 0.90 }) + 1.45 * hardness;
+            cym.exc_osc_gain = (0.72 + 0.48 * hard_norm) * vel_curve;
+
+            cym.stick_snap_gain = 0.65 * hardness * vel_curve;
+            cym.thump_gain = 0.42 * (1.0 - 0.78 * hard_norm) * (0.55 + 0.45 * malletness) * vel_curve;
+            cym.contact_env = 0.0;
+            cym.contact_gain = 0.0;
 
             // Singing bronze bell cup component (strongest on Ride Bell 53, subtle on Bow 51/59)
+            let bell_cup_hz = (if gm_note == 53 { 1_320.0 } else { 920.0 }
+                * (0.68 + 0.45 * size_pitch))
+                .clamp(520.0, sr * 0.32);
+            cym.bell_base_inc = bell_cup_hz * inv_sr;
             cym.exc_bell_env = 1.0;
             let bell_tau = if gm_note == 53 { 0.038 } else { 0.014 };
             cym.exc_bell_decay = (-inv_sr / bell_tau).exp();
@@ -2312,24 +2431,25 @@ impl PolyVoice {
             } else {
                 0.14 * bell
             } * vel_curve;
-            cym.exc_noise_env = 1.0;
-            cym.exc_noise_decay = (-inv_sr / 0.0015).exp();
-            cym.exc_noise_gain = 0.24 * (0.4 + 0.6 * hardness) * vel_curve;
-            let lp_cut = (4_200.0 + 13_500.0 * hardness).min(sr * 0.45);
-            cym.exc_lp_alpha = (1.0 - (-TAU * lp_cut / sr).exp()).clamp(0.08, 0.96);
+            cym.exc_noise_env = 0.0;
+            cym.exc_noise_gain = 0.0;
+            let lp_cut = (5_200.0 + 12_500.0 * hardness).min(sr * 0.45);
+            cym.exc_lp_alpha = (1.0 - (-TAU * lp_cut / sr).exp()).clamp(0.12, 0.96);
 
-            // Lightly mixed into master output for crisp ride stick definition (`stick_and_bell` is already scaled by `vel_curve`)
-            let direct_vel_tint = 0.65 + 0.35 * vel;
+            // Audible Ride stick mix (`0.55` Bow `51/59`, `0.65` Bell `53`), strictly independent of velocity!
+            let ref_default = if gm_note == 59 { 0.35 } else { 0.75 };
+            let user_stick_scale = (stick_attack_level.max(0.0) / ref_default).clamp(0.0, 3.0);
             cym.direct_stick_mix = if gm_note == 53 {
-                0.30 * (0.45 + 0.55 * hardness) * direct_vel_tint
+                0.65 * (0.50 + 0.50 * hardness) * user_stick_scale
             } else {
-                0.18 * (0.40 + 0.60 * hardness) * direct_vel_tint
+                0.55 * (0.45 + 0.55 * hardness) * user_stick_scale
             };
         } else {
             // Crash / Splash / China (49, 57, 55, 52):
-            // Energetic low-to-mid saw/triangle flex impulse -> feeds DispersionLoop ONLY
-            // (muted from master output; Self-PM + 3-stage disperser + Bank B combs fold it into 6–18 kHz sizzle!).
+            // 1. Raw saw/triangle dispersion driver -> feeds DispersionLoop + `0.08` Stage 2 tap ONLY (muted from master!)
+            // 2. Dedicated wood-edge snap + 220..550 Hz felt-mallet thump `contact_out` mixed post-HPF (`~0.18..0.28`)
             cym.exc_kind = CymbalExcitationKind::CrashMutedImpulse;
+            cym.direct_resonator_tap = 0.08;
             let base_low_hz = match gm_note {
                 55 => 215.0, // 10" Splash
                 52 => 160.0, // 18" China
@@ -2356,7 +2476,21 @@ impl PolyVoice {
             // Warm 2-pole low-passed (<2.2 kHz) initial bronze bow flex so >6 kHz wash blooms genuinely via Stage 1 + Bank B!
             let lp_cut = (950.0 + 1_450.0 * hardness).min(sr * 0.35);
             cym.exc_lp_alpha = (1.0 - (-TAU * lp_cut / sr).exp()).clamp(0.05, 0.82);
-            cym.direct_stick_mix = 0.0;
+
+            // Dedicated Crash wood-edge ping (`1.65..2.6 kHz`, `~4.0 ms`) + 3-pole LP snap (`< 3.0 kHz`) + felt mallet thump (`220..520 Hz`)
+            // Kept cleanly below 4 kHz so >6 kHz wash blooms organically from DispersionLoop Self-PM + Bank B!
+            let edge_hz = (1_650.0 + 950.0 * hard_norm).min(sr * 0.28);
+            cym.contact_inc = edge_hz * inv_sr;
+            cym.contact_env = 1.0;
+            cym.contact_decay = (-inv_sr / 0.0040).exp();
+            cym.contact_gain = 0.56 * hard_norm * vel_curve;
+            cym.stick_snap_gain = 0.56 * hard_norm * vel_curve;
+            let contact_lp_hz = (1_950.0 + 750.0 * hard_norm).min(sr * 0.30);
+            cym.contact_lp_alpha = (1.0 - (-TAU * contact_lp_hz / sr).exp()).clamp(0.08, 0.48);
+            cym.thump_gain = 0.50 * (1.0 - 0.62 * hard_norm) * (0.50 + 0.50 * malletness) * vel_curve;
+
+            let user_stick_scale = (stick_attack_level.max(0.0) / 0.35).clamp(0.0, 3.5);
+            cym.direct_stick_mix = (0.18 + 0.10 * hard_norm) * user_stick_scale;
         }
     }
 
@@ -2386,6 +2520,7 @@ impl PolyVoice {
         mid_cut_db: f32,
         air_sizzle: f32,
         bell_level: f32,
+        stick_attack_level: f32,
         eff_hardness: f32,
         decay_sec: f32,
         pan: f32,
@@ -2423,7 +2558,17 @@ impl PolyVoice {
         let bloom_ms = if is_ride { 20.0 } else { 42.0 };
         cym.bloom_ramp_inc = 1.0 / ((bloom_ms * 0.001) * sr).max(1.0);
 
-        Self::configure_cymbal_excitation(cym, gm_note, size_pitch, hardness, bell, vel, 1.0, sr);
+        Self::configure_cymbal_excitation(
+            cym,
+            gm_note,
+            size_pitch,
+            hardness,
+            bell,
+            stick_attack_level,
+            vel,
+            1.0,
+            sr,
+        );
 
         // Stage 1: Self-Feeding Dispersion Loop (3-stage AP + Slow Vibrato + Clean Hermite Self-PM)
         cym.dispersion.configure(
@@ -2511,6 +2656,7 @@ impl PolyVoice {
         mid_cut_hz: f32,
         mid_cut_db: f32,
         air_sizzle: f32,
+        stick_attack_level: f32,
         eff_hardness: f32,
         decay_sec: f32,
         preserve_delays: bool,
@@ -2519,11 +2665,24 @@ impl PolyVoice {
         let inv_sr = 1.0 / sr;
         let size_pitch = bronze_size_pitch.clamp(0.30, 3.0);
         let hardness = eff_hardness.clamp(0.0, 1.5);
+        let hard_norm = hardness.clamp(0.0, 1.0);
         let is_ride = matches!(gm_note, 51 | 53 | 59);
         let decay_t60 = (decay_sec * 1.25).clamp(0.06, 14.0);
 
         let cym = &mut *self.cymbal;
         cym.air_sizzle_amount = air_sizzle.clamp(0.0, 1.25);
+        if is_ride {
+            let ref_default = if gm_note == 59 { 0.35 } else { 0.75 };
+            let user_stick_scale = (stick_attack_level.max(0.0) / ref_default).clamp(0.0, 3.0);
+            cym.direct_stick_mix = if gm_note == 53 {
+                0.65 * (0.50 + 0.50 * hardness) * user_stick_scale
+            } else {
+                0.55 * (0.45 + 0.55 * hardness) * user_stick_scale
+            };
+        } else {
+            let user_stick_scale = (stick_attack_level.max(0.0) / 0.35).clamp(0.0, 3.5);
+            cym.direct_stick_mix = (0.18 + 0.10 * hard_norm) * user_stick_scale;
+        }
 
         cym.dispersion.configure_inner(
             sr,
@@ -2620,6 +2779,7 @@ impl PolyVoice {
         mid_cut_db: f32,
         air_sizzle: f32,
         bell_level: f32,
+        stick_attack_level: f32,
         eff_hardness: f32,
         decay_sec: f32,
         velocity: f32,
@@ -2658,13 +2818,24 @@ impl PolyVoice {
             mid_cut_hz,
             mid_cut_db,
             air_sizzle,
+            stick_attack_level,
             eff_hardness,
             decay_sec,
             preserve_delays,
         );
 
         let cym = &mut *self.cymbal;
-        Self::configure_cymbal_excitation(cym, gm_note, size_pitch, hardness, bell, vel, zone_gain, sr);
+        Self::configure_cymbal_excitation(
+            cym,
+            gm_note,
+            size_pitch,
+            hardness,
+            bell,
+            stick_attack_level,
+            vel,
+            zone_gain,
+            sr,
+        );
         cym.last_struck_note = gm_note;
         cym.params_dirty = false;
         cym.quiet_samples = 0;
@@ -3395,8 +3566,8 @@ impl PolyVoice {
                     cym.comb_fb_scale = (cym.comb_fb_scale * cym.comb_choke_ramp).max(0.18);
                 }
 
-                // 1. Excitation Generator (Hi-Hat Fast Path vs Ride Stick/Bell vs Crash Muted Impulse)
-                let (exc_sig, direct_stick_out) = match cym.exc_kind {
+                // 1. Excitation Generator (Hi-Hat Fast Path vs Ride Stick/Bell vs Crash Muted Impulse + Contact)
+                let (exc_sig, post_hpf_contact_out, post_eq_stick_out) = match cym.exc_kind {
                     CymbalExcitationKind::HiHatFastPath => {
                         if cym.exc_atk_env < 1.0 {
                             cym.exc_atk_env = (cym.exc_atk_env + cym.exc_atk_inc).min(1.0);
@@ -3412,6 +3583,13 @@ impl PolyVoice {
                                 (cym.exc_phase1 * TAU + mod_s * cym.exc_fm_index * cym.exc_amp_env)
                                     .sin();
                             fm_s * cym.exc_amp_env * cym.exc_osc_gain
+                        } else {
+                            0.0
+                        };
+
+                        let stick_snap = if cym.stick_snap_env > 1.0e-5 {
+                            let bp_s = cym.stick_snap_bpf.process(wn);
+                            bp_s * cym.stick_snap_env * cym.stick_snap_gain
                         } else {
                             0.0
                         };
@@ -3432,35 +3610,54 @@ impl PolyVoice {
 
                         cym.exc_pitch_env = flush_denormal(cym.exc_pitch_env * cym.exc_pitch_decay);
                         cym.exc_amp_env = flush_denormal(cym.exc_amp_env * cym.exc_amp_decay);
+                        cym.stick_snap_env =
+                            flush_denormal(cym.stick_snap_env * cym.stick_snap_decay);
                         cym.exc_noise_env = flush_denormal(cym.exc_noise_env * cym.exc_noise_decay);
 
-                        (osc + noise_burst, 0.0)
+                        let hat_stick_tip = (osc * 0.72 + stick_snap) * cym.exc_atk_env;
+                        (
+                            osc + stick_snap * 0.35 + noise_burst,
+                            0.0,
+                            hat_stick_tip * cym.direct_stick_mix,
+                        )
                     }
 
                     CymbalExcitationKind::RideStickAndBell => {
                         if cym.exc_atk_env < 1.0 {
                             cym.exc_atk_env = (cym.exc_atk_env + cym.exc_atk_inc).min(1.0);
                         }
-                        let active_exc =
-                            cym.exc_amp_env > 1.0e-5 || cym.exc_bell_env > 1.0e-5;
-                        let stick_and_bell = if active_exc {
+                        let active_wood_bell = cym.exc_amp_env > 1.0e-5
+                            || cym.exc_bell_env > 1.0e-5
+                            || cym.stick_snap_env > 1.0e-5;
+                        let wood_and_bell = if active_wood_bell {
                             let inst_inc =
                                 cym.exc_base_inc * (1.0 + cym.exc_pitch_span * cym.exc_pitch_env);
                             cym.exc_phase1 = (cym.exc_phase1 + inst_inc).fract();
                             cym.exc_phase2 =
                                 (cym.exc_phase2 + inst_inc * cym.exc_ratio2).fract();
                             let mod_s = (cym.exc_phase2 * TAU).sin();
+                            // 1.8..3.4 kHz hickory wood-tip FM ping (`~4.5 ms`)
                             let stick_fm = (cym.exc_phase1 * TAU
                                 + mod_s * cym.exc_fm_index * cym.exc_amp_env)
                                 .sin()
                                 * cym.exc_amp_env
                                 * cym.exc_osc_gain;
                             // Singing cast-bronze bell cup ping
-                            let bell_ping = (cym.exc_phase1 * TAU + mod_s * 0.85 * cym.exc_bell_env)
+                            let bell_inc =
+                                cym.bell_base_inc * (1.0 + 0.45 * cym.exc_pitch_env);
+                            cym.bell_phase = (cym.bell_phase + bell_inc).fract();
+                            let bell_ping = (cym.bell_phase * TAU + mod_s * 0.85 * cym.exc_bell_env)
                                 .sin()
                                 * cym.exc_bell_env
                                 * cym.exc_bell_gain;
-                            let tip_snap = wn * cym.exc_noise_env * cym.exc_noise_gain;
+                            // 3.2..5.5 kHz bandpass-focused 2.5 ms hickory contact snap
+                            let tip_snap = if cym.stick_snap_env > 1.0e-5 {
+                                cym.stick_snap_bpf.process(wn)
+                                    * cym.stick_snap_env
+                                    * cym.stick_snap_gain
+                            } else {
+                                0.0
+                            };
                             let raw_exc = (stick_fm + bell_ping + tip_snap) * cym.exc_atk_env;
                             cym.exc_lp_z1 = flush_denormal(
                                 cym.exc_lp_z1 + cym.exc_lp_alpha * (raw_exc - cym.exc_lp_z1),
@@ -3470,13 +3667,35 @@ impl PolyVoice {
                             0.0
                         };
 
+                        // Soft 220..550 Hz ~8..14 ms felt mallet / shoulder thump (inverse with `stick_hardness`)
+                        let mallet_thump = if cym.thump_env > 1.0e-5 {
+                            let t_inc = cym.thump_inc * (1.0 + 0.55 * cym.exc_pitch_env);
+                            cym.thump_phase = (cym.thump_phase + t_inc).fract();
+                            let tri = 4.0 * (cym.thump_phase - 0.5).abs() - 1.0;
+                            let raw_thump =
+                                (0.68 * (cym.thump_phase * TAU).sin() + 0.32 * tri)
+                                    * cym.thump_env
+                                    * cym.thump_gain
+                                    * cym.exc_atk_env;
+                            cym.thump_lp_z1 = flush_denormal(
+                                cym.thump_lp_z1
+                                    + cym.thump_lp_alpha * (raw_thump - cym.thump_lp_z1),
+                            );
+                            cym.thump_lp_z1
+                        } else {
+                            0.0
+                        };
+
                         cym.exc_pitch_env = flush_denormal(cym.exc_pitch_env * cym.exc_pitch_decay);
                         cym.exc_amp_env = flush_denormal(cym.exc_amp_env * cym.exc_amp_decay);
                         cym.exc_bell_env = flush_denormal(cym.exc_bell_env * cym.exc_bell_decay);
-                        cym.exc_noise_env = flush_denormal(cym.exc_noise_env * cym.exc_noise_decay);
+                        cym.stick_snap_env =
+                            flush_denormal(cym.stick_snap_env * cym.stick_snap_decay);
+                        cym.thump_env = flush_denormal(cym.thump_env * cym.thump_decay);
 
-                        // Feeds Stage 1 DispersionLoop AND mixes lightly into master output for stick attack
-                        (stick_and_bell, stick_and_bell * cym.direct_stick_mix)
+                        let stick_and_bell = wood_and_bell + mallet_thump;
+                        // Feeds Stage 1 DispersionLoop + Stage 2 direct tap AND mixes clearly into post-EQ output
+                        (stick_and_bell, 0.0, stick_and_bell * cym.direct_stick_mix)
                     }
 
                     CymbalExcitationKind::CrashMutedImpulse => {
@@ -3489,7 +3708,7 @@ impl PolyVoice {
                             cym.exc_phase1 = (cym.exc_phase1 + inst_inc).fract();
                             cym.exc_phase2 =
                                 (cym.exc_phase2 + inst_inc * cym.exc_ratio2).fract();
-                            // Low-frequency triangle + sawtooth energy impulse
+                            // Low-frequency triangle + sawtooth energy impulse (strictly muted from master!)
                             let p1 = cym.exc_phase1;
                             let p2 = cym.exc_phase2;
                             let tri = 4.0 * (p1 - 0.5).abs() - 1.0;
@@ -3510,12 +3729,70 @@ impl PolyVoice {
                             0.0
                         };
 
+                        // Dedicated Crash contact transient (wood-edge snap + 220..550 Hz felt-mallet thump)
+                        // mixed post-`filter1` (HPF) while keeping raw sawtooth `imp` 100% muted from master!
+                        let edge_contact =
+                            if cym.contact_env > 1.0e-5 || cym.stick_snap_env > 1.0e-5 {
+                                let c_inc = cym.contact_inc * (1.0 + 0.45 * cym.exc_pitch_env);
+                                cym.contact_phase = (cym.contact_phase + c_inc).fract();
+                                let edge_ping = (cym.contact_phase * TAU).sin()
+                                    * cym.contact_env
+                                    * cym.contact_gain;
+                                let edge_snap = if cym.stick_snap_env > 1.0e-5 {
+                                    cym.stick_snap_bpf.process(wn)
+                                        * cym.stick_snap_env
+                                        * cym.stick_snap_gain
+                                } else {
+                                    0.0
+                                };
+                                let raw_edge = (edge_ping + edge_snap) * cym.exc_atk_env;
+                                cym.contact_lp_z1 = flush_denormal(
+                                    cym.contact_lp_z1
+                                        + cym.contact_lp_alpha * (raw_edge - cym.contact_lp_z1),
+                                );
+                                cym.contact_lp_z2 = flush_denormal(
+                                    cym.contact_lp_z2
+                                        + cym.contact_lp_alpha
+                                            * (cym.contact_lp_z1 - cym.contact_lp_z2),
+                                );
+                                cym.contact_lp_z3 = flush_denormal(
+                                    cym.contact_lp_z3
+                                        + cym.contact_lp_alpha
+                                            * (cym.contact_lp_z2 - cym.contact_lp_z3),
+                                );
+                                cym.contact_lp_z3
+                            } else {
+                                0.0
+                            };
+
+                        let mallet_thump = if cym.thump_env > 1.0e-5 {
+                            let t_inc = cym.thump_inc * (1.0 + 0.55 * cym.exc_pitch_env);
+                            cym.thump_phase = (cym.thump_phase + t_inc).fract();
+                            let tri = 4.0 * (cym.thump_phase - 0.5).abs() - 1.0;
+                            let raw_thump =
+                                (0.68 * (cym.thump_phase * TAU).sin() + 0.32 * tri)
+                                    * cym.thump_env
+                                    * cym.thump_gain
+                                    * cym.exc_atk_env;
+                            cym.thump_lp_z1 = flush_denormal(
+                                cym.thump_lp_z1
+                                    + cym.thump_lp_alpha * (raw_thump - cym.thump_lp_z1),
+                            );
+                            cym.thump_lp_z1
+                        } else {
+                            0.0
+                        };
+
                         cym.exc_pitch_env = flush_denormal(cym.exc_pitch_env * cym.exc_pitch_decay);
                         cym.exc_amp_env = flush_denormal(cym.exc_amp_env * cym.exc_amp_decay);
                         cym.exc_noise_env = flush_denormal(cym.exc_noise_env * cym.exc_noise_decay);
+                        cym.contact_env = flush_denormal(cym.contact_env * cym.contact_decay);
+                        cym.stick_snap_env =
+                            flush_denormal(cym.stick_snap_env * cym.stick_snap_decay);
+                        cym.thump_env = flush_denormal(cym.thump_env * cym.thump_decay);
 
-                        // Strictly muted from master output (`0.0` direct bleed) — feeds DispersionLoop ONLY!
-                        (imp, 0.0)
+                        let contact_sig = edge_contact + mallet_thump;
+                        (imp, contact_sig * cym.direct_stick_mix, 0.0)
                     }
                 };
 
@@ -3535,7 +3812,9 @@ impl PolyVoice {
                         cym.dispersion
                             .process(exc_sig, cym.comb_fb_scale, &mut self.rng_state);
                     // Natural two-stage strike-to-halo coupling (`1.0x` on initial bloom, `0.45x` on normalized sustain halo)
-                    let coupled_disp = disp_out * (0.45 + 0.55 * self.fast_env);
+                    // + Zion's direct-to-resonator attack tap (`0.18` Rides, `0.08` Crashes) bypassing `DispersionLoop` delay
+                    let direct_res_tap = exc_sig * cym.direct_resonator_tap;
+                    let coupled_disp = disp_out * (0.45 + 0.55 * self.fast_env) + direct_res_tap;
                     let air_b = if cym.air_sizzle_amount > 1.0e-4 {
                         hp_air
                             * cym.dispersion.energy_env
@@ -3678,11 +3957,14 @@ impl PolyVoice {
                 let comb_env = cym.comb_energy_env;
                 let exc_done = cym.exc_amp_env < 1.0e-5
                     && cym.exc_noise_env < 1.0e-5
-                    && cym.exc_bell_env < 1.0e-5;
+                    && cym.exc_bell_env < 1.0e-5
+                    && cym.stick_snap_env < 1.0e-5
+                    && cym.thump_env < 1.0e-5
+                    && cym.contact_env < 1.0e-5;
 
                 let hp_out = self.filter1.process(polished);
-                let eq_out = self.filter2.process(hp_out);
-                let combined = eq_out * 1.15 + direct_stick_out;
+                let eq_out = self.filter2.process(hp_out + post_hpf_contact_out);
+                let combined = eq_out * 1.15 + post_eq_stick_out;
 
                 self.fast_env = flush_denormal(self.fast_env * self.fast_decay);
                 self.slow_env = flush_denormal(self.slow_env * self.slow_decay);
@@ -4134,8 +4416,8 @@ impl PercussionAndGmPool {
                             c.vibrato_rate_hz,
                             c.vibrato_chaos,
                             c.nonlin_shimmer,
-                            c.pm_tone_hz,
-                            c.fundamental_cluster_hz,
+                            c.pm_tone_hz as f32,
+                            c.fundamental_cluster_hz as f32,
                             c.matrix_spread,
                             c.inharmonic_shift_hz,
                             c.comb_damping_hz,
@@ -4145,6 +4427,7 @@ impl PercussionAndGmPool {
                             c.mid_cut_hz as f32,
                             c.mid_cut_db,
                             c.air_sizzle,
+                            c.stick_attack_level,
                             c.stick_hardness,
                             decay,
                             false,
@@ -4163,7 +4446,7 @@ impl PercussionAndGmPool {
                             Self::drum_note_volume_db_from(dp, active_note),
                         );
                         if active_note == 53 {
-                            let decay = (r.bell_decay_ms * 0.001).clamp(0.05, 15.0);
+                            let decay = ((r.bell_decay_ms as f32) * 0.001).clamp(0.05, 15.0);
                             v.update_cymbal_plate_in_place(
                                 53,
                                 r.bronze_size_pitch * 1.15,
@@ -4184,12 +4467,13 @@ impl PercussionAndGmPool {
                                 r.mid_cut_hz as f32,
                                 r.mid_cut_db * 0.75,
                                 r.air_sizzle * 0.5,
+                                r.stick_attack_level,
                                 (r.stick_hardness + 0.16).min(1.5),
                                 decay,
                                 false,
                             );
                         } else {
-                            let decay = (r.bow_decay_ms * 0.001).clamp(0.05, 15.0);
+                            let decay = ((r.bow_decay_ms as f32) * 0.001).clamp(0.05, 15.0);
                             v.update_cymbal_plate_in_place(
                                 51,
                                 r.bronze_size_pitch,
@@ -4210,6 +4494,7 @@ impl PercussionAndGmPool {
                                 r.mid_cut_hz as f32,
                                 r.mid_cut_db,
                                 r.air_sizzle,
+                                r.stick_attack_level,
                                 r.stick_hardness,
                                 decay,
                                 false,
@@ -4230,7 +4515,14 @@ impl PercussionAndGmPool {
                         let decay_t60 = (decay_sec * 2.1).clamp(0.016, 4.5);
                         let size_pitch = h.bronze_size_pitch.clamp(0.30, 3.0);
                         let hardness = h.stick_hardness.clamp(0.0, 1.5);
+                        let hat_stick_scale =
+                            (h.stick_attack_level.max(0.0) / 0.45).clamp(0.0, 3.5);
                         let cym = &mut *v.cymbal;
+                        cym.direct_stick_mix = if v.voice_tag == 44 {
+                            0.0
+                        } else {
+                            0.35 * (0.35 + 0.65 * hardness) * hat_stick_scale
+                        };
                         cym.configure_comb_banks_inner(
                             sr,
                             h.fundamental_cluster_hz,
@@ -4250,9 +4542,10 @@ impl PercussionAndGmPool {
                             (2_600.0 * size_pitch * (0.85 + 0.30 * hardness)).clamp(1_800.0, 4_500.0);
                         let bank_b_hp = (4_200.0 * size_pitch).clamp(2_800.0, 6_500.0);
                         cym.configure_bank_post_filters(sr, bank_a_lp, bank_b_hp);
-                        cym.polish.configure(sr, h.polish_comb_hz, h.polish_comb_mix);
+                        cym.polish
+                            .configure(sr, h.polish_comb_hz as f32, h.polish_comb_mix);
                         let hp_hz = h.highpass_cutoff_hz.clamp(400.0, sr * 0.43);
-                        let mid_hz = h.mid_cut_hz.clamp(250.0, sr * 0.40);
+                        let mid_hz = (h.mid_cut_hz as f32).clamp(250.0, sr * 0.40);
                         v.filter1
                             .set_coeffs_from(BiquadFilter::highpass(sr, hp_hz, 0.74));
                         v.filter2.set_coeffs_from(BiquadFilter::peaking_eq(
@@ -4404,8 +4697,8 @@ impl PercussionAndGmPool {
                             c.vibrato_rate_hz,
                             c.vibrato_chaos,
                             c.nonlin_shimmer,
-                            c.pm_tone_hz,
-                            c.fundamental_cluster_hz,
+                            c.pm_tone_hz as f32,
+                            c.fundamental_cluster_hz as f32,
                             c.matrix_spread,
                             c.inharmonic_shift_hz,
                             c.comb_damping_hz,
@@ -4416,6 +4709,7 @@ impl PercussionAndGmPool {
                             c.mid_cut_db,
                             c.air_sizzle,
                             c.bell_level,
+                            c.stick_attack_level,
                             eff_hard,
                             decay,
                             eff_vel,
@@ -4427,7 +4721,7 @@ impl PercussionAndGmPool {
                         let r: RideCymbalParams = self.drum_params.ride1_and_bell;
                         let (eff_vel, eff_hard) =
                             self.apply_hit_variation(velocity, r.stick_hardness, r.hit_variation);
-                        let decay = (r.bow_decay_ms * 0.001).clamp(0.05, 15.0);
+                        let decay = ((r.bow_decay_ms as f32) * 0.001).clamp(0.05, 15.0);
                         self.voices[active_slot].re_excite_cymbal(
                             51,
                             r.bronze_size_pitch,
@@ -4449,6 +4743,7 @@ impl PercussionAndGmPool {
                             r.mid_cut_db,
                             r.air_sizzle,
                             r.bell_peak_level,
+                            r.stick_attack_level,
                             eff_hard,
                             decay,
                             eff_vel,
@@ -4463,7 +4758,7 @@ impl PercussionAndGmPool {
                             (r.stick_hardness + 0.16).min(1.5),
                             r.hit_variation,
                         );
-                        let decay = (r.bell_decay_ms * 0.001).clamp(0.05, 15.0);
+                        let decay = ((r.bell_decay_ms as f32) * 0.001).clamp(0.05, 15.0);
                         self.voices[active_slot].re_excite_cymbal(
                             53,
                             r.bronze_size_pitch * 1.15,
@@ -4485,6 +4780,7 @@ impl PercussionAndGmPool {
                             r.mid_cut_db * 0.75,
                             r.air_sizzle * 0.5,
                             (r.bell_peak_level * 1.45).min(2.5),
+                            r.stick_attack_level,
                             eff_hard,
                             decay,
                             eff_vel,
@@ -4717,8 +5013,8 @@ impl PercussionAndGmPool {
                     c.vibrato_rate_hz,
                     c.vibrato_chaos,
                     c.nonlin_shimmer,
-                    c.pm_tone_hz,
-                    c.fundamental_cluster_hz,
+                    c.pm_tone_hz as f32,
+                    c.fundamental_cluster_hz as f32,
                     c.matrix_spread,
                     c.inharmonic_shift_hz,
                     c.comb_damping_hz,
@@ -4729,6 +5025,7 @@ impl PercussionAndGmPool {
                     c.mid_cut_db,
                     c.air_sizzle,
                     c.bell_level,
+                    c.stick_attack_level,
                     eff_hard,
                     decay,
                     pan,
@@ -4740,7 +5037,7 @@ impl PercussionAndGmPool {
                 let r: RideCymbalParams = self.drum_params.ride1_and_bell;
                 let (eff_vel, eff_hard) =
                     self.apply_hit_variation(velocity, r.stick_hardness, r.hit_variation);
-                let decay = (r.bow_decay_ms * 0.001).clamp(0.05, 15.0);
+                let decay = ((r.bow_decay_ms as f32) * 0.001).clamp(0.05, 15.0);
                 self.voices[slot].trigger_cymbal_two_stage(
                     51,
                     r.bronze_size_pitch,
@@ -4762,6 +5059,7 @@ impl PercussionAndGmPool {
                     r.mid_cut_db,
                     r.air_sizzle,
                     r.bell_peak_level,
+                    r.stick_attack_level,
                     eff_hard,
                     decay,
                     0.68,
@@ -4776,7 +5074,7 @@ impl PercussionAndGmPool {
                     (r.stick_hardness + 0.16).min(1.5),
                     r.hit_variation,
                 );
-                let decay = (r.bell_decay_ms * 0.001).clamp(0.05, 15.0);
+                let decay = ((r.bell_decay_ms as f32) * 0.001).clamp(0.05, 15.0);
                 self.voices[slot].trigger_cymbal_two_stage(
                     53,
                     r.bronze_size_pitch * 1.15,
@@ -4798,6 +5096,7 @@ impl PercussionAndGmPool {
                     r.mid_cut_db * 0.75,
                     r.air_sizzle * 0.5,
                     (r.bell_peak_level * 1.45).min(2.5),
+                    r.stick_attack_level,
                     eff_hard,
                     decay,
                     0.68,
@@ -5198,20 +5497,94 @@ mod tests {
         let y_arrive = meta.step(&mut comb_buf, 63, 0.0, 1.0, 1.0);
         assert!(y_arrive > 0.4, "Wet-only comb must output delayed reflection at delay_samples (got {})", y_arrive);
 
-        // 2. Verify Crash (49) mutes excitation from master output (sample 0 == 0.0), while Ride (51) mixes stick click
-        let mut p_crash = PercussionAndGmPool::new(sr);
-        p_crash.trigger_drum(49, 0.95);
-        let (lc0, rc0) = p_crash.next_stereo_frame();
-        assert_eq!(lc0 + rc0, 0.0, "Crash (49) impulse must be muted from master output (feeding DispersionLoop + wet combs only)");
+        // 2. Verify Crash (49) mutes raw sawtooth dispersion driver from master output (sample 0 == 0.0 when
+        //    `stick_attack_level = 0.0`), mixes a clean bounded contact transient at default `stick_attack_level`,
+        //    routes crisp hickory stick click on Ride (51) & Closed Hat (42), and keeps Pedal Hat (44) pure chick.
+        let mut p_crash_no_contact = PercussionAndGmPool::new(sr);
+        p_crash_no_contact.drum_params.crash1.stick_attack_level = 0.0;
+        p_crash_no_contact.trigger_drum(49, 0.95);
+        let (lc0, rc0) = p_crash_no_contact.next_stereo_frame();
+        assert_eq!(
+            lc0 + rc0,
+            0.0,
+            "Crash (49) raw sawtooth dispersion driver must remain muted from master output on sample 0"
+        );
+
+        let mut p_crash_contact = PercussionAndGmPool::new(sr);
+        p_crash_contact.trigger_drum(49, 0.95);
+        let mut crash_contact_peak = 0.0_f32;
+        for _ in 0..24 {
+            let (lc, rc) = p_crash_contact.next_stereo_frame();
+            crash_contact_peak = crash_contact_peak.max((lc + rc).abs());
+        }
+        assert!(
+            crash_contact_peak > 0.005 && crash_contact_peak < 0.85,
+            "Crash (49) dedicated contact transient must be audible yet cleanly bounded (peak={:.5})",
+            crash_contact_peak
+        );
 
         let mut p_ride = PercussionAndGmPool::new(sr);
         p_ride.trigger_drum(51, 0.95);
         let mut ride_stick_early = 0.0_f32;
-        for _ in 0..8 {
+        for _ in 0..24 {
             let (lr, rr) = p_ride.next_stereo_frame();
             ride_stick_early += (lr + rr).abs();
         }
-        assert!(ride_stick_early > 1.0e-3, "Ride (51) must mix bright stick click attack lightly into master output");
+        assert!(
+            ride_stick_early > 0.05,
+            "Ride (51) must mix clearly audible hickory wood-tip stick click into master output (sum={:.5})",
+            ride_stick_early
+        );
+
+        let mut p_hat = PercussionAndGmPool::new(sr);
+        p_hat.trigger_drum(42, 0.90);
+        let closed_mix = p_hat
+            .voices
+            .iter()
+            .find(|v| v.voice_tag == 42)
+            .expect("Closed Hat 42 active")
+            .cymbal
+            .direct_stick_mix;
+        assert!(closed_mix > 0.05, "Closed Hat (42) must route direct stick tip (mix={})", closed_mix);
+        p_hat.all_notes_off();
+        p_hat.trigger_drum(44, 0.90);
+        let pedal_mix = p_hat
+            .voices
+            .iter()
+            .find(|v| v.voice_tag == 44)
+            .expect("Pedal Hat 44 active")
+            .cymbal
+            .direct_stick_mix;
+        assert_eq!(pedal_mix, 0.0, "Pedal Hat (44) must keep direct_stick_mix == 0.0 for pure foot chick");
+
+        // Verify `stick_hardness` shifts transient balance between wooden stick click (2..5.5 kHz) and felt mallet thump (<650 Hz)
+        let measure_attack_tilt = |hardness: f32| -> f32 {
+            let mut pool = PercussionAndGmPool::new(sr);
+            pool.drum_params.ride1_and_bell.hit_variation = 0.0;
+            pool.drum_params.ride1_and_bell.stick_hardness = hardness;
+            pool.trigger_drum(51, 0.85);
+            let mut lp_mallet = BiquadFilter::lowpass(sr, 650.0, 0.707);
+            let mut bp_wood = BiquadFilter::bandpass_peak(sr, 3_200.0, 1.0);
+            let mut low_sq = 0.0_f32;
+            let mut wood_sq = 0.0_f32;
+            for _ in 0..((0.012 * sr) as usize) {
+                let (l, r) = pool.next_stereo_frame();
+                let m = l + r;
+                let lo = lp_mallet.process(m);
+                let hi = bp_wood.process(m);
+                low_sq += lo * lo;
+                wood_sq += hi * hi;
+            }
+            wood_sq / low_sq.max(1.0e-8)
+        };
+        let tilt_soft_mallet = measure_attack_tilt(0.0);
+        let tilt_hard_wood = measure_attack_tilt(1.4);
+        assert!(
+            tilt_hard_wood > tilt_soft_mallet * 3.0,
+            "High stick_hardness must shift transient energy from felt mallet thump to hickory wood click (mallet_ratio={:.3}, wood_ratio={:.3})",
+            tilt_soft_mallet,
+            tilt_hard_wood
+        );
 
         // 3. Verify HilbertFreqShifter shifts a 1000 Hz sinusoid upward cleanly when shift_hz = +300 Hz
         let mut hilbert_up = HilbertFreqShifter::default();
@@ -5422,8 +5795,8 @@ mod tests {
         let mut p_long = PercussionAndGmPool::new(sr);
         p_short.drum_params.ride1_and_bell.hit_variation = 0.0;
         p_long.drum_params.ride1_and_bell.hit_variation = 0.0;
-        p_short.drum_params.ride1_and_bell.bow_decay_ms = 800.0;
-        p_long.drum_params.ride1_and_bell.bow_decay_ms = 5_000.0;
+        p_short.drum_params.ride1_and_bell.bow_decay_ms = 800;
+        p_long.drum_params.ride1_and_bell.bow_decay_ms = 5_000;
 
         p_short.trigger_drum(51, 0.90);
         p_long.trigger_drum(51, 0.90);
@@ -5681,16 +6054,17 @@ mod tests {
         measure_single_cymbal_fader_diff("vibrato_rate_hz", &|c| c.vibrato_rate_hz = 1.2);
         measure_single_cymbal_fader_diff("vibrato_chaos", &|c| c.vibrato_chaos = 0.02);
         measure_single_cymbal_fader_diff("nonlin_shimmer", &|c| c.nonlin_shimmer = 0.0);
-        measure_single_cymbal_fader_diff("pm_tone_hz", &|c| c.pm_tone_hz = 350.0);
+        measure_single_cymbal_fader_diff("pm_tone_hz", &|c| c.pm_tone_hz = 350);
         measure_single_cymbal_fader_diff("air_sizzle", &|c| c.air_sizzle = 0.95);
         measure_single_cymbal_fader_diff("fundamental_cluster_hz", &|c| {
-            c.fundamental_cluster_hz = 240.0
+            c.fundamental_cluster_hz = 240
         });
         measure_single_cymbal_fader_diff("matrix_spread", &|c| c.matrix_spread = 2.6);
         measure_single_cymbal_fader_diff("inharmonic_shift_hz", &|c| c.inharmonic_shift_hz = 320.0);
         measure_single_cymbal_fader_diff("comb_damping_hz", &|c| c.comb_damping_hz = 1_800.0);
         measure_single_cymbal_fader_diff("bell_level", &|c| c.bell_level = 0.0);
         measure_single_cymbal_fader_diff("stick_hardness", &|c| c.stick_hardness = 1.45);
+        measure_single_cymbal_fader_diff("stick_attack_level", &|c| c.stick_attack_level = 1.40);
         measure_single_cymbal_fader_diff("polish_comb_hz", &|c| c.polish_comb_hz = 950);
         measure_single_cymbal_fader_diff("polish_comb_mix", &|c| c.polish_comb_mix = 0.0);
         measure_single_cymbal_fader_diff("cutoff_hz", &|c| c.cutoff_hz = 7_500.0);
@@ -5739,11 +6113,12 @@ mod tests {
 
         measure_ride_fader_diff("bow_volume_db", 51, &|r| r.bow_volume_db = 8.0);
         measure_ride_fader_diff("bell_volume_db", 53, &|r| r.bell_volume_db = 8.0);
-        measure_ride_fader_diff("bow_decay_ms", 51, &|r| r.bow_decay_ms = 200.0);
-        measure_ride_fader_diff("bell_decay_ms", 53, &|r| r.bell_decay_ms = 200.0);
+        measure_ride_fader_diff("bow_decay_ms", 51, &|r| r.bow_decay_ms = 200);
+        measure_ride_fader_diff("bell_decay_ms", 53, &|r| r.bell_decay_ms = 200);
         measure_ride_fader_diff("bronze_size_pitch", 51, &|r| r.bronze_size_pitch = 1.40);
         measure_ride_fader_diff("dispersion_size_ms", 51, &|r| r.dispersion_size_ms = 2.0);
         measure_ride_fader_diff("bell_peak_level", 53, &|r| r.bell_peak_level = 1.85);
+        measure_ride_fader_diff("stick_attack_level", 51, &|r| r.stick_attack_level = 0.0);
         measure_ride_fader_diff("cutoff_hz", 51, &|r| r.cutoff_hz = 6_500);
         measure_ride_fader_diff("mid_cut_db", 51, &|r| r.mid_cut_db = 4.0);
         measure_ride_fader_diff("inharmonic_shift_hz", 51, &|r| r.inharmonic_shift_hz = 250.0);

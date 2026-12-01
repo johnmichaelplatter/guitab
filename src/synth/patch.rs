@@ -908,20 +908,23 @@ fn default_hat_inharmonic_shift_hz() -> f32 {
 fn default_hat_comb_damping_hz() -> f32 {
     5_600.0
 }
-fn default_hat_polish_comb_hz() -> f32 {
-    3_100.0
+fn default_hat_polish_comb_hz() -> u16 {
+    3_100
 }
 fn default_hat_polish_comb_mix() -> f32 {
     0.205
 }
-fn default_hat_mid_cut_hz() -> f32 {
-    920.0
+fn default_hat_mid_cut_hz() -> u16 {
+    920
 }
 fn default_hat_mid_cut_db() -> f32 {
     -24.60
 }
 fn default_hat_serial_sizzle() -> bool {
     true
+}
+fn default_hat_stick_attack_level() -> f32 {
+    0.45
 }
 
 /// Deserializes an integer Hz parameter (`u16`) from either an integer or float literal in JSON/YAML.
@@ -990,18 +993,21 @@ pub struct HiHatParams {
     /// Internal one-pole low-pass material damping frequency inside all 12 comb loops (`1500.0..=18000.0 Hz`).
     #[serde(default = "default_hat_comb_damping_hz")]
     pub comb_damping_hz: f32,
-    /// Post-sum static polish comb frequency in Hz (`400.0..=8000.0 Hz`).
-    #[serde(default = "default_hat_polish_comb_hz")]
-    pub polish_comb_hz: f32,
     /// Post-sum static polish comb wet sheen mix (`0.0..=0.80`).
     #[serde(default = "default_hat_polish_comb_mix")]
     pub polish_comb_mix: f32,
-    /// Post-comb mid-cut peaking EQ center frequency in Hz (`350.0..=3500.0 Hz`).
-    #[serde(default = "default_hat_mid_cut_hz")]
-    pub mid_cut_hz: f32,
     /// Post-comb mid-cut peaking EQ gain in dB (`-18.0..=+6.0 dB`).
     #[serde(default = "default_hat_mid_cut_db")]
     pub mid_cut_db: f32,
+    /// Direct wood-tip stick click mix level (`0.0..=1.5`, default `0.45`).
+    #[serde(default = "default_hat_stick_attack_level")]
+    pub stick_attack_level: f32,
+    /// Post-sum static polish comb frequency in Hz (`400..=8000 Hz`, compact `u16` keeping `SynthCommand <= 96B`).
+    #[serde(default = "default_hat_polish_comb_hz", deserialize_with = "de_u16_or_f32")]
+    pub polish_comb_hz: u16,
+    /// Post-comb mid-cut peaking EQ center frequency in Hz (`350..=3500 Hz`, compact `u16` keeping `SynthCommand <= 96B`).
+    #[serde(default = "default_hat_mid_cut_hz", deserialize_with = "de_u16_or_f32")]
+    pub mid_cut_hz: u16,
     /// Routes 4 combs of Bank B in serial cascade for extra ringy metallic hi-hat sizzle.
     #[serde(default = "default_hat_serial_sizzle")]
     pub serial_sizzle: bool,
@@ -1027,10 +1033,11 @@ impl Default for HiHatParams {
             fundamental_cluster_hz: 550.0,
             inharmonic_shift_hz: -1_073.0,
             comb_damping_hz: 5_600.0,
-            polish_comb_hz: 3_100.0,
             polish_comb_mix: 0.205,
-            mid_cut_hz: 920.0,
             mid_cut_db: -24.60,
+            stick_attack_level: 0.45,
+            polish_comb_hz: 3_100,
+            mid_cut_hz: 920,
             serial_sizzle: true,
         }
     }
@@ -1057,11 +1064,11 @@ fn default_cymbal_vibrato_rate_hz() -> f32 {
 fn default_cymbal_vibrato_chaos() -> f32 {
     0.78
 }
-fn default_cymbal_pm_tone_hz() -> f32 {
-    2_700.0
+fn default_cymbal_pm_tone_hz() -> u16 {
+    2_700
 }
-fn default_cymbal_fund_cluster_hz() -> f32 {
-    830.0
+fn default_cymbal_fund_cluster_hz() -> u16 {
+    830
 }
 fn default_cymbal_inharmonic_shift_hz() -> f32 {
     -595.0
@@ -1083,6 +1090,9 @@ fn default_cymbal_mid_cut_db() -> f32 {
 }
 fn default_cymbal_air_sizzle() -> f32 {
     0.12
+}
+fn default_cymbal_stick_attack_level() -> f32 {
+    0.35
 }
 
 fn default_ride_plate_dispersion() -> f32 {
@@ -1139,6 +1149,9 @@ fn default_ride_mid_cut_db() -> f32 {
 fn default_ride_air_sizzle() -> f32 {
     0.03
 }
+fn default_ride_stick_attack_level() -> f32 {
+    0.75
+}
 
 /// Individually shapeable Two-Stage Dispersive + Parallel Inharmonic Comb cymbal parameters
 /// (Crash 1, Crash 2, Splash, China, Ride 2).
@@ -1182,12 +1195,6 @@ pub struct SingleCymbalParams {
     /// Stage 1 Hammering Vibrato chaos / random-walk vs stepped blend (`0.0` = smooth sheen, `1.0` = chaotic wash).
     #[serde(default = "default_cymbal_vibrato_chaos")]
     pub vibrato_chaos: f32,
-    /// Stage 1 Bronze Swell self-PM one-pole low-pass tone frequency in Hz (`200.0..=8000.0 Hz`).
-    #[serde(default = "default_cymbal_pm_tone_hz")]
-    pub pm_tone_hz: f32,
-    /// Stage 2 Bank A lower-order whole-plate fundamental comb cluster frequency in Hz (`120.0..=1400.0 Hz`).
-    #[serde(default = "default_cymbal_fund_cluster_hz")]
-    pub fundamental_cluster_hz: f32,
     /// Stage 2 Post-Comb Hilbert frequency shifter offset in Hz (`-200.0..=+400.0 Hz`).
     #[serde(default = "default_cymbal_inharmonic_shift_hz")]
     pub inharmonic_shift_hz: f32,
@@ -1203,6 +1210,15 @@ pub struct SingleCymbalParams {
     /// Optional plate-energy-coupled 6–18 kHz air turbulence sizzle blend (`0.0..=1.0`).
     #[serde(default = "default_cymbal_air_sizzle")]
     pub air_sizzle: f32,
+    /// Direct stick click / felt mallet contact mix level (`0.0..=1.5`, default `0.35`).
+    #[serde(default = "default_cymbal_stick_attack_level")]
+    pub stick_attack_level: f32,
+    /// Stage 1 Bronze Swell self-PM one-pole low-pass tone frequency in Hz (`200..=8000 Hz`, compact `u16` keeping `SynthCommand <= 96B`).
+    #[serde(default = "default_cymbal_pm_tone_hz", deserialize_with = "de_u16_or_f32")]
+    pub pm_tone_hz: u16,
+    /// Stage 2 Bank A lower-order whole-plate fundamental comb cluster frequency in Hz (`120..=1400 Hz`, compact `u16` keeping `SynthCommand <= 96B`).
+    #[serde(default = "default_cymbal_fund_cluster_hz", deserialize_with = "de_u16_or_f32")]
+    pub fundamental_cluster_hz: u16,
     /// Post-sum 4-comb parallel spectral polish frequency in Hz (`400..=8000 Hz`, compact `u16` keeping `SynthCommand <= 96B`).
     #[serde(default = "default_cymbal_polish_comb_hz", deserialize_with = "de_u16_or_f32")]
     pub polish_comb_hz: u16,
@@ -1235,13 +1251,14 @@ impl SingleCymbalParams {
             vibrato_depth: 0.16,
             vibrato_rate_hz: 24.00,
             vibrato_chaos: 0.78,
-            pm_tone_hz: 2_700.0,
-            fundamental_cluster_hz: 830.0,
             inharmonic_shift_hz: -595.0,
             comb_damping_hz: 11_100.0,
             polish_comb_mix: 0.80,
             mid_cut_db: -15.50,
             air_sizzle: 0.12,
+            stick_attack_level: 0.35,
+            pm_tone_hz: 2_700,
+            fundamental_cluster_hz: 830,
             polish_comb_hz: 5_000,
             mid_cut_hz: 2_500,
         }
@@ -1264,13 +1281,14 @@ impl SingleCymbalParams {
             vibrato_depth: 0.22,
             vibrato_rate_hz: 20.70,
             vibrato_chaos: 0.46,
-            pm_tone_hz: 1_900.0,
-            fundamental_cluster_hz: 370.0,
             inharmonic_shift_hz: -355.0,
             comb_damping_hz: 11_000.0,
             polish_comb_mix: 0.80,
             mid_cut_db: -15.50,
             air_sizzle: 0.10,
+            stick_attack_level: 0.35,
+            pm_tone_hz: 1_900,
+            fundamental_cluster_hz: 370,
             polish_comb_hz: 250,
             mid_cut_hz: 1_170,
         }
@@ -1293,13 +1311,14 @@ impl SingleCymbalParams {
             vibrato_depth: 0.415,
             vibrato_rate_hz: 42.80,
             vibrato_chaos: 0.14,
-            pm_tone_hz: 1_300.0,
-            fundamental_cluster_hz: 270.0,
             inharmonic_shift_hz: -1_573.0,
             comb_damping_hz: 13_000.0,
             polish_comb_mix: 0.225,
             mid_cut_db: -17.00,
             air_sizzle: 0.00,
+            stick_attack_level: 0.35,
+            pm_tone_hz: 1_300,
+            fundamental_cluster_hz: 270,
             polish_comb_hz: 3_900,
             mid_cut_hz: 2_300,
         }
@@ -1322,13 +1341,14 @@ impl SingleCymbalParams {
             vibrato_depth: 1.24,
             vibrato_rate_hz: 25.00,
             vibrato_chaos: 0.28,
-            pm_tone_hz: 2_300.0,
-            fundamental_cluster_hz: 610.0,
             inharmonic_shift_hz: -150.0,
             comb_damping_hz: 15_800.0,
             polish_comb_mix: 0.26,
             mid_cut_db: -6.50,
             air_sizzle: 0.63,
+            stick_attack_level: 0.35,
+            pm_tone_hz: 2_300,
+            fundamental_cluster_hz: 610,
             polish_comb_hz: 5_600,
             mid_cut_hz: 1_320,
         }
@@ -1351,13 +1371,14 @@ impl SingleCymbalParams {
             vibrato_depth: 0.50,
             vibrato_rate_hz: 46.50,
             vibrato_chaos: 0.04,
-            pm_tone_hz: 400.0,
-            fundamental_cluster_hz: 980.0,
             inharmonic_shift_hz: 210.0,
             comb_damping_hz: 7_500.0,
             polish_comb_mix: 0.36,
             mid_cut_db: -14.80,
             air_sizzle: 0.06,
+            stick_attack_level: 0.35,
+            pm_tone_hz: 400,
+            fundamental_cluster_hz: 980,
             polish_comb_hz: 7_900,
             mid_cut_hz: 1_200,
         }
@@ -1373,10 +1394,6 @@ pub struct RideCymbalParams {
     /// Absolute Ride Bell (GM 53) output volume in dB (`-48.0..=+24.0 dB`).
     #[serde(default = "default_zero_db")]
     pub bell_volume_db: f32,
-    /// Ride bow wash decay duration in milliseconds (300.0..=6000.0 ms).
-    pub bow_decay_ms: f32,
-    /// Ride bell singing cup decay duration in milliseconds (200.0..=5000.0 ms).
-    pub bell_decay_ms: f32,
     /// Shared bronze plate diameter/pitch scaling multiplier (0.5..=2.0).
     #[serde(default = "default_ride_bronze_size_pitch")]
     pub bronze_size_pitch: f32,
@@ -1420,6 +1437,15 @@ pub struct RideCymbalParams {
     /// Optional plate-energy-coupled 6–18 kHz air turbulence sizzle blend (`0.0..=1.0`).
     #[serde(default = "default_ride_air_sizzle")]
     pub air_sizzle: f32,
+    /// Direct hickory stick / felt mallet mix level (`0.0..=1.5`, default `0.75`).
+    #[serde(default = "default_ride_stick_attack_level")]
+    pub stick_attack_level: f32,
+    /// Ride bow wash decay duration in milliseconds (300..=15000 ms, compact `u16` keeping `SynthCommand <= 96B`).
+    #[serde(deserialize_with = "de_u16_or_f32")]
+    pub bow_decay_ms: u16,
+    /// Ride bell singing cup decay duration in milliseconds (200..=15000 ms, compact `u16` keeping `SynthCommand <= 96B`).
+    #[serde(deserialize_with = "de_u16_or_f32")]
+    pub bell_decay_ms: u16,
     /// Post-comb highpass filter cutoff frequency in Hz (`post_hp_hz`, 800..=12000 Hz, compact `u16`).
     #[serde(default = "default_ride_cutoff_hz", deserialize_with = "de_u16_or_f32")]
     pub cutoff_hz: u16,
@@ -1445,8 +1471,6 @@ impl Default for RideCymbalParams {
         Self {
             bow_volume_db: -4.00,
             bell_volume_db: -3.00,
-            bow_decay_ms: 2_600.0,
-            bell_decay_ms: 2_900.0,
             bronze_size_pitch: 0.35,
             matrix_spread: 0.50,
             plate_dispersion: 1.17,
@@ -1462,6 +1486,9 @@ impl Default for RideCymbalParams {
             polish_comb_mix: 0.69,
             mid_cut_db: -18.00,
             air_sizzle: 0.03,
+            stick_attack_level: 0.75,
+            bow_decay_ms: 2_600,
+            bell_decay_ms: 2_900,
             cutoff_hz: 500,
             pm_tone_hz: 5_200,
             fundamental_cluster_hz: 750,
@@ -2591,23 +2618,24 @@ impl SynthPreset {
             out.push_str(&format!("      \"vibrato_depth\": {:.4},\n", c.vibrato_depth));
             out.push_str(&format!("      \"vibrato_rate_hz\": {:.2},\n", c.vibrato_rate_hz));
             out.push_str(&format!("      \"vibrato_chaos\": {:.4},\n", c.vibrato_chaos));
-            out.push_str(&format!("      \"pm_tone_hz\": {:.1},\n", c.pm_tone_hz));
-            out.push_str(&format!("      \"fundamental_cluster_hz\": {:.1},\n", c.fundamental_cluster_hz));
+            out.push_str(&format!("      \"pm_tone_hz\": {},\n", c.pm_tone_hz));
+            out.push_str(&format!("      \"fundamental_cluster_hz\": {},\n", c.fundamental_cluster_hz));
             out.push_str(&format!("      \"inharmonic_shift_hz\": {:.1},\n", c.inharmonic_shift_hz));
             out.push_str(&format!("      \"comb_damping_hz\": {:.1},\n", c.comb_damping_hz));
             out.push_str(&format!("      \"polish_comb_hz\": {},\n", c.polish_comb_hz));
             out.push_str(&format!("      \"polish_comb_mix\": {:.4},\n", c.polish_comb_mix));
             out.push_str(&format!("      \"mid_cut_hz\": {},\n", c.mid_cut_hz));
             out.push_str(&format!("      \"mid_cut_db\": {:.2},\n", c.mid_cut_db));
-            out.push_str(&format!("      \"air_sizzle\": {:.4}\n", c.air_sizzle));
+            out.push_str(&format!("      \"air_sizzle\": {:.4},\n", c.air_sizzle));
+            out.push_str(&format!("      \"stick_attack_level\": {:.4}\n", c.stick_attack_level));
             out.push_str(if trailing_comma { "    },\n" } else { "    }\n" });
         };
         let write_ride_cymbal = |out: &mut String, key: &str, r: &RideCymbalParams, trailing_comma: bool| {
             out.push_str(&format!("    \"{}\": {{\n", key));
             out.push_str(&format!("      \"bow_volume_db\": {:.2},\n", r.bow_volume_db));
             out.push_str(&format!("      \"bell_volume_db\": {:.2},\n", r.bell_volume_db));
-            out.push_str(&format!("      \"bow_decay_ms\": {:.1},\n", r.bow_decay_ms));
-            out.push_str(&format!("      \"bell_decay_ms\": {:.1},\n", r.bell_decay_ms));
+            out.push_str(&format!("      \"bow_decay_ms\": {},\n", r.bow_decay_ms));
+            out.push_str(&format!("      \"bell_decay_ms\": {},\n", r.bell_decay_ms));
             out.push_str(&format!("      \"cutoff_hz\": {},\n", r.cutoff_hz));
             out.push_str(&format!("      \"bronze_size_pitch\": {:.4},\n", r.bronze_size_pitch));
             out.push_str(&format!("      \"matrix_spread\": {:.4},\n", r.matrix_spread));
@@ -2628,7 +2656,8 @@ impl SynthPreset {
             out.push_str(&format!("      \"polish_comb_mix\": {:.4},\n", r.polish_comb_mix));
             out.push_str(&format!("      \"mid_cut_hz\": {},\n", r.mid_cut_hz));
             out.push_str(&format!("      \"mid_cut_db\": {:.2},\n", r.mid_cut_db));
-            out.push_str(&format!("      \"air_sizzle\": {:.4}\n", r.air_sizzle));
+            out.push_str(&format!("      \"air_sizzle\": {:.4},\n", r.air_sizzle));
+            out.push_str(&format!("      \"stick_attack_level\": {:.4}\n", r.stick_attack_level));
             out.push_str(if trailing_comma { "    },\n" } else { "    }\n" });
         };
         let write_perc_aux = |out: &mut String, key: &str, a: &PercAuxParams, trailing_comma: bool| {
@@ -2683,10 +2712,11 @@ impl SynthPreset {
         out.push_str(&format!("      \"fundamental_cluster_hz\": {:.1},\n", dp.hi_hats.fundamental_cluster_hz));
         out.push_str(&format!("      \"inharmonic_shift_hz\": {:.1},\n", dp.hi_hats.inharmonic_shift_hz));
         out.push_str(&format!("      \"comb_damping_hz\": {:.1},\n", dp.hi_hats.comb_damping_hz));
-        out.push_str(&format!("      \"polish_comb_hz\": {:.1},\n", dp.hi_hats.polish_comb_hz));
+        out.push_str(&format!("      \"polish_comb_hz\": {},\n", dp.hi_hats.polish_comb_hz));
         out.push_str(&format!("      \"polish_comb_mix\": {:.4},\n", dp.hi_hats.polish_comb_mix));
-        out.push_str(&format!("      \"mid_cut_hz\": {:.1},\n", dp.hi_hats.mid_cut_hz));
+        out.push_str(&format!("      \"mid_cut_hz\": {},\n", dp.hi_hats.mid_cut_hz));
         out.push_str(&format!("      \"mid_cut_db\": {:.2},\n", dp.hi_hats.mid_cut_db));
+        out.push_str(&format!("      \"stick_attack_level\": {:.4},\n", dp.hi_hats.stick_attack_level));
         out.push_str(&format!("      \"serial_sizzle\": {}\n", dp.hi_hats.serial_sizzle));
         out.push_str("    },\n");
         write_single_cymbal(&mut out, "crash1", &dp.crash1, true);
@@ -2948,13 +2978,15 @@ pub mod compact_yaml {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub comb_damping_hz: Option<f32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        pub polish_comb_hz: Option<f32>,
+        pub polish_comb_hz: Option<u16>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub polish_comb_mix: Option<f32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        pub mid_cut_hz: Option<f32>,
+        pub mid_cut_hz: Option<u16>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub mid_cut_db: Option<f32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub stick_attack_level: Option<f32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub serial_sizzle: Option<bool>,
     }
@@ -2979,10 +3011,19 @@ pub mod compact_yaml {
                 fundamental_cluster_hz: diff_f32(val.fundamental_cluster_hz, def.fundamental_cluster_hz),
                 inharmonic_shift_hz: diff_f32(val.inharmonic_shift_hz, def.inharmonic_shift_hz),
                 comb_damping_hz: diff_f32(val.comb_damping_hz, def.comb_damping_hz),
-                polish_comb_hz: diff_f32(val.polish_comb_hz, def.polish_comb_hz),
+                polish_comb_hz: if val.polish_comb_hz != def.polish_comb_hz {
+                    Some(val.polish_comb_hz)
+                } else {
+                    None
+                },
                 polish_comb_mix: diff_f32(val.polish_comb_mix, def.polish_comb_mix),
-                mid_cut_hz: diff_f32(val.mid_cut_hz, def.mid_cut_hz),
+                mid_cut_hz: if val.mid_cut_hz != def.mid_cut_hz {
+                    Some(val.mid_cut_hz)
+                } else {
+                    None
+                },
                 mid_cut_db: diff_f32(val.mid_cut_db, def.mid_cut_db),
+                stick_attack_level: diff_f32(val.stick_attack_level, def.stick_attack_level),
                 serial_sizzle: if val.serial_sizzle != def.serial_sizzle {
                     Some(val.serial_sizzle)
                 } else {
@@ -3018,6 +3059,7 @@ pub mod compact_yaml {
             if let Some(v) = self.polish_comb_mix { out.polish_comb_mix = v; }
             if let Some(v) = self.mid_cut_hz { out.mid_cut_hz = v; }
             if let Some(v) = self.mid_cut_db { out.mid_cut_db = v; }
+            if let Some(v) = self.stick_attack_level { out.stick_attack_level = v; }
             if let Some(v) = self.serial_sizzle { out.serial_sizzle = v; }
         }
     }
@@ -3053,9 +3095,9 @@ pub mod compact_yaml {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub vibrato_chaos: Option<f32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        pub pm_tone_hz: Option<f32>,
+        pub pm_tone_hz: Option<u16>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        pub fundamental_cluster_hz: Option<f32>,
+        pub fundamental_cluster_hz: Option<u16>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub inharmonic_shift_hz: Option<f32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3070,6 +3112,8 @@ pub mod compact_yaml {
         pub mid_cut_db: Option<f32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub air_sizzle: Option<f32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub stick_attack_level: Option<f32>,
     }
 
     impl SingleCymbalPatch {
@@ -3089,8 +3133,16 @@ pub mod compact_yaml {
                 vibrato_depth: diff_f32(val.vibrato_depth, def.vibrato_depth),
                 vibrato_rate_hz: diff_f32(val.vibrato_rate_hz, def.vibrato_rate_hz),
                 vibrato_chaos: diff_f32(val.vibrato_chaos, def.vibrato_chaos),
-                pm_tone_hz: diff_f32(val.pm_tone_hz, def.pm_tone_hz),
-                fundamental_cluster_hz: diff_f32(val.fundamental_cluster_hz, def.fundamental_cluster_hz),
+                pm_tone_hz: if val.pm_tone_hz != def.pm_tone_hz {
+                    Some(val.pm_tone_hz)
+                } else {
+                    None
+                },
+                fundamental_cluster_hz: if val.fundamental_cluster_hz != def.fundamental_cluster_hz {
+                    Some(val.fundamental_cluster_hz)
+                } else {
+                    None
+                },
                 inharmonic_shift_hz: diff_f32(val.inharmonic_shift_hz, def.inharmonic_shift_hz),
                 comb_damping_hz: diff_f32(val.comb_damping_hz, def.comb_damping_hz),
                 polish_comb_hz: if val.polish_comb_hz != def.polish_comb_hz {
@@ -3106,6 +3158,7 @@ pub mod compact_yaml {
                 },
                 mid_cut_db: diff_f32(val.mid_cut_db, def.mid_cut_db),
                 air_sizzle: diff_f32(val.air_sizzle, def.air_sizzle),
+                stick_attack_level: diff_f32(val.stick_attack_level, def.stick_attack_level),
             };
             if p == Self::default() {
                 None
@@ -3138,6 +3191,7 @@ pub mod compact_yaml {
             if let Some(v) = self.mid_cut_hz { out.mid_cut_hz = v; }
             if let Some(v) = self.mid_cut_db { out.mid_cut_db = v; }
             if let Some(v) = self.air_sizzle { out.air_sizzle = v; }
+            if let Some(v) = self.stick_attack_level { out.stick_attack_level = v; }
         }
     }
 
@@ -3148,9 +3202,9 @@ pub mod compact_yaml {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub bell_volume_db: Option<f32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        pub bow_decay_ms: Option<f32>,
+        pub bow_decay_ms: Option<u16>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        pub bell_decay_ms: Option<f32>,
+        pub bell_decay_ms: Option<u16>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub cutoff_hz: Option<u16>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3193,6 +3247,8 @@ pub mod compact_yaml {
         pub mid_cut_db: Option<f32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub air_sizzle: Option<f32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub stick_attack_level: Option<f32>,
     }
 
     impl RideCymbalPatch {
@@ -3200,8 +3256,16 @@ pub mod compact_yaml {
             let p = Self {
                 bow_volume_db: diff_f32(val.bow_volume_db, def.bow_volume_db),
                 bell_volume_db: diff_f32(val.bell_volume_db, def.bell_volume_db),
-                bow_decay_ms: diff_f32(val.bow_decay_ms, def.bow_decay_ms),
-                bell_decay_ms: diff_f32(val.bell_decay_ms, def.bell_decay_ms),
+                bow_decay_ms: if val.bow_decay_ms != def.bow_decay_ms {
+                    Some(val.bow_decay_ms)
+                } else {
+                    None
+                },
+                bell_decay_ms: if val.bell_decay_ms != def.bell_decay_ms {
+                    Some(val.bell_decay_ms)
+                } else {
+                    None
+                },
                 cutoff_hz: if val.cutoff_hz != def.cutoff_hz {
                     Some(val.cutoff_hz)
                 } else {
@@ -3247,6 +3311,7 @@ pub mod compact_yaml {
                 },
                 mid_cut_db: diff_f32(val.mid_cut_db, def.mid_cut_db),
                 air_sizzle: diff_f32(val.air_sizzle, def.air_sizzle),
+                stick_attack_level: diff_f32(val.stick_attack_level, def.stick_attack_level),
             };
             if p == Self::default() {
                 None
@@ -3281,6 +3346,7 @@ pub mod compact_yaml {
             if let Some(v) = self.mid_cut_hz { out.mid_cut_hz = v; }
             if let Some(v) = self.mid_cut_db { out.mid_cut_db = v; }
             if let Some(v) = self.air_sizzle { out.air_sizzle = v; }
+            if let Some(v) = self.stick_attack_level { out.stick_attack_level = v; }
         }
     }
 
@@ -4118,17 +4184,18 @@ mod tests {
         p.drum_params.hi_hats.fundamental_cluster_hz = 540.0;
         p.drum_params.hi_hats.inharmonic_shift_hz = -85.0;
         p.drum_params.hi_hats.comb_damping_hz = 9_200.0;
-        p.drum_params.hi_hats.polish_comb_hz = 4_100.0;
+        p.drum_params.hi_hats.polish_comb_hz = 4_100;
         p.drum_params.hi_hats.polish_comb_mix = 0.38;
-        p.drum_params.hi_hats.mid_cut_hz = 1_200.0;
+        p.drum_params.hi_hats.mid_cut_hz = 1_200;
         p.drum_params.hi_hats.mid_cut_db = -9.5;
+        p.drum_params.hi_hats.stick_attack_level = 0.62;
 
         p.drum_params.crash1.dispersion_size_ms = 14.2;
         p.drum_params.crash1.vibrato_depth = 0.21;
         p.drum_params.crash1.vibrato_rate_hz = 8.75;
         p.drum_params.crash1.vibrato_chaos = 0.85;
-        p.drum_params.crash1.pm_tone_hz = 3_100.0;
-        p.drum_params.crash1.fundamental_cluster_hz = 350.0;
+        p.drum_params.crash1.pm_tone_hz = 3_100;
+        p.drum_params.crash1.fundamental_cluster_hz = 350;
         p.drum_params.crash1.inharmonic_shift_hz = 190.0;
         p.drum_params.crash1.comb_damping_hz = 8_800.0;
         p.drum_params.crash1.polish_comb_hz = 2_800;
@@ -4136,6 +4203,7 @@ mod tests {
         p.drum_params.crash1.mid_cut_hz = 950;
         p.drum_params.crash1.mid_cut_db = -10.5;
         p.drum_params.crash1.air_sizzle = 0.42;
+        p.drum_params.crash1.stick_attack_level = 0.50;
 
         p.drum_params.ride1_and_bell.dispersion_size_ms = 16.5;
         p.drum_params.ride1_and_bell.vibrato_depth = 0.05;
@@ -4150,6 +4218,7 @@ mod tests {
         p.drum_params.ride1_and_bell.mid_cut_hz = 880;
         p.drum_params.ride1_and_bell.mid_cut_db = -6.0;
         p.drum_params.ride1_and_bell.air_sizzle = 0.25;
+        p.drum_params.ride1_and_bell.stick_attack_level = 0.92;
 
         let json = p.to_json_string().expect("JSON export failed");
         let from_json = SynthPreset::from_json_string(&json).expect("JSON import failed");
