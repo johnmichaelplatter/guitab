@@ -198,6 +198,17 @@ impl BiquadFilter {
         self.z2 = 0.0;
     }
 
+    /// Updates filter transfer coefficients (`b0, b1, b2, a1, a2`) in-place from `other`
+    /// while preserving `z1` and `z2` delay state for click-free live parameter modulation.
+    #[inline(always)]
+    pub fn set_coeffs_from(&mut self, other: Self) {
+        self.b0 = other.b0;
+        self.b1 = other.b1;
+        self.b2 = other.b2;
+        self.a1 = other.a1;
+        self.a2 = other.a2;
+    }
+
     /// Processes a single sample using Direct Form II Transposed recurrence.
     #[inline(always)]
     pub fn process(&mut self, x: f32) -> f32 {

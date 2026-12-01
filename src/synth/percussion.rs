@@ -171,6 +171,24 @@ fn read_hermite_ring<const N: usize>(
     ((c3 * t + c2) * t + c1) * t + y0
 }
 
+/// Maps each distinct physical Two-Stage Cymbal to a stable plate group ID so repeated strikes
+/// (including Ride 1 Bow `51` <-> Ride 1 Bell `53`) re-excite the same resonating bronze plate
+/// and accumulate energy in-place rather than spawning isolated zero-state voices.
+///
+/// Hi-Hats (`42, 44, 46`) intentionally return `None` to remain on their dedicated choke-group path.
+#[inline(always)]
+pub fn physical_cymbal_group(gm_note: u8) -> Option<u8> {
+    match gm_note {
+        49 => Some(49),      // Crash Cymbal 1
+        57 => Some(57),      // Crash Cymbal 2
+        55 => Some(55),      // Splash Cymbal
+        52 => Some(52),      // Chinese Cymbal
+        59 => Some(59),      // Ride Cymbal 2
+        51 | 53 => Some(51), // Ride Cymbal 1 (Bow & Bell share one physical bronze plate)
+        _ => None,
+    }
+}
+
 /// Stage 1: Self-Feeding Dispersion Loop for Rides and Crashes/Splash/China.
 ///
 /// Sums `exc_in + delayed * eff_fb` upfront (using a unity-magnitude 1st-order Thiran all-pass
@@ -220,6 +238,7 @@ pub struct DispersionLoop {
     tap_lp_z1: f32,
     /// Feed-forward tail normalizer on Stage 2 tap (`atk ~ 25 ms`, `rel ~ 300 ms`, `1.0..=2.2x`).
     norm_env: f32,
+    norm_peak: f32,
     norm_atk: f32,
     norm_rel: f32,
     /// Instantaneous loop energy tracker for auto-deactivation and air-sizzle coupling.
@@ -261,7 +280,8 @@ impl DispersionLoop {
             dc_y1: 0.0,
             tap_trim_alpha: 0.02,
             tap_lp_z1: 0.0,
-            norm_env: 0.06,
+            norm_env: 0.0,
+            norm_peak: 0.0,
             norm_atk: 0.0008,
             norm_rel: 0.00007,
             energy_env: 0.0,
@@ -289,7 +309,8 @@ impl DispersionLoop {
         self.dc_x1 = 0.0;
         self.dc_y1 = 0.0;
         self.tap_lp_z1 = 0.0;
-        self.norm_env = 0.06;
+        self.norm_env = 0.0;
+        self.norm_peak = 0.0;
         self.energy_env = 0.0;
     }
 
@@ -308,20 +329,65 @@ impl DispersionLoop {
         pm_drive: f32,
         pm_tone_hz: f32,
         velocity: f32,
+        is_ride: bool,
+    ) {
+        self.configure_inner(
+            sample_rate,
+            dispersion_size_ms,
+            bronze_size_pitch,
+            decay_t60_sec,
+            allpass_smear,
+            vibrato_depth,
+            vibrato_rate_hz,
+            vibrato_chaos,
+            pm_drive,
+            pm_tone_hz,
+            velocity,
+            is_ride,
+            false,
+            false,
+        );
+    }
+
+    /// Configures or updates `DispersionLoop` parameters in-place without clearing ring buffers.
+    /// When `preserve_state` is `true`, active LFO phase, Self-PM slew state, and tail-normalizer
+    /// envelopes are preserved so live Synth Lab fader moves and repeated strikes stay click-free.
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn configure_inner(
+        &mut self,
+        sample_rate: f32,
+        dispersion_size_ms: f32,
+        bronze_size_pitch: f32,
+        decay_t60_sec: f32,
+        allpass_smear: f32,
+        vibrato_depth: f32,
+        vibrato_rate_hz: f32,
+        vibrato_chaos: f32,
+        pm_drive: f32,
+        pm_tone_hz: f32,
+        velocity: f32,
         _is_ride: bool,
+        preserve_state: bool,
+        preserve_delay: bool,
     ) {
         let sr = sample_rate.max(8_000.0);
-        let vel = velocity.clamp(0.05, 1.0);
+        let vel_curve = velocity.clamp(0.05, 1.0).powf(1.35);
 
-        // 1. Base Dispersion Delay mapped smoothly into the Haas-fused `2.0..=12.0 ms` bronze wash window,
-        //    configured as a 1st-order Thiran all-pass fractional delay (`delta in [0.35, 1.35)`).
-        let raw_ms = dispersion_size_ms.clamp(1.0, 25.0) / bronze_size_pitch.clamp(0.35, 3.0);
-        let eff_ms = (1.65 + 0.41 * raw_ms).clamp(2.0, 12.0);
+        // 1. Base Dispersion Delay mapped monotonically across the full `1.0..=25.0+ ms` fader range
+        //    (no mid-fader flat clipping even at `bronze_size_pitch = 0.30..0.35`), configured as a
+        //    1st-order Thiran all-pass fractional delay (`delta in [0.35, 1.35)`).
+        let size_ms = dispersion_size_ms.clamp(1.0, 40.0);
+        let norm_size = size_ms / (1.0 + 0.025 * size_ms);
+        let eff_ms =
+            (1.55 + 0.48 * norm_size / bronze_size_pitch.clamp(0.30, 3.0).sqrt()).clamp(1.8, 19.5);
         let max_base = (DISP_BASE_LEN - 6) as f32;
         let base_delay_samples = (eff_ms * 0.001 * sr).max(3.0).min(max_base);
-        self.base_delay_int = (base_delay_samples - 0.35).floor() as usize;
-        let base_delta = (base_delay_samples - (self.base_delay_int as f32)).clamp(0.35, 1.35);
-        self.base_thiran_a = (1.0 - base_delta) / (1.0 + base_delta);
+        if !preserve_delay {
+            self.base_delay_int = (base_delay_samples - 0.35).floor() as usize;
+            let base_delta = (base_delay_samples - (self.base_delay_int as f32)).clamp(0.35, 1.35);
+            self.base_thiran_a = (1.0 - base_delta) / (1.0 + base_delta);
+        }
 
         // 2. 3-Stage Staggered 1st-Order All-Pass Cascade (`[0.52, -0.74, 0.85]` — zero laser-chirp dispersion)
         const BASE_AP_3: [f32; DISP_AP_STAGES] = [0.52, -0.74, 0.85];
@@ -343,31 +409,40 @@ impl DispersionLoop {
         self.vib_excursion_samples = (exc_ms * 0.001 * sr)
             .min((DISP_VIB_LEN - 8) as f32)
             .max(0.0);
-        let rate_hz = vibrato_rate_hz.clamp(0.10, 40.0);
+        let rate_hz = vibrato_rate_hz.clamp(0.10, 100.0);
         // Two random half-cycle updates per period (`sr / (2 * rate_hz)`) yields oscillation rate `rate_hz`
-        self.lfo_period = ((sr / (2.0 * rate_hz)).round() as u32).max(32);
-        self.lfo_counter = 0;
-        let lfo_bw_hz = (rate_hz * (0.95 + 2.45 * self.vibrato_chaos)).clamp(0.25, 65.0);
-        self.lfo_smooth_alpha = (1.0 - (-TAU * lfo_bw_hz / sr).exp()).clamp(0.00002, 0.08);
+        self.lfo_period = ((sr / (2.0 * rate_hz)).round() as u32).max(16);
+        if preserve_state {
+            self.lfo_counter = self.lfo_counter.min(self.lfo_period);
+        } else {
+            self.lfo_counter = 0;
+        }
+        let lfo_bw_hz = (rate_hz * (0.95 + 2.45 * self.vibrato_chaos)).clamp(0.25, 160.0);
+        self.lfo_smooth_alpha = (1.0 - (-TAU * lfo_bw_hz / sr).exp()).clamp(0.00002, 0.14);
 
-        // 4. Clean Alias-Free Hermite Self-Phase Modulation (`pm_max_excursion <= 6.0` samples at 48 kHz)
+        // 4. Clean Alias-Free Hermite Self-Phase Modulation (`pm_max_excursion <= 6.0` samples at 48 kHz):
+        //    `pm_drive` stays fixed at the patch parameter (independent of velocity!) so soft hits
+        //    enter warm/dark while repeated mallet strikes accumulate loop energy into bright Self-PM bloom.
         let sr_scale = sr / 48_000.0;
         self.pm_center_samples = (10.0 * sr_scale).clamp(4.0, 48.0);
         let max_exc_cap = (5.8 * sr_scale)
             .min(self.pm_center_samples - 2.2)
             .min((DISP_PM_LEN as f32 - 8.0) - self.pm_center_samples)
             .max(1.0);
-        let vel_scale = 0.45 + 0.70 * vel;
-        self.pm_drive = (pm_drive.clamp(0.0, 1.35) * vel_scale).clamp(0.0, 1.45);
-        self.pm_max_excursion = max_exc_cap * (self.pm_drive / 1.15).clamp(0.0, 1.0);
-        self.pm_prev_delay = self.pm_center_samples;
-        let tone = pm_tone_hz.clamp(200.0, (sr * 0.35).min(6_500.0));
-        self.pm_lp_alpha = (1.0 - (-TAU * tone / sr).exp()).clamp(0.01, 0.75);
+        self.pm_drive = pm_drive.clamp(0.0, 1.35);
+        self.pm_max_excursion = max_exc_cap * self.pm_drive.clamp(0.0, 1.0);
+        if !preserve_state {
+            self.pm_prev_delay = self.pm_center_samples;
+        }
+        let tone = pm_tone_hz.clamp(200.0, (sr * 0.35).min(8_000.0));
+        self.pm_lp_alpha = (1.0 - (-TAU * tone / sr).exp()).clamp(0.01, 0.80);
 
         // 5. True Total Loop Delay -> Full-Range T60 Feedback (`fb_gain` in `0.75..=0.9968` for 4–10 s tails)
+        let active_delta = (1.0 - self.base_thiran_a) / (1.0 + self.base_thiran_a).max(0.10);
+        let active_base_samples = (self.base_delay_int as f32) + active_delta;
         let vib_center_samples = 2.0 + 0.5 * self.vib_excursion_samples;
         let total_loop_sec =
-            (base_delay_samples + vib_center_samples + self.pm_center_samples) / sr;
+            (active_base_samples + vib_center_samples + self.pm_center_samples) / sr;
         let loop_t60 = (decay_t60_sec * 0.90).clamp(0.15, 10.0);
         self.fb_gain = 10.0_f32
             .powf((-3.0 * total_loop_sec / loop_t60).max(-1.5))
@@ -377,7 +452,10 @@ impl DispersionLoop {
         self.tap_trim_alpha = (1.0 - (-TAU * 175.0 / sr).exp()).clamp(0.002, 0.15);
         self.norm_atk = (1.0 - (-1.0 / (0.025 * sr)).exp()).clamp(0.0001, 0.05);
         self.norm_rel = (1.0 - (-1.0 / (0.300 * sr)).exp()).clamp(0.00001, 0.005);
-        self.norm_env = 0.06 * vel;
+        if !preserve_state {
+            self.norm_env = 0.06 * vel_curve;
+            self.norm_peak = self.norm_env;
+        }
     }
 
     #[inline(always)]
@@ -443,7 +521,7 @@ impl DispersionLoop {
         self.pm_write = (self.pm_write + 1) & DISP_PM_MASK;
         self.pm_lp_z1 =
             flush_denormal(self.pm_lp_z1 + self.pm_lp_alpha * (vib_out - self.pm_lp_z1));
-        let pm_mod = tanh_pade(self.pm_lp_z1 * (1.4 + 1.8 * self.pm_drive)) * self.pm_max_excursion;
+        let pm_mod = tanh_pade(self.pm_lp_z1 * (1.4 + 2.1 * self.pm_drive)) * self.pm_max_excursion;
         let target_pm_delay =
             (self.pm_center_samples + pm_mod).clamp(2.0, (DISP_PM_LEN - 5) as f32);
         // Bound `|d(delay)/dn| <= 0.62` so read pointer never time-reverses or causes supersonic aliasing
@@ -461,7 +539,7 @@ impl DispersionLoop {
         self.base_buf[self.base_write] = loop_out;
         self.base_write = (self.base_write + 1) & DISP_BASE_MASK;
 
-        // 6. Output Tap ONLY (outside feedback loop): bass-trim + gentle feed-forward tail normalization (`1.0..=2.2`)
+        // 6. Output Tap ONLY (outside feedback loop): bass-trim + peak-relative feed-forward tail normalization (`1.0..=2.2`)
         self.tap_lp_z1 =
             flush_denormal(self.tap_lp_z1 + self.tap_trim_alpha * (loop_out - self.tap_lp_z1));
         let tap_trimmed = flush_denormal(loop_out - 0.26 * self.tap_lp_z1);
@@ -473,9 +551,13 @@ impl DispersionLoop {
             self.norm_rel
         };
         self.norm_env = flush_denormal(self.norm_env + norm_c * (abs_tap - self.norm_env));
+        if self.norm_env > self.norm_peak {
+            self.norm_peak = self.norm_env;
+        }
 
+        let target_norm = (self.norm_peak * 0.42).min(0.048);
         let level_ref = self.norm_env.max(abs_tap * 0.75).max(1.0e-5);
-        let raw_makeup = (0.048 / level_ref).clamp(1.0, 2.2);
+        let raw_makeup = (target_norm / level_ref).clamp(1.0, 2.2);
         let gate_t = ((self.norm_env - 0.0004) * (1.0 / (0.0022 - 0.0004))).clamp(0.0, 1.0);
         let gate = gate_t * gate_t * (3.0 - 2.0 * gate_t) * choke_fb_scale.clamp(0.0, 1.0);
         let makeup = 1.0 + (raw_makeup - 1.0) * gate;
@@ -523,6 +605,28 @@ impl WetCombMeta {
             lp_alpha: lp_alpha.clamp(0.03, 0.9997),
             lp_z1: 0.0,
         }
+    }
+
+    /// Updates comb parameters in-place while preserving `write_idx`, `thiran_x1/y1`, and `lp_z1`.
+    #[inline(always)]
+    fn update_in_place(
+        &mut self,
+        delay_samples: f32,
+        fb_gain: f32,
+        in_norm: f32,
+        lp_alpha: f32,
+        preserve_delay: bool,
+    ) {
+        if !preserve_delay {
+            let d = delay_samples.max(3.0);
+            let delay_int = (d - 0.35).floor() as usize;
+            let delta = (d - (delay_int as f32)).clamp(0.35, 1.35);
+            self.delay_int = delay_int;
+            self.thiran_a = (1.0 - delta) / (1.0 + delta);
+        }
+        self.fb_gain = fb_gain;
+        self.in_norm = in_norm;
+        self.lp_alpha = lp_alpha.clamp(0.03, 0.9997);
     }
 
     #[inline(always)]
@@ -602,7 +706,7 @@ impl HilbertFreqShifter {
     #[inline(always)]
     pub fn configure(&mut self, sample_rate: f32, shift_hz: f32) {
         let sr = sample_rate.max(8_000.0);
-        self.osc_inc = shift_hz.clamp(-600.0, 1_200.0) / sr;
+        self.osc_inc = shift_hz.clamp(-2_000.0, 2_000.0) / sr;
     }
 
     #[inline(always)]
@@ -758,6 +862,10 @@ pub enum CombArchetype {
 #[derive(Clone, Debug)]
 pub struct CymbalEngineState {
     pub dirty: bool,
+    /// Set by `update_drum_params` when Synth Lab faders change so the next re-excitation
+    /// refreshes all plate & comb parameters even across Bow (`51`) <-> Bell (`53`).
+    pub params_dirty: bool,
+    pub last_struck_note: u8,
     exc_kind: CymbalExcitationKind,
     use_dispersion: bool,
     serial_mode: bool,
@@ -827,6 +935,8 @@ impl CymbalEngineState {
     pub fn new() -> Self {
         Self {
             dirty: false,
+            params_dirty: false,
+            last_struck_note: 49,
             exc_kind: CymbalExcitationKind::HiHatFastPath,
             use_dispersion: false,
             serial_mode: false,
@@ -889,6 +999,7 @@ impl CymbalEngineState {
             return;
         }
         self.dirty = false;
+        self.params_dirty = false;
         self.dispersion.reset();
         for b in self.bank_a_bufs.iter_mut() {
             b.fill(0.0);
@@ -940,6 +1051,37 @@ impl CymbalEngineState {
         archetype: CombArchetype,
         serial_mode: bool,
     ) {
+        self.configure_comb_banks_inner(
+            sample_rate,
+            fundamental_cluster_hz,
+            bronze_size_pitch,
+            shimmer_spread,
+            decay_t60_sec,
+            comb_damping_hz,
+            archetype,
+            serial_mode,
+            false,
+            false,
+        );
+    }
+
+    /// Configures or updates all 12 Stage 2 combs. When `preserve_state` is `true`, comb ring-buffer
+    /// `write_idx`, Thiran state, LP filter state, and choke envelopes remain completely continuous.
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn configure_comb_banks_inner(
+        &mut self,
+        sample_rate: f32,
+        fundamental_cluster_hz: f32,
+        bronze_size_pitch: f32,
+        shimmer_spread: f32,
+        decay_t60_sec: f32,
+        comb_damping_hz: f32,
+        archetype: CombArchetype,
+        serial_mode: bool,
+        preserve_state: bool,
+        preserve_delays: bool,
+    ) {
         let sr = sample_rate.max(8_000.0);
         let size_pitch = bronze_size_pitch.clamp(0.30, 3.0);
         let spread = shimmer_spread.clamp(0.25, 3.0);
@@ -955,9 +1097,11 @@ impl CymbalEngineState {
             ((-TAU * damp_hz / sr).exp()).powf(2.05) * 0.45
         };
         let d_ref = (0.0022 * sr).max(16.0);
-        self.comb_lp_alpha = 1.0;
-        self.comb_fb_scale = 1.0;
-        self.comb_choke_ramp = 1.0;
+        if !preserve_state {
+            self.comb_lp_alpha = 1.0;
+            self.comb_fb_scale = 1.0;
+            self.comb_choke_ramp = 1.0;
+        }
 
         // Scale Stage 2 modal comb decay smoothly with `decay_t60_sec`:
         // - Rides: hammered whole-plate Bank A (`0.35 * t60`, `<= 3.0 s`), singing shimmer Bank B (`0.72 * t60`, `<= 6.0 s`)
@@ -999,17 +1143,26 @@ impl CymbalEngineState {
         let max_a = (COMB_A_LEN - 6) as f32;
         for i in 0..BANK_A_COMBS {
             let fi = (f_cluster * CLUSTER_RATIOS[i]).clamp(65.0, 1_800.0_f32.min(sr * 0.25));
-            let d = (sr / fi).clamp(6.0, max_a);
+            let target_d = (sr / fi).clamp(6.0, max_a);
+            let d_for_fb = if preserve_state && preserve_delays {
+                (self.bank_a_meta[i].delay_int as f32 + 0.85).max(6.0)
+            } else {
+                target_d
+            };
             let fb = 10.0_f32
-                .powf((-3.0 * (d / sr) / t60_a).max(-2.5))
+                .powf((-3.0 * (d_for_fb / sr) / t60_a).max(-2.5))
                 .clamp(0.18, fb_cap_a);
             let in_norm = gain_scale * (1.0 - fb * fb).sqrt().max(norm_floor);
             let p_i = if is_hat {
-                (hf_loss_ref * (d / d_ref).powf(0.80)).clamp(0.003, 0.95)
+                (hf_loss_ref * (d_for_fb / d_ref).powf(0.80)).clamp(0.003, 0.95)
             } else {
-                (hf_loss_ref * (d / d_ref).powf(0.80)).clamp(0.0010, 0.94)
+                (hf_loss_ref * (d_for_fb / d_ref).powf(0.80)).clamp(0.0010, 0.94)
             };
-            self.bank_a_meta[i] = WetCombMeta::from_delay(d, fb, in_norm, 1.0 - p_i);
+            if preserve_state {
+                self.bank_a_meta[i].update_in_place(target_d, fb, in_norm, 1.0 - p_i, preserve_delays);
+            } else {
+                self.bank_a_meta[i] = WetCombMeta::from_delay(target_d, fb, in_norm, 1.0 - p_i);
+            }
         }
 
         // Bank B: 8 non-uniform combs in the dense overtone range (`320 Hz .. 1,850 Hz` scaled by
@@ -1023,7 +1176,12 @@ impl CymbalEngineState {
         let max_b = (COMB_B_LEN - 6) as f32;
         for j in 0..BANK_B_COMBS {
             let fj = (f_b_low * span_ratio.powf(B_POS[j])).clamp(220.0, max_f_b);
-            let d = (sr / fj).clamp(3.5, max_b);
+            let target_d = (sr / fj).clamp(3.5, max_b);
+            let d_for_fb = if preserve_state && preserve_delays {
+                (self.bank_b_meta[j].delay_int as f32 + 0.85).max(3.5)
+            } else {
+                target_d
+            };
             let mode_t60 = if serial_mode && j < 4 {
                 (t60_b * 0.42).clamp(0.016, 0.18)
             } else {
@@ -1035,7 +1193,7 @@ impl CymbalEngineState {
                 fb_cap_b
             };
             let fb = 10.0_f32
-                .powf((-3.0 * (d / sr) / mode_t60).max(-2.5))
+                .powf((-3.0 * (d_for_fb / sr) / mode_t60).max(-2.5))
                 .clamp(0.18, cap);
             let in_norm = if serial_mode && j < 4 {
                 0.78 * (1.0 - fb * fb).sqrt().max(0.30)
@@ -1043,11 +1201,15 @@ impl CymbalEngineState {
                 (gain_scale * 1.04) * (1.0 - fb * fb).sqrt().max(norm_floor)
             };
             let p_j = if is_hat {
-                (hf_loss_ref * (d / d_ref).powf(0.80)).clamp(0.0025, 0.94)
+                (hf_loss_ref * (d_for_fb / d_ref).powf(0.80)).clamp(0.0025, 0.94)
             } else {
-                (hf_loss_ref * 0.55 * (d / d_ref).powf(0.85)).clamp(0.0003, 0.92)
+                (hf_loss_ref * 0.55 * (d_for_fb / d_ref).powf(0.85)).clamp(0.0003, 0.92)
             };
-            self.bank_b_meta[j] = WetCombMeta::from_delay(d, fb, in_norm, 1.0 - p_j);
+            if preserve_state {
+                self.bank_b_meta[j].update_in_place(target_d, fb, in_norm, 1.0 - p_j, preserve_delays);
+            } else {
+                self.bank_b_meta[j] = WetCombMeta::from_delay(target_d, fb, in_norm, 1.0 - p_j);
+            }
         }
     }
 
@@ -1063,7 +1225,8 @@ impl CymbalEngineState {
         self.bank_a_lp_alpha = (1.0 - (-TAU * a_lp / sr).exp()).clamp(0.05, 0.85);
         self.bank_a_hp_c = (-TAU * 220.0 / sr).exp().clamp(0.85, 0.995);
         let b_hp = bank_b_hp_hz.clamp(2_500.0, 6_500.0_f32.min(sr * 0.42));
-        self.bank_b_hpf = BiquadFilter::highpass(sr, b_hp, 0.76);
+        self.bank_b_hpf
+            .set_coeffs_from(BiquadFilter::highpass(sr, b_hp, 0.76));
     }
 
     #[inline(always)]
@@ -2093,6 +2256,110 @@ impl PolyVoice {
         self.slow_decay = (-inv_sr / decay_sec.max(0.015)).exp();
     }
 
+    /// Configures or re-triggers ONLY the strike excitation parameters of a Two-Stage Cymbal
+    /// (`RideStickAndBell` vs `CrashMutedImpulse`), scaling excitation energy cleanly by
+    /// `vel.powf(1.35) * zone_gain` with a click-free ~0.35 ms micro-attack ramp.
+    #[inline(always)]
+    fn configure_cymbal_excitation(
+        cym: &mut CymbalEngineState,
+        gm_note: u8,
+        size_pitch: f32,
+        hardness: f32,
+        bell: f32,
+        vel: f32,
+        zone_gain: f32,
+        sr: f32,
+    ) {
+        let inv_sr = 1.0 / sr;
+        let is_ride = matches!(gm_note, 51 | 53 | 59);
+        let vel_curve = vel.powf(1.35) * zone_gain;
+
+        cym.exc_phase1 = 0.0;
+        cym.exc_phase2 = 0.0;
+        cym.exc_atk_env = 0.0;
+        cym.exc_atk_inc = 1.0 / (0.00035 * sr).max(4.0);
+
+        if is_ride {
+            // Ride (51 Bow, 53 Bell, 59 Ride 2):
+            // Short, bright pitch-enveloped sine/FM stick click -> feeds DispersionLoop AND
+            // mixes lightly into master output for stick attack (plus singing bell ping on 53).
+            cym.exc_kind = CymbalExcitationKind::RideStickAndBell;
+            let base_hz = if gm_note == 53 {
+                1_180.0 * size_pitch
+            } else if gm_note == 59 {
+                820.0 * size_pitch
+            } else {
+                910.0 * size_pitch
+            }
+            .clamp(240.0, sr * 0.34);
+            cym.exc_base_inc = base_hz * inv_sr;
+            cym.exc_ratio2 = if gm_note == 53 { 2.72 } else { 2.41 };
+            cym.exc_pitch_env = 1.0;
+            cym.exc_pitch_decay = (-inv_sr / 0.0016).exp();
+            cym.exc_pitch_span = if gm_note == 53 { 1.75 } else { 2.25 } + 0.65 * hardness;
+            cym.exc_amp_env = 1.0;
+            let click_tau = if gm_note == 53 { 0.0042 } else { 0.0028 };
+            cym.exc_amp_decay = (-inv_sr / click_tau).exp();
+            cym.exc_fm_index = (if gm_note == 53 { 1.35 } else { 0.85 }) + 1.75 * hardness;
+            cym.exc_osc_gain = 1.20 * vel_curve;
+
+            // Singing bronze bell cup component (strongest on Ride Bell 53, subtle on Bow 51/59)
+            cym.exc_bell_env = 1.0;
+            let bell_tau = if gm_note == 53 { 0.038 } else { 0.014 };
+            cym.exc_bell_decay = (-inv_sr / bell_tau).exp();
+            cym.exc_bell_gain = if gm_note == 53 {
+                0.48 + 0.68 * bell
+            } else {
+                0.14 * bell
+            } * vel_curve;
+            cym.exc_noise_env = 1.0;
+            cym.exc_noise_decay = (-inv_sr / 0.0015).exp();
+            cym.exc_noise_gain = 0.24 * (0.4 + 0.6 * hardness) * vel_curve;
+            let lp_cut = (4_200.0 + 13_500.0 * hardness).min(sr * 0.45);
+            cym.exc_lp_alpha = (1.0 - (-TAU * lp_cut / sr).exp()).clamp(0.08, 0.96);
+
+            // Lightly mixed into master output for crisp ride stick definition (`stick_and_bell` is already scaled by `vel_curve`)
+            let direct_vel_tint = 0.65 + 0.35 * vel;
+            cym.direct_stick_mix = if gm_note == 53 {
+                0.30 * (0.45 + 0.55 * hardness) * direct_vel_tint
+            } else {
+                0.18 * (0.40 + 0.60 * hardness) * direct_vel_tint
+            };
+        } else {
+            // Crash / Splash / China (49, 57, 55, 52):
+            // Energetic low-to-mid saw/triangle flex impulse -> feeds DispersionLoop ONLY
+            // (muted from master output; Self-PM + 3-stage disperser + Bank B combs fold it into 6–18 kHz sizzle!).
+            cym.exc_kind = CymbalExcitationKind::CrashMutedImpulse;
+            let base_low_hz = match gm_note {
+                55 => 215.0, // 10" Splash
+                52 => 160.0, // 18" China
+                _ => 170.0,  // 16"-18" Crash
+            } * size_pitch * (0.80 + 0.48 * hardness);
+            cym.exc_base_inc = base_low_hz.clamp(55.0, sr * 0.22) * inv_sr;
+            cym.exc_ratio2 = 1.618;
+            cym.exc_pitch_env = 1.0;
+            cym.exc_pitch_decay = (-inv_sr / 0.0042).exp();
+            cym.exc_pitch_span = 1.85 + 0.85 * hardness;
+            cym.exc_amp_env = 1.0;
+            let imp_tau = match gm_note {
+                55 => 0.0048,
+                52 => 0.0072,
+                _ => 0.0066,
+            };
+            cym.exc_amp_decay = (-inv_sr / imp_tau).exp();
+            cym.exc_osc_gain = 1.35 * vel_curve * (0.85 + 0.30 * bell);
+            cym.exc_bell_env = 0.0;
+            cym.exc_bell_gain = 0.0;
+            cym.exc_noise_env = 1.0;
+            cym.exc_noise_decay = (-inv_sr / 0.0025).exp();
+            cym.exc_noise_gain = 0.03 * hardness * vel_curve;
+            // Warm 2-pole low-passed (<2.2 kHz) initial bronze bow flex so >6 kHz wash blooms genuinely via Stage 1 + Bank B!
+            let lp_cut = (950.0 + 1_450.0 * hardness).min(sr * 0.35);
+            cym.exc_lp_alpha = (1.0 - (-TAU * lp_cut / sr).exp()).clamp(0.05, 0.82);
+            cym.direct_stick_mix = 0.0;
+        }
+    }
+
     /// Triggers a Cast B20 Bronze Cymbal or Ride (GM Notes 49, 51, 52, 53, 55, 57, 59)
     /// using the Two-Stage `DispersionLoop` + 12 Parallel Wet-Only Inharmonic Comb architecture.
     #[inline(always)]
@@ -2131,6 +2398,8 @@ impl PolyVoice {
         let size_pitch = bronze_size_pitch.clamp(0.30, 3.0);
         let hardness = eff_hardness.clamp(0.0, 1.5);
         let bell = bell_level.clamp(0.0, 2.5);
+        let is_ride = matches!(gm_note, 51 | 53 | 59);
+        let decay_t60 = (decay_sec * 1.25).clamp(0.06, 14.0);
 
         self.clear();
         self.mode = PolyVoiceMode::HatOrCymbal;
@@ -2139,106 +2408,22 @@ impl PolyVoice {
         self.is_open_hat = false;
         self.age_samples = 0;
         self.pan = pan.clamp(0.1, 0.9);
-        self.level = vel * match gm_note {
-            53 => 0.72,
-            51 | 59 => 0.74,
-            _ => 0.78,
-        };
-
-        let is_ride = matches!(gm_note, 51 | 53 | 59);
-        let decay_t60 = (decay_sec * 1.25).clamp(0.06, 14.0);
+        // Fixed output trim per physical cymbal (independent of velocity!) so subsequent soft or hard
+        // hits on the same ringing plate never step the output gain or click the sustain tail.
+        self.level = if is_ride { 0.74 } else { 0.78 };
 
         let cym = &mut *self.cymbal;
         cym.dirty = true;
+        cym.params_dirty = false;
+        cym.last_struck_note = gm_note;
         cym.use_dispersion = true;
-        cym.exc_phase1 = 0.0;
-        cym.exc_phase2 = 0.0;
-        cym.exc_atk_env = 1.0;
-        cym.exc_atk_inc = 1.0;
-        cym.air_sizzle_amount = air_sizzle.clamp(0.0, 1.25) * (0.45 + 0.55 * vel);
+        cym.air_sizzle_amount = air_sizzle.clamp(0.0, 1.25);
         cym.open_hat_contact_sizzle = 0.0;
         cym.bloom_ramp_env = 0.0;
         let bloom_ms = if is_ride { 20.0 } else { 42.0 };
         cym.bloom_ramp_inc = 1.0 / ((bloom_ms * 0.001) * sr).max(1.0);
 
-        if is_ride {
-            // Ride (51 Bow, 53 Bell, 59 Ride 2):
-            // Short, bright pitch-enveloped sine/FM stick click -> feeds DispersionLoop AND
-            // mixes lightly into master output for stick attack (plus singing bell ping on 53).
-            cym.exc_kind = CymbalExcitationKind::RideStickAndBell;
-            let base_hz = if gm_note == 53 {
-                1_180.0 * size_pitch
-            } else if gm_note == 59 {
-                820.0 * size_pitch
-            } else {
-                910.0 * size_pitch
-            }
-            .clamp(240.0, sr * 0.34);
-            cym.exc_base_inc = base_hz * inv_sr;
-            cym.exc_ratio2 = if gm_note == 53 { 2.72 } else { 2.41 };
-            cym.exc_pitch_env = 1.0;
-            cym.exc_pitch_decay = (-inv_sr / 0.0016).exp();
-            cym.exc_pitch_span = if gm_note == 53 { 1.75 } else { 2.25 } + 0.65 * hardness;
-            cym.exc_amp_env = 1.0;
-            let click_tau = if gm_note == 53 { 0.0042 } else { 0.0028 };
-            cym.exc_amp_decay = (-inv_sr / click_tau).exp();
-            cym.exc_fm_index = (if gm_note == 53 { 1.35 } else { 0.85 }) + 1.75 * hardness;
-            cym.exc_osc_gain = 1.20 * (0.55 + 0.45 * vel);
-
-            // Singing bronze bell cup component (strongest on Ride Bell 53, subtle on Bow 51/59)
-            cym.exc_bell_env = 1.0;
-            let bell_tau = if gm_note == 53 { 0.038 } else { 0.014 };
-            cym.exc_bell_decay = (-inv_sr / bell_tau).exp();
-            cym.exc_bell_gain = if gm_note == 53 {
-                0.48 + 0.68 * bell
-            } else {
-                0.14 * bell
-            };
-            cym.exc_noise_env = 1.0;
-            cym.exc_noise_decay = (-inv_sr / 0.0015).exp();
-            cym.exc_noise_gain = 0.24 * (0.4 + 0.6 * hardness);
-            let lp_cut = (4_200.0 + 13_500.0 * hardness).min(sr * 0.45);
-            cym.exc_lp_alpha = (1.0 - (-TAU * lp_cut / sr).exp()).clamp(0.08, 0.96);
-
-            // Lightly mixed into master output for crisp ride stick definition
-            cym.direct_stick_mix = if gm_note == 53 {
-                0.30 * (0.45 + 0.55 * hardness)
-            } else {
-                0.18 * (0.40 + 0.60 * hardness)
-            };
-        } else {
-            // Crash / Splash / China (49, 57, 55, 52):
-            // Energetic low-to-mid saw/triangle flex impulse -> feeds DispersionLoop ONLY
-            // (muted from master output; multi-radian Self-PM + 12-stage disperser folds it into 6–18 kHz sizzle!).
-            cym.exc_kind = CymbalExcitationKind::CrashMutedImpulse;
-            let base_low_hz = match gm_note {
-                55 => 215.0, // 10" Splash
-                52 => 160.0, // 18" China
-                _ => 170.0,  // 16"-18" Crash
-            } * size_pitch * (0.80 + 0.48 * hardness);
-            cym.exc_base_inc = base_low_hz.clamp(55.0, sr * 0.22) * inv_sr;
-            cym.exc_ratio2 = 1.618;
-            cym.exc_pitch_env = 1.0;
-            cym.exc_pitch_decay = (-inv_sr / 0.0042).exp();
-            cym.exc_pitch_span = 1.85 + 0.85 * hardness;
-            cym.exc_amp_env = 1.0;
-            let imp_tau = match gm_note {
-                55 => 0.0048,
-                52 => 0.0072,
-                _ => 0.0066,
-            };
-            cym.exc_amp_decay = (-inv_sr / imp_tau).exp();
-            cym.exc_osc_gain = 1.35 * (0.60 + 0.40 * vel) * (0.85 + 0.30 * bell);
-            cym.exc_bell_env = 0.0;
-            cym.exc_bell_gain = 0.0;
-            cym.exc_noise_env = 1.0;
-            cym.exc_noise_decay = (-inv_sr / 0.0025).exp();
-            cym.exc_noise_gain = 0.03 * hardness;
-            // Warm 2-pole low-passed (<2.2 kHz) initial bronze bow flex so >6 kHz wash blooms genuinely via Stage 1 + Bank B!
-            let lp_cut = (950.0 + 1_450.0 * hardness).min(sr * 0.35);
-            cym.exc_lp_alpha = (1.0 - (-TAU * lp_cut / sr).exp()).clamp(0.05, 0.82);
-            cym.direct_stick_mix = 0.0;
-        }
+        Self::configure_cymbal_excitation(cym, gm_note, size_pitch, hardness, bell, vel, 1.0, sr);
 
         // Stage 1: Self-Feeding Dispersion Loop (3-stage AP + Slow Vibrato + Clean Hermite Self-PM)
         cym.dispersion.configure(
@@ -2298,6 +2483,195 @@ impl PolyVoice {
         self.fast_decay = (-inv_sr / 0.115).exp();
         self.slow_env = 1.0;
         self.slow_decay = (-inv_sr / decay_sec.max(0.040)).exp();
+    }
+
+    /// Updates all Stage 1 (`DispersionLoop`), Stage 2 (12 combs, dual Hilbert shifters, per-bank filters),
+    /// Polish Comb, and Post-EQ parameters in-place on an active cymbal voice without clearing ring buffers
+    /// or resetting filter delay states (`z1/z2`).
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_cymbal_plate_in_place(
+        &mut self,
+        gm_note: u8,
+        bronze_size_pitch: f32,
+        dispersion_size_ms: f32,
+        allpass_smear: f32,
+        vibrato_depth: f32,
+        vibrato_rate_hz: f32,
+        vibrato_chaos: f32,
+        pm_drive: f32,
+        pm_tone_hz: f32,
+        fundamental_cluster_hz: f32,
+        matrix_spread: f32,
+        inharmonic_shift_hz: f32,
+        comb_damping_hz: f32,
+        polish_comb_hz: f32,
+        polish_comb_mix: f32,
+        post_hp_hz: f32,
+        mid_cut_hz: f32,
+        mid_cut_db: f32,
+        air_sizzle: f32,
+        eff_hardness: f32,
+        decay_sec: f32,
+        preserve_delays: bool,
+    ) {
+        let sr = self.sample_rate.max(8_000.0);
+        let inv_sr = 1.0 / sr;
+        let size_pitch = bronze_size_pitch.clamp(0.30, 3.0);
+        let hardness = eff_hardness.clamp(0.0, 1.5);
+        let is_ride = matches!(gm_note, 51 | 53 | 59);
+        let decay_t60 = (decay_sec * 1.25).clamp(0.06, 14.0);
+
+        let cym = &mut *self.cymbal;
+        cym.air_sizzle_amount = air_sizzle.clamp(0.0, 1.25);
+
+        cym.dispersion.configure_inner(
+            sr,
+            dispersion_size_ms,
+            size_pitch,
+            decay_t60,
+            allpass_smear,
+            vibrato_depth,
+            vibrato_rate_hz,
+            vibrato_chaos,
+            pm_drive,
+            pm_tone_hz,
+            0.85,
+            is_ride,
+            true,
+            preserve_delays,
+        );
+
+        let archetype = if is_ride {
+            CombArchetype::Ride
+        } else {
+            CombArchetype::Crash
+        };
+        cym.configure_comb_banks_inner(
+            sr,
+            fundamental_cluster_hz,
+            size_pitch,
+            matrix_spread,
+            decay_t60,
+            comb_damping_hz,
+            archetype,
+            false,
+            true,
+            preserve_delays,
+        );
+
+        if !preserve_delays {
+            cym.hilbert_a.configure(sr, inharmonic_shift_hz);
+            cym.hilbert_b
+                .configure(sr, -inharmonic_shift_hz * 0.63 - 37.0);
+            let bank_a_lp = if is_ride {
+                (2_200.0 * size_pitch * (0.85 + 0.30 * hardness)).clamp(1_800.0, 3_800.0)
+            } else {
+                (2_800.0 * size_pitch * (0.85 + 0.30 * hardness)).clamp(1_900.0, 4_500.0)
+            };
+            let bank_b_hp = if is_ride {
+                (2_800.0 * size_pitch).clamp(2_500.0, 5_200.0)
+            } else {
+                (3_300.0 * size_pitch).clamp(2_600.0, 6_200.0)
+            };
+            cym.configure_bank_post_filters(sr, bank_a_lp, bank_b_hp);
+            cym.polish.configure(sr, polish_comb_hz, polish_comb_mix);
+
+            let hp_hz = post_hp_hz.clamp(250.0, sr * 0.43);
+            let mid_hz = mid_cut_hz.clamp(200.0, sr * 0.40);
+            self.filter1
+                .set_coeffs_from(BiquadFilter::highpass(sr, hp_hz, 0.72));
+            self.filter2.set_coeffs_from(BiquadFilter::peaking_eq(
+                sr,
+                mid_hz,
+                1.15,
+                mid_cut_db.clamp(-24.0, 12.0),
+            ));
+        }
+
+        self.slow_decay = (-inv_sr / decay_sec.max(0.040)).exp();
+    }
+
+    /// Re-excites an already-ringing Two-Stage Cymbal voice in-place so repeated strikes
+    /// (mallet swells, crash accents, continuous ride patterns, Bow <-> Bell transitions)
+    /// accumulate energy organically inside `DispersionLoop` and all 12 Stage 2 comb buffers
+    /// while refreshing all Synth Lab parameters without clicks, pitch jumps, or trim steps.
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn re_excite_cymbal(
+        &mut self,
+        gm_note: u8,
+        bronze_size_pitch: f32,
+        dispersion_size_ms: f32,
+        allpass_smear: f32,
+        vibrato_depth: f32,
+        vibrato_rate_hz: f32,
+        vibrato_chaos: f32,
+        pm_drive: f32,
+        pm_tone_hz: f32,
+        fundamental_cluster_hz: f32,
+        matrix_spread: f32,
+        inharmonic_shift_hz: f32,
+        comb_damping_hz: f32,
+        polish_comb_hz: f32,
+        polish_comb_mix: f32,
+        post_hp_hz: f32,
+        mid_cut_hz: f32,
+        mid_cut_db: f32,
+        air_sizzle: f32,
+        bell_level: f32,
+        eff_hardness: f32,
+        decay_sec: f32,
+        velocity: f32,
+        zone_gain: f32,
+        sample_rate: f32,
+    ) {
+        let sr = sample_rate.max(8_000.0);
+        let vel = velocity.clamp(0.05, 1.0);
+        let size_pitch = bronze_size_pitch.clamp(0.30, 3.0);
+        let hardness = eff_hardness.clamp(0.0, 1.5);
+        let bell = bell_level.clamp(0.0, 2.5);
+        self.sample_rate = sr;
+
+        // Lock comb/dispersion delay lengths ONLY when switching zones (`51 <-> 53`) with unchanged
+        // Synth Lab parameters; whenever re-striking the same note OR after any Synth Lab fader move
+        // (`params_dirty`), update all Stage 1, Stage 2, Hilbert, Polish, and EQ parameters in-place!
+        let preserve_delays =
+            gm_note != self.cymbal.last_struck_note && !self.cymbal.params_dirty;
+        self.update_cymbal_plate_in_place(
+            gm_note,
+            bronze_size_pitch,
+            dispersion_size_ms,
+            allpass_smear,
+            vibrato_depth,
+            vibrato_rate_hz,
+            vibrato_chaos,
+            pm_drive,
+            pm_tone_hz,
+            fundamental_cluster_hz,
+            matrix_spread,
+            inharmonic_shift_hz,
+            comb_damping_hz,
+            polish_comb_hz,
+            polish_comb_mix,
+            post_hp_hz,
+            mid_cut_hz,
+            mid_cut_db,
+            air_sizzle,
+            eff_hardness,
+            decay_sec,
+            preserve_delays,
+        );
+
+        let cym = &mut *self.cymbal;
+        Self::configure_cymbal_excitation(cym, gm_note, size_pitch, hardness, bell, vel, zone_gain, sr);
+        cym.last_struck_note = gm_note;
+        cym.params_dirty = false;
+        cym.quiet_samples = 0;
+
+        self.age_samples = 0;
+        self.fast_env = 1.0;
+        self.slow_env = 1.0;
     }
 
     /// Triggers a tuned metallic or hardwood modal percussion voice
@@ -3064,6 +3438,9 @@ impl PolyVoice {
                     }
 
                     CymbalExcitationKind::RideStickAndBell => {
+                        if cym.exc_atk_env < 1.0 {
+                            cym.exc_atk_env = (cym.exc_atk_env + cym.exc_atk_inc).min(1.0);
+                        }
                         let active_exc =
                             cym.exc_amp_env > 1.0e-5 || cym.exc_bell_env > 1.0e-5;
                         let stick_and_bell = if active_exc {
@@ -3084,7 +3461,7 @@ impl PolyVoice {
                                 * cym.exc_bell_env
                                 * cym.exc_bell_gain;
                             let tip_snap = wn * cym.exc_noise_env * cym.exc_noise_gain;
-                            let raw_exc = stick_fm + bell_ping + tip_snap;
+                            let raw_exc = (stick_fm + bell_ping + tip_snap) * cym.exc_atk_env;
                             cym.exc_lp_z1 = flush_denormal(
                                 cym.exc_lp_z1 + cym.exc_lp_alpha * (raw_exc - cym.exc_lp_z1),
                             );
@@ -3103,6 +3480,9 @@ impl PolyVoice {
                     }
 
                     CymbalExcitationKind::CrashMutedImpulse => {
+                        if cym.exc_atk_env < 1.0 {
+                            cym.exc_atk_env = (cym.exc_atk_env + cym.exc_atk_inc).min(1.0);
+                        }
                         let imp = if cym.exc_amp_env > 1.0e-5 {
                             let inst_inc =
                                 cym.exc_base_inc * (1.0 + cym.exc_pitch_span * cym.exc_pitch_env);
@@ -3114,8 +3494,11 @@ impl PolyVoice {
                             let p2 = cym.exc_phase2;
                             let tri = 4.0 * (p1 - 0.5).abs() - 1.0;
                             let saw = (2.0 * p1 - 1.0) + 0.45 * (2.0 * p2 - 1.0);
-                            let raw_imp = (0.55 * tri + 0.45 * saw) * cym.exc_amp_env * cym.exc_osc_gain
-                                + wn * cym.exc_noise_env * cym.exc_noise_gain;
+                            let raw_imp = ((0.55 * tri + 0.45 * saw)
+                                * cym.exc_amp_env
+                                * cym.exc_osc_gain
+                                + wn * cym.exc_noise_env * cym.exc_noise_gain)
+                                * cym.exc_atk_env;
                             cym.exc_lp_z1 = flush_denormal(
                                 cym.exc_lp_z1 + cym.exc_lp_alpha * (raw_imp - cym.exc_lp_z1),
                             );
@@ -3723,19 +4106,169 @@ impl PercussionAndGmPool {
         }
     }
 
-    /// Updates live physical-modeling drum kit parameters and immediately adjusts active ringing
-    /// voices' absolute output volume scales.
+    /// Updates live physical-modeling drum kit parameters and immediately pushes all Stage 1,
+    /// Stage 2, Hilbert, Polish, EQ, and output-volume changes onto any active ringing voices.
     pub fn update_drum_params(&mut self, role: DrumRole, params: DrumVoiceParams) {
         self.drum_params.set_params_for_role(role, params);
         let dp = &self.drum_params;
+        let sr = self.sample_rate.max(8_000.0);
         for v in self.voices.iter_mut() {
-            if v.is_active()
-                && !matches!(v.mode, PolyVoiceMode::GmFmMelodic(_))
-                && DrumRole::from_gm_note(v.voice_tag) == role
+            if !v.is_active()
+                || matches!(v.mode, PolyVoiceMode::GmFmMelodic(_))
+                || DrumRole::from_gm_note(v.voice_tag) != role
             {
-                v.volume_scale =
-                    Self::drum_volume_db_to_amp(Self::drum_note_volume_db_from(dp, v.voice_tag));
+                continue;
             }
+
+            if matches!(v.mode, PolyVoiceMode::HatOrCymbal) {
+                match params {
+                    DrumVoiceParams::SingleCymbal(c) => {
+                        v.volume_scale = Self::drum_volume_db_to_amp(c.volume_db);
+                        let decay = (c.decay_ms * 0.001).clamp(0.04, 15.0);
+                        v.update_cymbal_plate_in_place(
+                            v.voice_tag,
+                            c.bronze_size_pitch,
+                            c.dispersion_size_ms,
+                            c.plate_dispersion,
+                            c.vibrato_depth,
+                            c.vibrato_rate_hz,
+                            c.vibrato_chaos,
+                            c.nonlin_shimmer,
+                            c.pm_tone_hz,
+                            c.fundamental_cluster_hz,
+                            c.matrix_spread,
+                            c.inharmonic_shift_hz,
+                            c.comb_damping_hz,
+                            c.polish_comb_hz as f32,
+                            c.polish_comb_mix,
+                            c.cutoff_hz,
+                            c.mid_cut_hz as f32,
+                            c.mid_cut_db,
+                            c.air_sizzle,
+                            c.stick_hardness,
+                            decay,
+                            false,
+                        );
+                        v.cymbal.params_dirty = true;
+                        continue;
+                    }
+                    DrumVoiceParams::RideCymbal(r) => {
+                        let active_note = if v.cymbal.last_struck_note == 53 {
+                            53
+                        } else {
+                            51
+                        };
+                        v.voice_tag = active_note;
+                        v.volume_scale = Self::drum_volume_db_to_amp(
+                            Self::drum_note_volume_db_from(dp, active_note),
+                        );
+                        if active_note == 53 {
+                            let decay = (r.bell_decay_ms * 0.001).clamp(0.05, 15.0);
+                            v.update_cymbal_plate_in_place(
+                                53,
+                                r.bronze_size_pitch * 1.15,
+                                (r.dispersion_size_ms * 0.82).max(1.0),
+                                (r.plate_dispersion * 0.88).clamp(0.0, 1.25),
+                                r.vibrato_depth * 0.75,
+                                r.vibrato_rate_hz * 0.85,
+                                r.vibrato_chaos * 0.75,
+                                r.nonlin_shimmer * 0.70,
+                                (r.pm_tone_hz as f32) * 1.15,
+                                (r.fundamental_cluster_hz as f32) * 1.22,
+                                r.matrix_spread * 1.10,
+                                r.inharmonic_shift_hz + 38.0,
+                                ((r.comb_damping_hz as f32) * 1.15).min(17_500.0),
+                                r.polish_comb_hz as f32,
+                                r.polish_comb_mix,
+                                ((r.cutoff_hz as f32) * 0.90).max(600.0),
+                                r.mid_cut_hz as f32,
+                                r.mid_cut_db * 0.75,
+                                r.air_sizzle * 0.5,
+                                (r.stick_hardness + 0.16).min(1.5),
+                                decay,
+                                false,
+                            );
+                        } else {
+                            let decay = (r.bow_decay_ms * 0.001).clamp(0.05, 15.0);
+                            v.update_cymbal_plate_in_place(
+                                51,
+                                r.bronze_size_pitch,
+                                r.dispersion_size_ms,
+                                r.plate_dispersion,
+                                r.vibrato_depth,
+                                r.vibrato_rate_hz,
+                                r.vibrato_chaos,
+                                r.nonlin_shimmer,
+                                r.pm_tone_hz as f32,
+                                r.fundamental_cluster_hz as f32,
+                                r.matrix_spread,
+                                r.inharmonic_shift_hz,
+                                r.comb_damping_hz as f32,
+                                r.polish_comb_hz as f32,
+                                r.polish_comb_mix,
+                                r.cutoff_hz as f32,
+                                r.mid_cut_hz as f32,
+                                r.mid_cut_db,
+                                r.air_sizzle,
+                                r.stick_hardness,
+                                decay,
+                                false,
+                            );
+                        }
+                        v.cymbal.params_dirty = true;
+                        continue;
+                    }
+                    DrumVoiceParams::HiHats(h) => {
+                        v.volume_scale = Self::drum_volume_db_to_amp(
+                            Self::drum_note_volume_db_from(dp, v.voice_tag),
+                        );
+                        let decay_sec = match v.voice_tag {
+                            42 => (h.closed_decay_ms * 0.001).clamp(0.006, 2.0),
+                            44 => (h.pedal_decay_ms * 0.001).clamp(0.008, 2.0),
+                            _ => (h.open_decay_ms * 0.001).clamp(0.025, 6.5),
+                        };
+                        let decay_t60 = (decay_sec * 2.1).clamp(0.016, 4.5);
+                        let size_pitch = h.bronze_size_pitch.clamp(0.30, 3.0);
+                        let hardness = h.stick_hardness.clamp(0.0, 1.5);
+                        let cym = &mut *v.cymbal;
+                        cym.configure_comb_banks_inner(
+                            sr,
+                            h.fundamental_cluster_hz,
+                            size_pitch,
+                            h.spread,
+                            decay_t60,
+                            h.comb_damping_hz,
+                            CombArchetype::HiHat,
+                            h.serial_sizzle,
+                            true,
+                            false,
+                        );
+                        cym.hilbert_a.configure(sr, h.inharmonic_shift_hz);
+                        cym.hilbert_b
+                            .configure(sr, -h.inharmonic_shift_hz * 0.63 - 37.0);
+                        let bank_a_lp =
+                            (2_600.0 * size_pitch * (0.85 + 0.30 * hardness)).clamp(1_800.0, 4_500.0);
+                        let bank_b_hp = (4_200.0 * size_pitch).clamp(2_800.0, 6_500.0);
+                        cym.configure_bank_post_filters(sr, bank_a_lp, bank_b_hp);
+                        cym.polish.configure(sr, h.polish_comb_hz, h.polish_comb_mix);
+                        let hp_hz = h.highpass_cutoff_hz.clamp(400.0, sr * 0.43);
+                        let mid_hz = h.mid_cut_hz.clamp(250.0, sr * 0.40);
+                        v.filter1
+                            .set_coeffs_from(BiquadFilter::highpass(sr, hp_hz, 0.74));
+                        v.filter2.set_coeffs_from(BiquadFilter::peaking_eq(
+                            sr,
+                            mid_hz,
+                            1.15,
+                            h.mid_cut_db.clamp(-24.0, 12.0),
+                        ));
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+
+            v.volume_scale =
+                Self::drum_volume_db_to_amp(Self::drum_note_volume_db_from(dp, v.voice_tag));
         }
     }
 
@@ -3831,7 +4364,141 @@ impl PercussionAndGmPool {
             }
         }
 
-        // Allocate a fresh voice slot for the new excitation so the damping voice decays click-free
+        let target_vol_amp = Self::drum_volume_db_to_amp(
+            Self::drum_note_volume_db_from(&self.drum_params, gm_drum_note),
+        );
+
+        // Persistent Physical Bronze Plate Reuse:
+        // If a Two-Stage Cymbal (`49, 51, 52, 53, 55, 57, 59`) already has an active, non-choking
+        // voice on the same `physical_cymbal_group`, re-excite that existing plate in-place so
+        // mallet swells, crash accents, and Ride 1 Bow (`51`) <-> Bell (`53`) hits accumulate
+        // energy cleanly inside `DispersionLoop` and all 12 comb buffers with zero clicks.
+        if let Some(cym_group) = physical_cymbal_group(gm_drum_note) {
+            if let Some(active_slot) = self.voices.iter().position(|v| {
+                v.is_active()
+                    && !v.is_choking
+                    && matches!(v.mode, PolyVoiceMode::HatOrCymbal)
+                    && physical_cymbal_group(v.voice_tag) == Some(cym_group)
+                    && v.volume_scale > 1.0e-6
+            }) {
+                let zone_gain =
+                    (target_vol_amp / self.voices[active_slot].volume_scale).clamp(0.0, 8.0);
+                match gm_drum_note {
+                    49 | 52 | 55 | 57 | 59 => {
+                        let c: SingleCymbalParams = match gm_drum_note {
+                            49 => self.drum_params.crash1,
+                            57 => self.drum_params.crash2,
+                            59 => self.drum_params.ride2,
+                            55 => self.drum_params.splash,
+                            _ => self.drum_params.china,
+                        };
+                        let (eff_vel, eff_hard) =
+                            self.apply_hit_variation(velocity, c.stick_hardness, c.hit_variation);
+                        let decay = (c.decay_ms * 0.001).clamp(0.04, 15.0);
+                        self.voices[active_slot].re_excite_cymbal(
+                            gm_drum_note,
+                            c.bronze_size_pitch,
+                            c.dispersion_size_ms,
+                            c.plate_dispersion,
+                            c.vibrato_depth,
+                            c.vibrato_rate_hz,
+                            c.vibrato_chaos,
+                            c.nonlin_shimmer,
+                            c.pm_tone_hz,
+                            c.fundamental_cluster_hz,
+                            c.matrix_spread,
+                            c.inharmonic_shift_hz,
+                            c.comb_damping_hz,
+                            c.polish_comb_hz as f32,
+                            c.polish_comb_mix,
+                            c.cutoff_hz,
+                            c.mid_cut_hz as f32,
+                            c.mid_cut_db,
+                            c.air_sizzle,
+                            c.bell_level,
+                            eff_hard,
+                            decay,
+                            eff_vel,
+                            zone_gain,
+                            sr,
+                        );
+                    }
+                    51 => {
+                        let r: RideCymbalParams = self.drum_params.ride1_and_bell;
+                        let (eff_vel, eff_hard) =
+                            self.apply_hit_variation(velocity, r.stick_hardness, r.hit_variation);
+                        let decay = (r.bow_decay_ms * 0.001).clamp(0.05, 15.0);
+                        self.voices[active_slot].re_excite_cymbal(
+                            51,
+                            r.bronze_size_pitch,
+                            r.dispersion_size_ms,
+                            r.plate_dispersion,
+                            r.vibrato_depth,
+                            r.vibrato_rate_hz,
+                            r.vibrato_chaos,
+                            r.nonlin_shimmer,
+                            r.pm_tone_hz as f32,
+                            r.fundamental_cluster_hz as f32,
+                            r.matrix_spread,
+                            r.inharmonic_shift_hz,
+                            r.comb_damping_hz as f32,
+                            r.polish_comb_hz as f32,
+                            r.polish_comb_mix,
+                            r.cutoff_hz as f32,
+                            r.mid_cut_hz as f32,
+                            r.mid_cut_db,
+                            r.air_sizzle,
+                            r.bell_peak_level,
+                            eff_hard,
+                            decay,
+                            eff_vel,
+                            zone_gain,
+                            sr,
+                        );
+                    }
+                    53 => {
+                        let r: RideCymbalParams = self.drum_params.ride1_and_bell;
+                        let (eff_vel, eff_hard) = self.apply_hit_variation(
+                            velocity,
+                            (r.stick_hardness + 0.16).min(1.5),
+                            r.hit_variation,
+                        );
+                        let decay = (r.bell_decay_ms * 0.001).clamp(0.05, 15.0);
+                        self.voices[active_slot].re_excite_cymbal(
+                            53,
+                            r.bronze_size_pitch * 1.15,
+                            (r.dispersion_size_ms * 0.82).max(1.0),
+                            (r.plate_dispersion * 0.88).clamp(0.0, 1.25),
+                            r.vibrato_depth * 0.75,
+                            r.vibrato_rate_hz * 0.85,
+                            r.vibrato_chaos * 0.75,
+                            r.nonlin_shimmer * 0.70,
+                            (r.pm_tone_hz as f32) * 1.15,
+                            (r.fundamental_cluster_hz as f32) * 1.22,
+                            r.matrix_spread * 1.10,
+                            r.inharmonic_shift_hz + 38.0,
+                            ((r.comb_damping_hz as f32) * 1.15).min(17_500.0),
+                            r.polish_comb_hz as f32,
+                            r.polish_comb_mix,
+                            ((r.cutoff_hz as f32) * 0.90).max(600.0),
+                            r.mid_cut_hz as f32,
+                            r.mid_cut_db * 0.75,
+                            r.air_sizzle * 0.5,
+                            (r.bell_peak_level * 1.45).min(2.5),
+                            eff_hard,
+                            decay,
+                            eff_vel,
+                            zone_gain,
+                            sr,
+                        );
+                    }
+                    _ => {}
+                }
+                return;
+            }
+        }
+
+        // Allocate a fresh voice slot for the new excitation so any damping voice decays click-free
         let slot = self.allocate_drum_voice(gm_drum_note);
 
         match gm_drum_note {
@@ -4245,9 +4912,7 @@ impl PercussionAndGmPool {
         }
 
         // Apply per-instrument absolute volume scaling post-saturation so timbre is preserved
-        self.voices[slot].volume_scale = Self::drum_volume_db_to_amp(
-            Self::drum_note_volume_db_from(&self.drum_params, gm_drum_note),
-        );
+        self.voices[slot].volume_scale = target_vol_amp;
     }
 
     /// Triggers a 2-operator FM General MIDI melodic voice at an exact `f64` Hz frequency.
@@ -4813,6 +5478,275 @@ mod tests {
             long_rms_2p5,
             long_rms_3p8
         );
+    }
+
+    #[test]
+    fn test_cymbal_repeated_hits_accumulate_energy_and_swell() {
+        let sr = 48_000.0;
+        let win_len = (0.050 * sr) as usize; // 50 ms measurement blocks
+        let total_frames = (0.600 * sr) as usize; // 600 ms total window
+
+        // 1. Single soft Crash 1 (`49`) hit at velocity `0.30`: measure total RMS, end-window RMS,
+        //    and peak 50ms-window `>6 kHz` RMS across `0..600 ms`
+        let mut p_single = PercussionAndGmPool::new(sr);
+        p_single.drum_params.crash1.hit_variation = 0.0;
+        p_single.trigger_drum(49, 0.30);
+
+        let mut hp6k_single = BiquadFilter::highpass(sr, 6_000.0, 0.707);
+        let mut single_total_sq = 0.0_f32;
+        let mut single_end_sq = 0.0_f32;
+        let mut single_end_hf_sq = 0.0_f32;
+        let mut single_peak_win_hf_rms = 0.0_f32;
+        let mut cur_win_hf_sq = 0.0_f32;
+        let mut cur_win_n = 0_usize;
+        let end_start = (0.450 * sr) as usize; // 450..600 ms (end of roll)
+
+        for i in 0..total_frames {
+            let (l, r) = p_single.next_stereo_frame();
+            assert!(l.is_finite() && r.is_finite());
+            let mono = l + r;
+            let hf = hp6k_single.process(mono);
+            single_total_sq += mono * mono;
+            cur_win_hf_sq += hf * hf;
+            cur_win_n += 1;
+            if cur_win_n == win_len {
+                let win_rms = (cur_win_hf_sq / (win_len as f32)).sqrt();
+                single_peak_win_hf_rms = single_peak_win_hf_rms.max(win_rms);
+                cur_win_hf_sq = 0.0;
+                cur_win_n = 0;
+            }
+            if i >= end_start {
+                single_end_sq += mono * mono;
+                single_end_hf_sq += hf * hf;
+            }
+        }
+        let end_n = (total_frames - end_start) as f32;
+        let single_total_rms = (single_total_sq / (total_frames as f32)).sqrt();
+        let single_end_rms = (single_end_sq / end_n).sqrt();
+        let single_end_hf_rms = (single_end_hf_sq / end_n).sqrt();
+
+        // 2. Rapid 10-hit Crash 1 (`49`) mallet roll (`every 50 ms` at soft velocity `0.30`):
+        //    - Must reuse the exact same single active voice (`active == 1`) throughout
+        //    - Must build significantly higher total RMS and `>6 kHz` brightness RMS while staying bounded
+        let mut p_roll = PercussionAndGmPool::new(sr);
+        p_roll.drum_params.crash1.hit_variation = 0.0;
+        let mut hp6k_roll = BiquadFilter::highpass(sr, 6_000.0, 0.707);
+        let mut roll_total_sq = 0.0_f32;
+        let mut roll_end_sq = 0.0_f32;
+        let mut roll_end_hf_sq = 0.0_f32;
+
+        for i in 0..total_frames {
+            if i % win_len == 0 && (i / win_len) < 10 {
+                p_roll.trigger_drum(49, 0.30);
+            }
+            let active_voices = p_roll.voices.iter().filter(|v| v.is_active()).count();
+            assert_eq!(
+                active_voices, 1,
+                "Mallet roll on Crash 1 (49) must reuse 1 persistent physical voice at sample {}",
+                i
+            );
+            let (l, r) = p_roll.next_stereo_frame();
+            assert!(
+                l.is_finite() && r.is_finite() && l.abs() <= 2.2 && r.abs() <= 2.2,
+                "Crash 1 mallet roll exceeded bounds at sample {} (l={}, r={})",
+                i,
+                l,
+                r
+            );
+            let mono = l + r;
+            let hf = hp6k_roll.process(mono);
+            roll_total_sq += mono * mono;
+            if i >= end_start {
+                roll_end_sq += mono * mono;
+                roll_end_hf_sq += hf * hf;
+            }
+        }
+        let roll_total_rms = (roll_total_sq / (total_frames as f32)).sqrt();
+        let roll_end_rms = (roll_end_sq / end_n).sqrt();
+        let roll_end_hf_rms = (roll_end_hf_sq / end_n).sqrt();
+
+        assert!(
+            roll_total_rms > single_total_rms * 1.8 && roll_end_rms > single_end_rms * 2.5,
+            "10-hit Crash 1 mallet roll must accumulate plate energy cleanly (single_total={:.5}, roll_total={:.5}, single_end={:.5}, roll_end={:.5})",
+            single_total_rms,
+            roll_total_rms,
+            single_end_rms,
+            roll_end_rms
+        );
+        assert!(
+            roll_end_hf_rms > single_peak_win_hf_rms * 1.8
+                && roll_end_hf_rms > single_end_hf_rms * 2.5,
+            "10-hit Crash 1 mallet roll must swell >6 kHz Self-PM brightness above single hit (single_peak_hf={:.5}, single_end_hf={:.5}, roll_end_hf={:.5})",
+            single_peak_win_hf_rms,
+            single_end_hf_rms,
+            roll_end_hf_rms
+        );
+
+        // 3. Ride Bow (`51`) followed `100 ms` later by Ride Bell (`53`):
+        //    must share 1 active physical Ride 1 voice with zero waveform click/discontinuity across the boundary
+        assert_eq!(physical_cymbal_group(51), Some(51));
+        assert_eq!(physical_cymbal_group(53), Some(51));
+        assert_eq!(physical_cymbal_group(42), None);
+
+        let mut p_ride = PercussionAndGmPool::new(sr);
+        p_ride.drum_params.ride1_and_bell.hit_variation = 0.0;
+        p_ride.trigger_drum(51, 0.85);
+
+        let pre_frames = (0.100 * sr) as usize;
+        let mut prev_mono = 0.0_f32;
+        let mut max_steady_slope = 0.0_f32;
+        for i in 0..pre_frames {
+            let (l, r) = p_ride.next_stereo_frame();
+            let mono = l + r;
+            if i > 512 {
+                max_steady_slope = max_steady_slope.max((mono - prev_mono).abs());
+            }
+            prev_mono = mono;
+        }
+        assert_eq!(p_ride.voices.iter().filter(|v| v.is_active()).count(), 1);
+
+        // Strike Ride Bell (`53`) on the same ringing Ride 1 plate
+        p_ride.trigger_drum(53, 0.90);
+        assert_eq!(
+            p_ride.voices.iter().filter(|v| v.is_active()).count(),
+            1,
+            "Ride Bow (51) -> Ride Bell (53) must share 1 physical cymbal voice"
+        );
+
+        let (l_b, r_b) = p_ride.next_stereo_frame();
+        let boundary_mono = l_b + r_b;
+        let boundary_delta = (boundary_mono - prev_mono).abs();
+        assert!(
+            boundary_delta <= (max_steady_slope * 1.5).max(0.05),
+            "Ride Bow (51) -> Ride Bell (53) re-excitation must be click-free across trigger boundary (boundary_delta={:.6}, max_steady_slope={:.6})",
+            boundary_delta,
+            max_steady_slope
+        );
+    }
+
+    #[test]
+    fn test_all_cymbal_synth_lab_faders_affect_active_reexcited_cymbal() {
+        let sr = 48_000.0;
+
+        // Simulates the exact Synth Lab workflow:
+        // 1. Trigger cymbal once so its persistent physical voice is ALREADY active & ringing
+        // 2. Move a single Synth Lab fader via `update_drum_params` while it is still ringing
+        // 3. Re-trigger the cymbal (`re_excite_cymbal` path!) and verify the waveform measurably changes
+        let measure_single_cymbal_fader_diff =
+            |name: &str, mutate: &dyn Fn(&mut SingleCymbalParams)| {
+                let mut p_a = PercussionAndGmPool::new(sr);
+                let mut p_b = PercussionAndGmPool::new(sr);
+                p_a.drum_params.crash1.hit_variation = 0.0;
+                p_b.drum_params.crash1.hit_variation = 0.0;
+
+                // Initial strike puts both pools into active persistent-plate state
+                p_a.trigger_drum(49, 0.85);
+                p_b.trigger_drum(49, 0.85);
+                for _ in 0..2400 {
+                    let _ = p_a.next_stereo_frame();
+                    let _ = p_b.next_stereo_frame();
+                }
+                assert_eq!(p_b.voices.iter().filter(|v| v.is_active()).count(), 1);
+
+                // User moves one fader in Synth Lab while the crash is still ringing
+                let mut edited = p_b.drum_params.crash1;
+                mutate(&mut edited);
+                p_b.update_drum_params(DrumRole::Crash1, DrumVoiceParams::SingleCymbal(edited));
+
+                // User clicks Audition again while the previous tail is still active
+                p_a.trigger_drum(49, 0.85);
+                p_b.trigger_drum(49, 0.85);
+
+                let mut diff = 0.0_f32;
+                for _ in 0..12_000 {
+                    let (la, ra) = p_a.next_stereo_frame();
+                    let (lb, rb) = p_b.next_stereo_frame();
+                    assert!(lb.is_finite() && rb.is_finite());
+                    diff += (la - lb).abs() + (ra - rb).abs();
+                }
+                assert!(
+                    diff > 0.25,
+                    "SingleCymbal Synth Lab fader `{}` failed to affect active re-excited Crash 1 (diff={:.6})",
+                    name,
+                    diff
+                );
+            };
+
+        measure_single_cymbal_fader_diff("volume_db", &|c| c.volume_db = 0.0);
+        measure_single_cymbal_fader_diff("decay_ms", &|c| c.decay_ms = 220.0);
+        measure_single_cymbal_fader_diff("bronze_size_pitch", &|c| c.bronze_size_pitch = 1.65);
+        measure_single_cymbal_fader_diff("dispersion_size_ms", &|c| c.dispersion_size_ms = 2.0);
+        measure_single_cymbal_fader_diff("plate_dispersion", &|c| c.plate_dispersion = 1.15);
+        measure_single_cymbal_fader_diff("vibrato_depth", &|c| c.vibrato_depth = 0.48);
+        measure_single_cymbal_fader_diff("vibrato_rate_hz", &|c| c.vibrato_rate_hz = 1.2);
+        measure_single_cymbal_fader_diff("vibrato_chaos", &|c| c.vibrato_chaos = 0.02);
+        measure_single_cymbal_fader_diff("nonlin_shimmer", &|c| c.nonlin_shimmer = 0.0);
+        measure_single_cymbal_fader_diff("pm_tone_hz", &|c| c.pm_tone_hz = 350.0);
+        measure_single_cymbal_fader_diff("air_sizzle", &|c| c.air_sizzle = 0.95);
+        measure_single_cymbal_fader_diff("fundamental_cluster_hz", &|c| {
+            c.fundamental_cluster_hz = 240.0
+        });
+        measure_single_cymbal_fader_diff("matrix_spread", &|c| c.matrix_spread = 2.6);
+        measure_single_cymbal_fader_diff("inharmonic_shift_hz", &|c| c.inharmonic_shift_hz = 320.0);
+        measure_single_cymbal_fader_diff("comb_damping_hz", &|c| c.comb_damping_hz = 1_800.0);
+        measure_single_cymbal_fader_diff("bell_level", &|c| c.bell_level = 0.0);
+        measure_single_cymbal_fader_diff("stick_hardness", &|c| c.stick_hardness = 1.45);
+        measure_single_cymbal_fader_diff("polish_comb_hz", &|c| c.polish_comb_hz = 950);
+        measure_single_cymbal_fader_diff("polish_comb_mix", &|c| c.polish_comb_mix = 0.0);
+        measure_single_cymbal_fader_diff("cutoff_hz", &|c| c.cutoff_hz = 7_500.0);
+        measure_single_cymbal_fader_diff("mid_cut_hz", &|c| c.mid_cut_hz = 650);
+        measure_single_cymbal_fader_diff("mid_cut_db", &|c| c.mid_cut_db = 5.0);
+
+        // Also verify Ride 1 & Bell (`51` Bow and `53` Bell) faders while persistent Ride 1 voice is ringing
+        let measure_ride_fader_diff =
+            |name: &str, note: u8, mutate: &dyn Fn(&mut RideCymbalParams)| {
+                let mut p_a = PercussionAndGmPool::new(sr);
+                let mut p_b = PercussionAndGmPool::new(sr);
+                p_a.drum_params.ride1_and_bell.hit_variation = 0.0;
+                p_b.drum_params.ride1_and_bell.hit_variation = 0.0;
+
+                // Start from opposite zone (`51` then `53` or `53` then `51`) to prove cross-zone Synth Lab edits work too!
+                let init_note = if note == 51 { 53 } else { 51 };
+                p_a.trigger_drum(init_note, 0.85);
+                p_b.trigger_drum(init_note, 0.85);
+                for _ in 0..2400 {
+                    let _ = p_a.next_stereo_frame();
+                    let _ = p_b.next_stereo_frame();
+                }
+
+                let mut edited = p_b.drum_params.ride1_and_bell;
+                mutate(&mut edited);
+                p_b.update_drum_params(DrumRole::Ride1AndBell, DrumVoiceParams::RideCymbal(edited));
+
+                p_a.trigger_drum(note, 0.85);
+                p_b.trigger_drum(note, 0.85);
+
+                let mut diff = 0.0_f32;
+                for _ in 0..12_000 {
+                    let (la, ra) = p_a.next_stereo_frame();
+                    let (lb, rb) = p_b.next_stereo_frame();
+                    assert!(lb.is_finite() && rb.is_finite());
+                    diff += (la - lb).abs() + (ra - rb).abs();
+                }
+                assert!(
+                    diff > 0.25,
+                    "Ride1AndBell Synth Lab fader `{}` (note {}) failed to affect active re-excited Ride (diff={:.6})",
+                    name,
+                    note,
+                    diff
+                );
+            };
+
+        measure_ride_fader_diff("bow_volume_db", 51, &|r| r.bow_volume_db = 8.0);
+        measure_ride_fader_diff("bell_volume_db", 53, &|r| r.bell_volume_db = 8.0);
+        measure_ride_fader_diff("bow_decay_ms", 51, &|r| r.bow_decay_ms = 200.0);
+        measure_ride_fader_diff("bell_decay_ms", 53, &|r| r.bell_decay_ms = 200.0);
+        measure_ride_fader_diff("bronze_size_pitch", 51, &|r| r.bronze_size_pitch = 1.40);
+        measure_ride_fader_diff("dispersion_size_ms", 51, &|r| r.dispersion_size_ms = 2.0);
+        measure_ride_fader_diff("bell_peak_level", 53, &|r| r.bell_peak_level = 1.85);
+        measure_ride_fader_diff("cutoff_hz", 51, &|r| r.cutoff_hz = 6_500);
+        measure_ride_fader_diff("mid_cut_db", 51, &|r| r.mid_cut_db = 4.0);
+        measure_ride_fader_diff("inharmonic_shift_hz", 51, &|r| r.inharmonic_shift_hz = 250.0);
     }
 
     #[test]
