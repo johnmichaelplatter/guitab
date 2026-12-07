@@ -497,11 +497,16 @@ pub fn populate_page_display_list_for_parts(
             } else {
                 current_staff_top_y
             };
-            if part_order == 0 {
-                first_staff_top_y = staff_top_y;
-            }
             let last_string_y = staff_top_y + staff_height;
-            last_staff_bottom_y = last_string_y;
+            let (barline_top_y, barline_bot_y) = if num_strings == 1 {
+                (staff_top_y - 8.0, last_string_y + 8.0)
+            } else {
+                (staff_top_y, last_string_y)
+            };
+            if part_order == 0 {
+                first_staff_top_y = barline_top_y;
+            }
+            last_staff_bottom_y = barline_bot_y;
             let (stem_top_y, stem_bot_y) = if is_perc {
                 let bot = staff_top_y - 6.0;
                 let top = bot - 20.0;
@@ -610,8 +615,8 @@ pub fn populate_page_display_list_for_parts(
             dl.push(DrawItem {
                 id: sys_bar_id.clone(),
                 kind: DrawKind::Line {
-                    from: Pos2::new(system_start_x, staff_top_y),
-                    to: Pos2::new(system_start_x, last_string_y),
+                    from: Pos2::new(system_start_x, barline_top_y),
+                    to: Pos2::new(system_start_x, barline_bot_y),
                     stroke: Stroke::new(3.0, barline_color),
                 },
                 z_index: 2,
@@ -619,8 +624,8 @@ pub fn populate_page_display_list_for_parts(
             dl.push(DrawItem {
                 id: sys_bar_id.clone(),
                 kind: DrawKind::Line {
-                    from: Pos2::new(system_start_x + 4.0, staff_top_y),
-                    to: Pos2::new(system_start_x + 4.0, last_string_y),
+                    from: Pos2::new(system_start_x + 4.0, barline_top_y),
+                    to: Pos2::new(system_start_x + 4.0, barline_bot_y),
                     stroke: Stroke::new(1.0, barline_color),
                 },
                 z_index: 2,
@@ -647,8 +652,8 @@ pub fn populate_page_display_list_for_parts(
             dl.push(DrawItem {
                 id: Some(format!("sys_barline_{}", first_m_idx)),
                 kind: DrawKind::Line {
-                    from: Pos2::new(system_start_x, staff_top_y),
-                    to: Pos2::new(system_start_x, last_string_y),
+                    from: Pos2::new(system_start_x, barline_top_y),
+                    to: Pos2::new(system_start_x, barline_bot_y),
                     stroke: Stroke::new(1.2, barline_color),
                 },
                 z_index: 2,
@@ -704,8 +709,8 @@ pub fn populate_page_display_list_for_parts(
                 id: Some(format!("measure_{}", m_idx)),
                 kind: DrawKind::Rect {
                     rect: Rect::from_min_size(
-                        Pos2::new(m_x, staff_top_y),
-                        egui::vec2(m_w, staff_height),
+                        Pos2::new(m_x, barline_top_y),
+                        egui::vec2(m_w, (barline_bot_y - barline_top_y).max(16.0)),
                     ),
                     fill: Color32::TRANSPARENT,
                     stroke: Stroke::NONE,
@@ -807,35 +812,35 @@ pub fn populate_page_display_list_for_parts(
                 // Combined repeat: :||:
                 dl.push(DrawItem { id: barline_id.clone(), kind: DrawKind::Circle { center: Pos2::new(barline_x - 10.0, mid_y1), radius: 2.0, fill: barline_color }, z_index: 2 });
                 dl.push(DrawItem { id: barline_id.clone(), kind: DrawKind::Circle { center: Pos2::new(barline_x - 10.0, mid_y2), radius: 2.0, fill: barline_color }, z_index: 2 });
-                dl.push(DrawItem { id: barline_id.clone(), kind: DrawKind::Line { from: Pos2::new(barline_x - 6.0, staff_top_y), to: Pos2::new(barline_x - 6.0, last_string_y), stroke: Stroke::new(1.0, barline_color) }, z_index: 2 });
-                dl.push(DrawItem { id: barline_id.clone(), kind: DrawKind::Line { from: Pos2::new(barline_x - 2.0, staff_top_y), to: Pos2::new(barline_x - 2.0, last_string_y), stroke: Stroke::new(3.0, barline_color) }, z_index: 2 });
-                dl.push(DrawItem { id: barline_id.clone(), kind: DrawKind::Line { from: Pos2::new(barline_x + 2.0, staff_top_y), to: Pos2::new(barline_x + 2.0, last_string_y), stroke: Stroke::new(3.0, barline_color) }, z_index: 2 });
-                dl.push(DrawItem { id: barline_id.clone(), kind: DrawKind::Line { from: Pos2::new(barline_x + 6.0, staff_top_y), to: Pos2::new(barline_x + 6.0, last_string_y), stroke: Stroke::new(1.0, barline_color) }, z_index: 2 });
+                dl.push(DrawItem { id: barline_id.clone(), kind: DrawKind::Line { from: Pos2::new(barline_x - 6.0, barline_top_y), to: Pos2::new(barline_x - 6.0, barline_bot_y), stroke: Stroke::new(1.0, barline_color) }, z_index: 2 });
+                dl.push(DrawItem { id: barline_id.clone(), kind: DrawKind::Line { from: Pos2::new(barline_x - 2.0, barline_top_y), to: Pos2::new(barline_x - 2.0, barline_bot_y), stroke: Stroke::new(3.0, barline_color) }, z_index: 2 });
+                dl.push(DrawItem { id: barline_id.clone(), kind: DrawKind::Line { from: Pos2::new(barline_x + 2.0, barline_top_y), to: Pos2::new(barline_x + 2.0, barline_bot_y), stroke: Stroke::new(3.0, barline_color) }, z_index: 2 });
+                dl.push(DrawItem { id: barline_id.clone(), kind: DrawKind::Line { from: Pos2::new(barline_x + 6.0, barline_top_y), to: Pos2::new(barline_x + 6.0, barline_bot_y), stroke: Stroke::new(1.0, barline_color) }, z_index: 2 });
                 dl.push(DrawItem { id: barline_id.clone(), kind: DrawKind::Circle { center: Pos2::new(barline_x + 10.0, mid_y1), radius: 2.0, fill: barline_color }, z_index: 2 });
                 dl.push(DrawItem { id: barline_id.clone(), kind: DrawKind::Circle { center: Pos2::new(barline_x + 10.0, mid_y2), radius: 2.0, fill: barline_color }, z_index: 2 });
             } else if is_repeat_end {
                 // End repeat: :||
                 dl.push(DrawItem { id: barline_id.clone(), kind: DrawKind::Circle { center: Pos2::new(barline_x - 10.0, mid_y1), radius: 2.0, fill: barline_color }, z_index: 2 });
                 dl.push(DrawItem { id: barline_id.clone(), kind: DrawKind::Circle { center: Pos2::new(barline_x - 10.0, mid_y2), radius: 2.0, fill: barline_color }, z_index: 2 });
-                dl.push(DrawItem { id: barline_id.clone(), kind: DrawKind::Line { from: Pos2::new(barline_x - 6.0, staff_top_y), to: Pos2::new(barline_x - 6.0, last_string_y), stroke: Stroke::new(1.0, barline_color) }, z_index: 2 });
-                dl.push(DrawItem { id: barline_id.clone(), kind: DrawKind::Line { from: Pos2::new(barline_x - 2.0, staff_top_y), to: Pos2::new(barline_x - 2.0, last_string_y), stroke: Stroke::new(3.0, barline_color) }, z_index: 2 });
+                dl.push(DrawItem { id: barline_id.clone(), kind: DrawKind::Line { from: Pos2::new(barline_x - 6.0, barline_top_y), to: Pos2::new(barline_x - 6.0, barline_bot_y), stroke: Stroke::new(1.0, barline_color) }, z_index: 2 });
+                dl.push(DrawItem { id: barline_id.clone(), kind: DrawKind::Line { from: Pos2::new(barline_x - 2.0, barline_top_y), to: Pos2::new(barline_x - 2.0, barline_bot_y), stroke: Stroke::new(3.0, barline_color) }, z_index: 2 });
             } else if next_has_repeat_start {
                 // Start repeat: ||:
-                dl.push(DrawItem { id: barline_id.clone(), kind: DrawKind::Line { from: Pos2::new(barline_x, staff_top_y), to: Pos2::new(barline_x, last_string_y), stroke: Stroke::new(3.0, barline_color) }, z_index: 2 });
-                dl.push(DrawItem { id: barline_id.clone(), kind: DrawKind::Line { from: Pos2::new(barline_x + 4.0, staff_top_y), to: Pos2::new(barline_x + 4.0, last_string_y), stroke: Stroke::new(1.0, barline_color) }, z_index: 2 });
+                dl.push(DrawItem { id: barline_id.clone(), kind: DrawKind::Line { from: Pos2::new(barline_x, barline_top_y), to: Pos2::new(barline_x, barline_bot_y), stroke: Stroke::new(3.0, barline_color) }, z_index: 2 });
+                dl.push(DrawItem { id: barline_id.clone(), kind: DrawKind::Line { from: Pos2::new(barline_x + 4.0, barline_top_y), to: Pos2::new(barline_x + 4.0, barline_bot_y), stroke: Stroke::new(1.0, barline_color) }, z_index: 2 });
                 dl.push(DrawItem { id: barline_id.clone(), kind: DrawKind::Circle { center: Pos2::new(barline_x + 8.0, mid_y1), radius: 2.0, fill: barline_color }, z_index: 2 });
                 dl.push(DrawItem { id: barline_id.clone(), kind: DrawKind::Circle { center: Pos2::new(barline_x + 8.0, mid_y2), radius: 2.0, fill: barline_color }, z_index: 2 });
             } else if is_final {
                 // Final ending barline: thin line at barline_x - 3.5, thick line at barline_x
-                dl.push(DrawItem { id: barline_id.clone(), kind: DrawKind::Line { from: Pos2::new(barline_x - 3.5, staff_top_y), to: Pos2::new(barline_x - 3.5, last_string_y), stroke: Stroke::new(1.0, barline_color) }, z_index: 2 });
-                dl.push(DrawItem { id: barline_id.clone(), kind: DrawKind::Line { from: Pos2::new(barline_x, staff_top_y), to: Pos2::new(barline_x, last_string_y), stroke: Stroke::new(3.5, barline_color) }, z_index: 2 });
+                dl.push(DrawItem { id: barline_id.clone(), kind: DrawKind::Line { from: Pos2::new(barline_x - 3.5, barline_top_y), to: Pos2::new(barline_x - 3.5, barline_bot_y), stroke: Stroke::new(1.0, barline_color) }, z_index: 2 });
+                dl.push(DrawItem { id: barline_id.clone(), kind: DrawKind::Line { from: Pos2::new(barline_x, barline_top_y), to: Pos2::new(barline_x, barline_bot_y), stroke: Stroke::new(3.5, barline_color) }, z_index: 2 });
             } else if is_double {
                 // Double barline: ||
-                dl.push(DrawItem { id: barline_id.clone(), kind: DrawKind::Line { from: Pos2::new(barline_x - 4.0, staff_top_y), to: Pos2::new(barline_x - 4.0, last_string_y), stroke: Stroke::new(1.0, barline_color) }, z_index: 2 });
-                dl.push(DrawItem { id: barline_id.clone(), kind: DrawKind::Line { from: Pos2::new(barline_x, staff_top_y), to: Pos2::new(barline_x, last_string_y), stroke: Stroke::new(1.0, barline_color) }, z_index: 2 });
+                dl.push(DrawItem { id: barline_id.clone(), kind: DrawKind::Line { from: Pos2::new(barline_x - 4.0, barline_top_y), to: Pos2::new(barline_x - 4.0, barline_bot_y), stroke: Stroke::new(1.0, barline_color) }, z_index: 2 });
+                dl.push(DrawItem { id: barline_id.clone(), kind: DrawKind::Line { from: Pos2::new(barline_x, barline_top_y), to: Pos2::new(barline_x, barline_bot_y), stroke: Stroke::new(1.0, barline_color) }, z_index: 2 });
             } else {
                 // Single normal barline
-                dl.push(DrawItem { id: barline_id, kind: DrawKind::Line { from: Pos2::new(barline_x, staff_top_y), to: Pos2::new(barline_x, last_string_y), stroke: Stroke::new(1.0, barline_color) }, z_index: 2 });
+                dl.push(DrawItem { id: barline_id, kind: DrawKind::Line { from: Pos2::new(barline_x, barline_top_y), to: Pos2::new(barline_x, barline_bot_y), stroke: Stroke::new(1.0, barline_color) }, z_index: 2 });
             }
 
             // Draw voltas / ending if present

@@ -855,6 +855,12 @@ pub fn draw_tablature(
     // For stringed instruments, rhythms sit below `last_string_y`.
     // For percussion instruments, rhythms sit above `string_y_coords[0]` with beams at `stem_top_y` and stems pointing down to `stem_bot_y`.
     let last_string_y = *string_y_coords.last().unwrap();
+    let (barline_top_y, barline_bot_y) = if num_strings == 1 {
+        let half_span = 10.0_f32;
+        (string_y_coords[0] - half_span, last_string_y + half_span)
+    } else {
+        (string_y_coords[0], last_string_y)
+    };
     let (stem_top_y, stem_bot_y) = if is_perc {
         let bot = string_y_coords[0] - rhythm_gap;
         let top = bot - stem_height;
@@ -900,15 +906,15 @@ pub fn draw_tablature(
 
         painter.line_segment(
             [
-                Pos2::new(current_x, string_y_coords[0]),
-                Pos2::new(current_x, last_string_y),
+                Pos2::new(current_x, barline_top_y),
+                Pos2::new(current_x, barline_bot_y),
             ],
             Stroke::new(3.0, Color32::from_gray(150)),
         );
         painter.line_segment(
             [
-                Pos2::new(current_x + 4.0, string_y_coords[0]),
-                Pos2::new(current_x + 4.0, last_string_y),
+                Pos2::new(current_x + 4.0, barline_top_y),
+                Pos2::new(current_x + 4.0, barline_bot_y),
             ],
             Stroke::new(1.0, Color32::from_gray(150)),
         );
@@ -918,8 +924,8 @@ pub fn draw_tablature(
     } else {
         painter.line_segment(
             [
-                Pos2::new(current_x, string_y_coords[0]),
-                Pos2::new(current_x, last_string_y),
+                Pos2::new(current_x, barline_top_y),
+                Pos2::new(current_x, barline_bot_y),
             ],
             Stroke::new(2.0, Color32::from_gray(150)),
         );
@@ -1371,7 +1377,7 @@ pub fn draw_tablature(
                 let event_w = event_text_width(event, in_grace, edit_len);
                 let half_col_w = (event_w * 0.5 + 4.0).max(if in_grace { 8.5 } else { 12.0 });
                 let (col_top_y, col_bot_y) = if is_perc {
-                    (stem_top_y, last_string_y)
+                    (stem_top_y, barline_bot_y)
                 } else {
                     (string_y_coords[0], stem_bot_y)
                 };
@@ -2058,15 +2064,15 @@ pub fn draw_tablature(
                     if b.barline_type == "double" {
                         painter.line_segment(
                             [
-                                Pos2::new(current_x - 4.0, string_y_coords[0]),
-                                Pos2::new(current_x - 4.0, last_string_y),
+                                Pos2::new(current_x - 4.0, barline_top_y),
+                                Pos2::new(current_x - 4.0, barline_bot_y),
                             ],
                             Stroke::new(1.0, Color32::from_gray(150)),
                         );
                         painter.line_segment(
                             [
-                                Pos2::new(current_x, string_y_coords[0]),
-                                Pos2::new(current_x, last_string_y),
+                                Pos2::new(current_x, barline_top_y),
+                                Pos2::new(current_x, barline_bot_y),
                             ],
                             Stroke::new(1.0, Color32::from_gray(150)),
                         );
@@ -2074,15 +2080,15 @@ pub fn draw_tablature(
                     } else if b.barline_type == "final" || b.barline_type == "ending" {
                         painter.line_segment(
                             [
-                                Pos2::new(current_x - 3.5, string_y_coords[0]),
-                                Pos2::new(current_x - 3.5, last_string_y),
+                                Pos2::new(current_x - 3.5, barline_top_y),
+                                Pos2::new(current_x - 3.5, barline_bot_y),
                             ],
                             Stroke::new(1.0, Color32::from_gray(150)),
                         );
                         painter.line_segment(
                             [
-                                Pos2::new(current_x, string_y_coords[0]),
-                                Pos2::new(current_x, last_string_y),
+                                Pos2::new(current_x, barline_top_y),
+                                Pos2::new(current_x, barline_bot_y),
                             ],
                             Stroke::new(3.5, Color32::from_gray(150)),
                         );
@@ -2100,15 +2106,15 @@ pub fn draw_tablature(
                     painter.circle_filled(Pos2::new(current_x - 10.0, mid_y2), 2.0, Color32::from_gray(150));
                     painter.line_segment(
                         [
-                            Pos2::new(current_x - 6.0, string_y_coords[0]),
-                            Pos2::new(current_x - 6.0, last_string_y),
+                            Pos2::new(current_x - 6.0, barline_top_y),
+                            Pos2::new(current_x - 6.0, barline_bot_y),
                         ],
                         Stroke::new(1.0, Color32::from_gray(150)),
                     );
                     painter.line_segment(
                         [
-                            Pos2::new(current_x - 2.0, string_y_coords[0]),
-                            Pos2::new(current_x - 2.0, last_string_y),
+                            Pos2::new(current_x - 2.0, barline_top_y),
+                            Pos2::new(current_x - 2.0, barline_bot_y),
                         ],
                         Stroke::new(3.0, Color32::from_gray(150)),
                     );
@@ -2137,15 +2143,15 @@ pub fn draw_tablature(
                 // Draw start repeat starting from current_x + 2.0
                 painter.line_segment(
                     [
-                        Pos2::new(current_x + 2.0, string_y_coords[0]),
-                        Pos2::new(current_x + 2.0, last_string_y),
+                        Pos2::new(current_x + 2.0, barline_top_y),
+                        Pos2::new(current_x + 2.0, barline_bot_y),
                     ],
                     Stroke::new(3.0, Color32::from_gray(150)),
                 );
                 painter.line_segment(
                     [
-                        Pos2::new(current_x + 6.0, string_y_coords[0]),
-                        Pos2::new(current_x + 6.0, last_string_y),
+                        Pos2::new(current_x + 6.0, barline_top_y),
+                        Pos2::new(current_x + 6.0, barline_bot_y),
                     ],
                     Stroke::new(1.0, Color32::from_gray(150)),
                 );
@@ -2155,15 +2161,15 @@ pub fn draw_tablature(
                 // It was NOT an end repeat. Replace the thin line at current_x with the start repeat.
                 painter.line_segment(
                     [
-                        Pos2::new(current_x, string_y_coords[0]),
-                        Pos2::new(current_x, last_string_y),
+                        Pos2::new(current_x, barline_top_y),
+                        Pos2::new(current_x, barline_bot_y),
                     ],
                     Stroke::new(3.0, Color32::from_gray(150)),
                 );
                 painter.line_segment(
                     [
-                        Pos2::new(current_x + 4.0, string_y_coords[0]),
-                        Pos2::new(current_x + 4.0, last_string_y),
+                        Pos2::new(current_x + 4.0, barline_top_y),
+                        Pos2::new(current_x + 4.0, barline_bot_y),
                     ],
                     Stroke::new(1.0, Color32::from_gray(150)),
                 );
@@ -2176,8 +2182,8 @@ pub fn draw_tablature(
         if !drawn_end_barline {
             painter.line_segment(
                 [
-                    Pos2::new(current_x, string_y_coords[0]),
-                    Pos2::new(current_x, last_string_y),
+                    Pos2::new(current_x, barline_top_y),
+                    Pos2::new(current_x, barline_bot_y),
                 ],
                 Stroke::new(1.0, Color32::from_gray(150)),
             );
@@ -2762,8 +2768,8 @@ pub fn draw_tablature(
     // ── Floating "Add Bar" Button (| + |) after final barline ──────────────────
     let btn_x = current_x + 6.0;
     let btn_w = 32.0;
-    let btn_top_y = string_y_coords[0];
-    let btn_bot_y = last_string_y;
+    let btn_top_y = barline_top_y;
+    let btn_bot_y = barline_bot_y;
     let btn_rect = Rect::from_min_max(
         Pos2::new(btn_x, btn_top_y),
         Pos2::new(btn_x + btn_w, btn_bot_y),

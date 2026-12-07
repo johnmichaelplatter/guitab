@@ -588,3 +588,44 @@ pub fn quarter_beats_to_duration(beats: f64) -> Option<Duration> {
         None
     }
 }
+
+/// Returns `desired` if it fits within `remaining_beats`, or the largest standard/single-dotted
+/// note duration that fits within `remaining_beats` when `desired` would overfill an incomplete measure.
+/// Returns `None` when the measure is already full (`remaining_beats <= 1e-4`).
+pub fn fitting_duration_for_remaining_beats(
+    desired: &Duration,
+    remaining_beats: f64,
+) -> Option<Duration> {
+    if remaining_beats <= 1e-4 {
+        return None;
+    }
+    let desired_beats = duration_to_quarter_beats(desired);
+    if desired_beats > 0.0 && desired_beats <= remaining_beats + 1e-4 {
+        return Some(desired.clone());
+    }
+    const CANDIDATES: &[(&str, Option<u32>, f64)] = &[
+        ("whole", Some(1), 6.0),
+        ("whole", None, 4.0),
+        ("half", Some(1), 3.0),
+        ("half", None, 2.0),
+        ("quarter", Some(1), 1.5),
+        ("quarter", None, 1.0),
+        ("eighth", Some(1), 0.75),
+        ("eighth", None, 0.5),
+        ("16th", Some(1), 0.375),
+        ("16th", None, 0.25),
+        ("32nd", Some(1), 0.1875),
+        ("32nd", None, 0.125),
+        ("64th", None, 0.0625),
+    ];
+    for &(base, dots, beats) in CANDIDATES {
+        if beats <= remaining_beats + 1e-4 {
+            return Some(Duration {
+                base: base.to_string(),
+                dots,
+                multiple: None,
+            });
+        }
+    }
+    None
+}

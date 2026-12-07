@@ -114,6 +114,7 @@ pub struct MnxEditorApp {
     pub(crate) selected_event_idx: Option<usize>,             // Selected note/beat index within active part
     pub(crate) selected_tempo: Option<(usize, usize)>,        // Selected (measure_idx, tempo_idx) in continuous mode
     pub(crate) selection_anchor: Option<usize>,               // Anchor for shift-select
+    pub(crate) selection_anchor_part: Option<usize>,          // Anchor part index for cross-part rectangular select
     pub(crate) selected_note_idx_in_event: Option<usize>, // Selected sub-note within chord/event (None = all)
     pub(crate) is_editing_fret: bool,                     // In-place fret number editing mode
     pub(crate) editing_fret_buf: String,                  // Text buffer for the new fret number
@@ -199,13 +200,20 @@ pub struct CopiedMeasureAttrs {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct ClipboardTrackData {
+    pub source_part_idx: usize,
+    pub is_percussion: bool,
+    pub items: Vec<crate::mnx::SequenceItem>,
+    pub arpeggios: Vec<crate::mnx::Arpeggio>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct ClipboardData {
     pub items: Vec<crate::mnx::SequenceItem>,
     pub time_signature: Option<crate::mnx::TimeSignature>,
     pub arpeggios: Vec<crate::mnx::Arpeggio>,
-    pub tempos: Vec<crate::mnx::Tempo>,
-    pub tempo_changes: Vec<crate::mnx::TempoChange>,
     pub measure_attrs: Vec<CopiedMeasureAttrs>,
+    pub tracks: Vec<ClipboardTrackData>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -491,6 +499,7 @@ impl MnxEditorApp {
             selected_event_idx: None,
             selected_tempo: None,
             selection_anchor: None,
+            selection_anchor_part: None,
             selected_note_idx_in_event: None,
             is_editing_fret: false,
             editing_fret_buf: String::new(),
@@ -743,6 +752,7 @@ impl MnxEditorApp {
             }
         }
         self.selection_anchor = None;
+        self.selection_anchor_part = None;
     }
 
     pub fn active_part_event_count(&self) -> usize {
@@ -1060,20 +1070,23 @@ impl MnxEditorApp {
                 }
             }
         }
+        let ranges = self.selected_part_event_ranges();
         if let Some(doc) = &self.parsed_mnx {
-            let flattened = doc.get_flattened_event_paths_for_part(self.selected_part_idx);
-            if !flattened.is_empty() {
-                let (min_ev, max_ev) = match (self.selected_event_idx, self.selection_anchor) {
-                    (Some(curr), Some(anch)) => (curr.min(anch), curr.max(anch)),
-                    (Some(curr), None) => (curr, curr),
-                    (None, Some(anch)) => (anch, anch),
-                    (None, None) => (0, 0),
-                };
-                let min_ev = min_ev.min(flattened.len().saturating_sub(1));
-                let max_ev = max_ev.min(flattened.len().saturating_sub(1));
-                let start_m = flattened[min_ev].m_idx();
-                let end_m = flattened[max_ev].m_idx();
-                return (start_m, end_m);
+            let mut global_min_m: Option<usize> = None;
+            let mut global_max_m: Option<usize> = None;
+            for (p_idx, min_ev, max_ev) in ranges {
+                let flattened = doc.get_flattened_event_paths_for_part(p_idx);
+                if !flattened.is_empty() {
+                    let lo = min_ev.min(flattened.len().saturating_sub(1));
+                    let hi = max_ev.min(flattened.len().saturating_sub(1));
+                    let s_m = flattened[lo].m_idx();
+                    let e_m = flattened[hi].m_idx();
+                    global_min_m = Some(global_min_m.map_or(s_m, |cur| cur.min(s_m)));
+                    global_max_m = Some(global_max_m.map_or(e_m, |cur| cur.max(e_m)));
+                }
+            }
+            if let (Some(s_m), Some(e_m)) = (global_min_m, global_max_m) {
+                return (s_m, e_m);
             }
         }
         (0, 0)
@@ -1264,7 +1277,7 @@ impl MnxEditorApp {
         }
     }
 
-    fn part_event_measure_and_beats(part: &crate::mnx::Part) -> Vec<(usize, f64, f64)> {
+    pub(crate) fn part_event_measure_and_beats(part: &crate::mnx::Part) -> Vec<(usize, f64, f64)> {
         fn collect_seq_item_beats(
             items: &[crate::mnx::SequenceItem],
             m_idx: usize,
@@ -1370,7 +1383,163 @@ impl MnxEditorApp {
             .unwrap_or(0)
     }
 
+    /// Returns `(part_idx, min_event_idx, max_event_idx)` in ascending `part_idx` order for all
+    /// currently selected parts and events (single-part range, cross-part rectangular selection,
+    /// or Layout Mode selected measures).
+    pub fn selected_part_event_ranges(&self) -> Vec<(usize, usize, usize)> {
+        let Some(doc) = &self.parsed_mnx else {
+            if let Some(cur) = self.selected_event_idx {
+                let anch = self.selection_anchor.unwrap_or(cur);
+                return vec![(self.selected_part_idx, cur.min(anch), cur.max(anch))];
+            }
+            return Vec::new();
+        };
+        if doc.parts.is_empty() {
+            return Vec::new();
+        }
+
+        if self.view_mode == ViewMode::Layout && !self.selected_layout_measures.is_empty() {
+            let min_m = *self.selected_layout_measures.iter().next().unwrap();
+            let max_m = *self.selected_layout_measures.iter().last().unwrap();
+            let mut out = Vec::new();
+            for p_idx in self.active_layout_part_indices() {
+                if p_idx >= doc.parts.len() {
+                    continue;
+                }
+                let paths = doc.get_flattened_event_paths_for_part(p_idx);
+                let mut first_ev = None;
+                let mut last_ev = None;
+                for (ev_idx, path) in paths.iter().enumerate() {
+                    let m_idx = path.m_idx();
+                    if m_idx >= min_m && m_idx <= max_m {
+                        if first_ev.is_none() {
+                            first_ev = Some(ev_idx);
+                        }
+                        last_ev = Some(ev_idx);
+                    }
+                }
+                if let (Some(lo), Some(hi)) = (first_ev, last_ev) {
+                    out.push((p_idx, lo, hi));
+                }
+            }
+            if !out.is_empty() {
+                return out;
+            }
+        }
+
+        let Some(cursor_ev) = self.selected_event_idx else {
+            return Vec::new();
+        };
+        let cursor_part = self.selected_part_idx.min(doc.parts.len() - 1);
+        let anchor_ev = self.selection_anchor.unwrap_or(cursor_ev);
+        let anchor_part = if self.selection_anchor.is_some() {
+            self.selection_anchor_part
+                .unwrap_or(cursor_part)
+                .min(doc.parts.len() - 1)
+        } else {
+            cursor_part
+        };
+
+        if anchor_part == cursor_part {
+            let ev_count = doc.parts[cursor_part].event_count();
+            if ev_count == 0 {
+                return Vec::new();
+            }
+            let lo = cursor_ev.min(anchor_ev).min(ev_count - 1);
+            let hi = cursor_ev.max(anchor_ev).min(ev_count - 1);
+            return vec![(cursor_part, lo, hi)];
+        }
+
+        let num_measures = doc
+            .parts
+            .iter()
+            .map(|p| p.measures.len())
+            .max()
+            .unwrap_or(0)
+            .max(doc.global.measures.len());
+        let mut measure_offsets = Vec::with_capacity(num_measures + 1);
+        let mut acc = 0.0;
+        for m_idx in 0..num_measures {
+            measure_offsets.push(acc);
+            acc += validate::get_time_signature_for_measure(doc, m_idx).expected_quarter_beats();
+        }
+        measure_offsets.push(acc);
+
+        let anchor_beats = Self::part_event_measure_and_beats(&doc.parts[anchor_part]);
+        let cursor_beats = Self::part_event_measure_and_beats(&doc.parts[cursor_part]);
+        if anchor_beats.is_empty() || cursor_beats.is_empty() {
+            return Vec::new();
+        }
+        let anchor_clamped = anchor_ev.min(anchor_beats.len() - 1);
+        let cursor_clamped = cursor_ev.min(cursor_beats.len() - 1);
+
+        let (m_a, s_a, e_a) = anchor_beats[anchor_clamped];
+        let (m_b, s_b, e_b) = cursor_beats[cursor_clamped];
+        let off_a = measure_offsets.get(m_a).copied().unwrap_or(0.0);
+        let off_b = measure_offsets.get(m_b).copied().unwrap_or(0.0);
+
+        let rect_start = (off_a + s_a).min(off_b + s_b);
+        let rect_end = (off_a + e_a).max(off_b + e_b);
+
+        let min_part = anchor_part.min(cursor_part);
+        let max_part = anchor_part.max(cursor_part);
+        let mut out = Vec::with_capacity(max_part - min_part + 1);
+
+        for p_idx in min_part..=max_part {
+            let p_beats = Self::part_event_measure_and_beats(&doc.parts[p_idx]);
+            if p_beats.is_empty() {
+                continue;
+            }
+            let mut first_ev: Option<usize> = None;
+            let mut last_ev: Option<usize> = None;
+
+            for (ev_i, &(m_i, b0, b1)) in p_beats.iter().enumerate() {
+                let m_off = measure_offsets.get(m_i).copied().unwrap_or(0.0);
+                let abs_b0 = m_off + b0;
+                let abs_b1 = m_off + b1;
+                let is_endpoint = (p_idx == anchor_part && ev_i == anchor_clamped)
+                    || (p_idx == cursor_part && ev_i == cursor_clamped);
+                let overlaps = if abs_b1 > abs_b0 + 1e-6 {
+                    abs_b0 < rect_end - 1e-4 && abs_b1 > rect_start + 1e-4
+                } else {
+                    abs_b0 >= rect_start - 1e-4 && abs_b0 <= rect_end + 1e-4
+                };
+                if is_endpoint || overlaps {
+                    first_ev = Some(first_ev.map_or(ev_i, |cur| cur.min(ev_i)));
+                    last_ev = Some(last_ev.map_or(ev_i, |cur| cur.max(ev_i)));
+                }
+            }
+
+            if let (Some(lo), Some(hi)) = (first_ev, last_ev) {
+                out.push((p_idx, lo, hi));
+            } else {
+                let fallback =
+                    Self::find_matching_event_in_part(doc, cursor_part, cursor_clamped, p_idx);
+                out.push((p_idx, fallback, fallback));
+            }
+        }
+
+        out
+    }
+
+    pub fn selected_event_range_for_part(&self, part_idx: usize) -> Option<(usize, usize)> {
+        self.selected_part_event_ranges()
+            .into_iter()
+            .find(|&(p, _, _)| p == part_idx)
+            .map(|(_, lo, hi)| (lo, hi))
+    }
+
+    pub fn has_multi_selection(&self) -> bool {
+        let ranges = self.selected_part_event_ranges();
+        ranges.len() > 1 || ranges.first().is_some_and(|&(_, lo, hi)| lo != hi)
+    }
+
+    #[cfg(test)]
     pub fn jump_to_adjacent_part(&mut self, delta: isize) {
+        self.jump_to_adjacent_part_with_shift(delta, false);
+    }
+
+    pub fn jump_to_adjacent_part_with_shift(&mut self, delta: isize, extend_selection: bool) {
         let num_parts = self
             .parsed_mnx
             .as_ref()
@@ -1385,9 +1554,9 @@ impl MnxEditorApp {
         }
         let target_part_idx = target_part_isize as usize;
 
-        let was_editing_fret = self.is_editing_fret;
+        let was_editing_fret = self.is_editing_fret && !extend_selection;
         let old_editing_string = self.editing_string;
-        if was_editing_fret && !self.editing_fret_buf.trim().is_empty() {
+        if self.is_editing_fret && !self.editing_fret_buf.trim().is_empty() {
             self.commit_fret_edit();
             self.editing_fret_buf.clear();
         }
@@ -1418,6 +1587,18 @@ impl MnxEditorApp {
             }
         }
 
+        let saved_anchor = if extend_selection {
+            if let (Some(anch_ev), Some(anch_part)) =
+                (self.selection_anchor, self.selection_anchor_part)
+            {
+                Some((anch_part, anch_ev))
+            } else {
+                Some((old_part_idx, ref_event_idx))
+            }
+        } else {
+            None
+        };
+
         let target_event_idx = self
             .parsed_mnx
             .as_ref()
@@ -1427,6 +1608,15 @@ impl MnxEditorApp {
             .unwrap_or(0);
 
         self.select_part(target_part_idx);
+        if let Some((anch_part, anch_ev)) = saved_anchor {
+            self.selection_anchor = Some(anch_ev);
+            self.selection_anchor_part = Some(anch_part);
+            self.is_editing_fret = false;
+            self.editing_fret_buf.clear();
+            self.editing_string = None;
+            self.selected_note_idx_in_event = None;
+        }
+
         let new_total = self.active_part_event_count();
         if new_total > 0 {
             let clamped_ev = target_event_idx.min(new_total - 1);

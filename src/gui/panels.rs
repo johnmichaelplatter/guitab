@@ -775,11 +775,11 @@ impl MnxEditorApp {
                 }
 
                 if ui.button("rit. / accel.").clicked() {
-                    let mut start_event_idx = if let (Some(anchor), Some(current)) = (self.selection_anchor, self.selected_event_idx) {
-                        anchor.min(current)
-                    } else {
-                        self.selected_event_idx.unwrap_or(0)
-                    };
+                    let mut start_event_idx = self
+                        .selected_event_range_for_part(self.selected_part_idx)
+                        .map(|(lo, _)| lo)
+                        .or(self.selected_event_idx)
+                        .unwrap_or(0);
                     
                     // calculate default duration beats based on selected range
                     let mut default_beats = 4.0;
@@ -2582,6 +2582,13 @@ impl MnxEditorApp {
                         let mut pending_tempo_double_click: Option<(usize, usize)> = None;
 
                         if let Some(doc) = &self.parsed_mnx {
+                            let selected_ranges = if is_playing {
+                                Vec::new()
+                            } else {
+                                self.selected_part_event_ranges()
+                            };
+                            let is_multi_part_sel = selected_ranges.len() > 1;
+
                             for (p_idx, part) in doc.parts.iter().enumerate() {
                                 let is_active_part = p_idx == self.selected_part_idx;
                                 if num_parts > 1 {
@@ -2601,12 +2608,27 @@ impl MnxEditorApp {
                                     });
                                 }
 
-                                let part_selected_event = if is_playing {
-                                    self.midi_player.current_event_idx_for_part(p_idx)
+                                let part_sel_bounds = selected_ranges
+                                    .iter()
+                                    .find(|&&(pi, _, _)| pi == p_idx)
+                                    .map(|&(_, lo, hi)| (lo, hi));
+
+                                let (part_selected_event, part_selection_anchor) = if is_playing {
+                                    (self.midi_player.current_event_idx_for_part(p_idx), None)
+                                } else if is_multi_part_sel {
+                                    if let Some((lo, hi)) = part_sel_bounds {
+                                        if is_active_part && self.selected_event_idx == Some(lo) {
+                                            (Some(lo), Some(hi))
+                                        } else {
+                                            (Some(hi), Some(lo))
+                                        }
+                                    } else {
+                                        (None, None)
+                                    }
                                 } else if is_active_part {
-                                    self.selected_event_idx
+                                    (self.selected_event_idx, self.selection_anchor)
                                 } else {
-                                    None
+                                    (None, None)
                                 };
                                 let part_pb = self.get_part_pitch_bend_range(p_idx);
 
@@ -2618,12 +2640,8 @@ impl MnxEditorApp {
                                         global: Some(&doc.global),
                                         errors: &self.parsed_errors,
                                         selected_event: part_selected_event,
-                                        selection_anchor: if is_active_part && !is_playing {
-                                            self.selection_anchor
-                                        } else {
-                                            None
-                                        },
-                                        selected_note_in_event: if is_active_part && !is_playing {
+                                        selection_anchor: part_selection_anchor,
+                                        selected_note_in_event: if is_active_part && !is_playing && !is_multi_part_sel {
                                             self.selected_note_idx_in_event
                                         } else {
                                             None
@@ -2742,29 +2760,47 @@ impl MnxEditorApp {
                                 }
                             }
 
+                            let shift_down = ui.input(|i| i.modifiers.shift);
+                            let saved_anchor = if shift_down {
+                                if let (Some(anch_ev), Some(anch_part)) =
+                                    (self.selection_anchor, self.selection_anchor_part)
+                                {
+                                    Some((anch_part, anch_ev))
+                                } else {
+                                    old_event_idx.map(|ev| (old_part_idx, ev))
+                                }
+                            } else {
+                                None
+                            };
+
                             if switching_part {
                                 self.select_part(p_idx);
                             }
 
-                            let shift_down = ui.input(|i| i.modifiers.shift);
-                            if shift_down && !switching_part {
-                                if self.selection_anchor.is_none() {
-                                    self.selection_anchor = self.selected_event_idx;
-                                }
+                            if let Some((anch_part, anch_ev)) = saved_anchor {
+                                self.selection_anchor = Some(anch_ev);
+                                self.selection_anchor_part = Some(anch_part);
                             } else {
                                 self.selection_anchor = None;
+                                self.selection_anchor_part = None;
                             }
                             if self.grid_input.is_grid_input_mode {
                                 self.grid_input.release_latch_start = None;
                                 self.grid_input.buffered_chord.clear();
                             }
                             self.selected_event_idx = Some(clicked_event);
-                            self.selected_note_idx_in_event = clicked_note;
+                            let is_multi_range = saved_anchor
+                                .is_some_and(|(ap, ae)| ap != p_idx || ae != clicked_event);
+                            self.selected_note_idx_in_event = if is_multi_range {
+                                None
+                            } else {
+                                clicked_note
+                            };
                             self.is_editing_fret = false;
                             self.editing_fret_buf.clear();
                             self.editing_string = None;
 
-                            if clicked_note.is_some() {
+                            if !is_multi_range && clicked_note.is_some() {
                                 self.preview_selected_sound();
                             }
                         }

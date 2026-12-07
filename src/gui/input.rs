@@ -31,12 +31,17 @@ impl MnxEditorApp {
                 let is_blank = ev.is_blank();
                 let is_single_default_rest =
                     m_len == 1 && ev.rest.is_some() && !ev.has_any_notes();
-                let final_dur = ev.duration.clone();
-                let dur_beats = validate::duration_to_quarter_beats(&final_dur);
                 let max_beats =
                     validate::get_time_signature_for_measure(doc, m_idx).expected_quarter_beats();
                 let curr_beats: f64 = seq.total_beats();
-                let fits_in_measure = curr_beats + dur_beats <= max_beats + 1e-4;
+                let remaining_beats = max_beats - curr_beats;
+                let (fits_in_measure, final_dur) = if let Some(fit_dur) =
+                    validate::fitting_duration_for_remaining_beats(&ev.duration, remaining_beats)
+                {
+                    (true, fit_dur)
+                } else {
+                    (false, ev.duration.clone())
+                };
                 return Some(EventMeasureEndInfo {
                     measure_idx: m_idx,
                     is_last_in_measure,
@@ -222,11 +227,10 @@ impl MnxEditorApp {
         // Tuplet is the last item in this measure.
         // Check measure capacity:
         let dur = crate::mnx::Duration {
-            base: final_note_base.clone(),
+            base: final_note_base,
             dots: None,
             multiple: None,
         };
-        let dur_beats = crate::validate::duration_to_quarter_beats(&dur);
         let max_beats =
             crate::validate::get_time_signature_for_measure(doc, measure_idx).expected_quarter_beats();
         let seq_beats = part.measures[measure_idx]
@@ -234,17 +238,17 @@ impl MnxEditorApp {
             .first()
             .map(|s| s.total_beats())
             .unwrap_or(0.0);
+        let remaining_beats = max_beats - seq_beats;
 
         let is_last_measure = measure_idx == part.measures.len().saturating_sub(1);
 
-        if seq_beats + dur_beats <= max_beats + 1e-4 {
-            // Measure has room: insert new non-tuple blank note after the tuplet in this measure
+        if let Some(fit_dur) =
+            crate::validate::fitting_duration_for_remaining_beats(&dur, remaining_beats)
+        {
+            // Measure has room: insert new non-tuplet blank note after the tuplet in this measure
             if let Some(new_idx) = self.mutate_doc(|doc| {
-                crate::yaml_editor::insert_blank_note_after_tuplet_in_doc_part(
-                    doc,
-                    p_idx,
-                    e_idx,
-                    &final_note_base,
+                crate::yaml_editor::insert_blank_note_with_duration_after_tuplet_in_doc_part(
+                    doc, p_idx, e_idx, &fit_dur,
                 )
             }) {
                 return Some(new_idx);
@@ -507,12 +511,6 @@ impl MnxEditorApp {
         let mut handled = false;
         if is_copy || (cmd && c_pressed) {
             self.action_copy();
-            let cb_after = self
-                .clipboard
-                .as_ref()
-                .map(|cb| cb.items.len())
-                .unwrap_or(0);
-            println!("action_copy finished. cb_after: {}", cb_after);
             ui.ctx().copy_text("mnx_tab_cli_data".to_string());
             ui.input_mut(|i| i.events.clear());
             handled = true;
@@ -598,9 +596,9 @@ impl MnxEditorApp {
                 && (up_pressed || down_pressed)
             {
                 if up_pressed {
-                    self.jump_to_adjacent_part(-1);
+                    self.jump_to_adjacent_part_with_shift(-1, shift_down);
                 } else if down_pressed {
-                    self.jump_to_adjacent_part(1);
+                    self.jump_to_adjacent_part_with_shift(1, shift_down);
                 }
                 ui.input_mut(|i| i.events.clear());
                 return;
@@ -828,37 +826,10 @@ impl MnxEditorApp {
             } else if backspace_pressed {
                 if !self.editing_fret_buf.is_empty() {
                     self.editing_fret_buf.pop();
-                } else if let (Some(e_idx), Some(cur_str)) =
-                    (self.selected_event_idx, self.editing_string)
-                {
-                    if let Some(doc) = &self.parsed_mnx {
-                        if doc.find_event_grace_info_for_part(p_idx, e_idx).is_some() {
-                            let note_count = doc
-                                .get_flattened_event_paths_for_part(p_idx)
-                                .get(e_idx)
-                                .and_then(|p| doc.get_event_at_part_path(p_idx, *p))
-                                .map(|ev| ev.notes.len())
-                                .unwrap_or(0);
-                            if note_count <= 1 {
-                                self.action_delete_grace_event(e_idx);
-                                return;
-                            }
-                        }
-                    }
-                    if self
-                        .mutate_doc_and_clean_ties(|doc| {
-                            if crate::yaml_editor::remove_note_on_string_in_doc_part(
-                                doc, p_idx, e_idx, cur_str,
-                            ) {
-                                Some(())
-                            } else {
-                                None
-                            }
-                        })
-                        .is_some()
-                    {
-                        self.selected_note_idx_in_event = None;
-                    }
+                } else if self.has_multi_selection() {
+                    self.action_delete_overwrite();
+                } else {
+                    self.handle_single_event_backspace(true);
                 }
             } else if delete_pressed {
                 if let (Some(e_idx), Some(cur_str)) = (self.selected_event_idx, self.editing_string)
@@ -1033,156 +1004,19 @@ impl MnxEditorApp {
                 }
             } else if r_pressed && self.selected_event_idx.is_some() {
                 self.convert_selected_to_rest();
-            } else if (backspace_pressed || delete_pressed) && self.selected_event_idx.is_some() {
-                let e_idx = self.selected_event_idx.unwrap();
-                let anchor = self.selection_anchor.unwrap_or(e_idx);
-                if e_idx != anchor {
+            } else if (backspace_pressed || delete_pressed)
+                && (self.selected_event_idx.is_some() || self.has_multi_selection())
+            {
+                if self.has_multi_selection() {
                     self.action_delete_overwrite();
                     return;
                 }
-
-                if let Some(doc) = &self.parsed_mnx {
-                    if doc.find_event_grace_info_for_part(p_idx, e_idx).is_some() {
-                        let note_count = doc
-                            .get_flattened_event_paths_for_part(p_idx)
-                            .get(e_idx)
-                            .and_then(|p| doc.get_event_at_part_path(p_idx, *p))
-                            .map(|ev| ev.notes.len())
-                            .unwrap_or(0);
-                        if note_count > 1 && self.selected_note_idx_in_event.is_some() {
-                            let n_idx = self.selected_note_idx_in_event.unwrap();
-                            if let Some(s) = self.get_string_for_note(e_idx, n_idx) {
-                                if self
-                                    .mutate_doc_and_clean_ties(|doc| {
-                                        if crate::yaml_editor::remove_note_on_string_in_doc_part(
-                                            doc, p_idx, e_idx, s,
-                                        ) {
-                                            Some(())
-                                        } else {
-                                            None
-                                        }
-                                    })
-                                    .is_some()
-                                {
-                                    self.selected_note_idx_in_event = None;
-                                    return;
-                                }
-                            }
-                        }
-                        self.action_delete_grace_event(e_idx);
-                        return;
-                    }
-                }
-
-                if let Some(n_idx) = self.selected_note_idx_in_event {
-                    if let Some(s) = self.get_string_for_note(e_idx, n_idx) {
-                        if self
-                            .mutate_doc_and_clean_ties(|doc| {
-                                if crate::yaml_editor::remove_note_on_string_in_doc_part(
-                                    doc, p_idx, e_idx, s,
-                                ) {
-                                    Some(())
-                                } else {
-                                    None
-                                }
-                            })
-                            .is_some()
-                        {
-                            self.selected_note_idx_in_event = None;
-                            return;
-                        }
-                    }
-                } else if self.is_selected_event_rest() {
-                    if self
-                        .mutate_doc_and_clean_ties(|doc| {
-                            if crate::yaml_editor::convert_rest_to_blank_in_doc_part(
-                                doc, p_idx, e_idx,
-                            ) {
-                                Some(())
-                            } else {
-                                None
-                            }
-                        })
-                        .is_some()
-                    {
-                        return;
-                    }
-                }
-
-                let end_info = self.find_event_measure_end_info(e_idx);
-                let is_trailing_blank = end_info
-                    .as_ref()
-                    .map(|i| i.is_last_in_measure && i.is_blank)
-                    .unwrap_or(false);
-
-                if is_trailing_blank {
-                    let m_idx = end_info.unwrap().measure_idx;
-                    if self
-                        .mutate_doc(|doc| {
-                            if crate::yaml_editor::remove_blank_event_at_end_of_measure_in_doc_part(
-                                doc, p_idx, m_idx,
-                            ) {
-                                Some(())
-                            } else {
-                                None
-                            }
-                        })
-                        .is_some()
-                    {
-                        let new_total = self.active_part_event_count();
-                        if new_total > 0 {
-                            let prior_idx = e_idx.saturating_sub(1).min(new_total - 1);
-                            let prior_str =
-                                self.find_primary_string_for_event(prior_idx).unwrap_or(1);
-                            self.selected_event_idx = Some(prior_idx);
-                            self.editing_string = Some(prior_str);
-                            self.select_note_on_string(prior_idx, prior_str);
-                            self.editing_fret_buf.clear();
-                            self.is_editing_fret = true;
-                        } else {
-                            self.selected_event_idx = None;
-                            self.is_editing_fret = false;
-                        }
-                    }
+                if backspace_pressed {
+                    self.handle_single_event_backspace(false);
                 } else {
-                    let target_str = self
-                        .selected_note_idx_in_event
-                        .and_then(|n_i| self.get_string_for_note(e_idx, n_i))
-                        .or_else(|| self.find_primary_string_for_event(e_idx));
-
-                    if let Some(s) = target_str {
-                        let _ = self.mutate_doc_and_clean_ties(|doc| {
-                            if crate::yaml_editor::remove_note_on_string_in_doc_part(
-                                doc, p_idx, e_idx, s,
-                            ) {
-                                Some(())
-                            } else {
-                                None
-                            }
-                        });
-                    }
-
-                    if e_idx > 0 {
-                        let prior_idx = e_idx - 1;
-                        let prior_str = target_str
-                            .filter(|&ts| self.event_has_note_on_string(prior_idx, ts))
-                            .or_else(|| self.find_primary_string_for_event(prior_idx))
-                            .unwrap_or(target_str.unwrap_or(1));
-
-                        self.selected_event_idx = Some(prior_idx);
-                        self.editing_string = Some(prior_str);
-                        self.select_note_on_string(prior_idx, prior_str);
-                        self.editing_fret_buf.clear();
-                        self.is_editing_fret = true;
-                    } else {
-                        let current_str = target_str.unwrap_or(1);
-                        self.selected_event_idx = Some(0);
-                        self.editing_string = Some(current_str);
-                        self.select_note_on_string(0, current_str);
-                        self.editing_fret_buf.clear();
-                        self.is_editing_fret = true;
-                    }
+                    self.handle_single_event_forward_delete();
                 }
+                return;
             } else if enter_pressed && self.selected_event_idx.is_some() {
                 let e_idx = self.selected_event_idx.unwrap();
                 let mut initial_string = 1;
@@ -1254,9 +1088,11 @@ impl MnxEditorApp {
                         if shift_down {
                             if self.selection_anchor.is_none() {
                                 self.selection_anchor = self.selected_event_idx;
+                                self.selection_anchor_part = Some(self.selected_part_idx);
                             }
                         } else {
                             self.selection_anchor = None;
+                            self.selection_anchor_part = None;
                         }
                     }
 
@@ -1597,5 +1433,242 @@ impl MnxEditorApp {
             return Some(e_idx + 1);
         }
         None
+    }
+
+    pub(crate) fn handle_single_event_backspace(&mut self, keep_edit_mode: bool) {
+        let p_idx = self.selected_part_idx;
+        let Some(e_idx) = self.selected_event_idx else {
+            return;
+        };
+
+        // 1. Grace note event handling
+        if let Some(doc) = &self.parsed_mnx {
+            if doc.find_event_grace_info_for_part(p_idx, e_idx).is_some() {
+                let ev_opt = doc
+                    .get_flattened_event_paths_for_part(p_idx)
+                    .get(e_idx)
+                    .and_then(|p| doc.get_event_at_part_path(p_idx, *p));
+                let note_count = ev_opt
+                    .map(|ev| ev.notes.len() + ev.kit_notes.len())
+                    .unwrap_or(0);
+                let sub_str = if keep_edit_mode {
+                    self.editing_string
+                        .filter(|&s| self.event_has_note_on_string(e_idx, s))
+                } else {
+                    self.selected_note_idx_in_event
+                        .and_then(|n_i| self.get_string_for_note(e_idx, n_i))
+                };
+                if note_count > 1 {
+                    if let Some(s) = sub_str {
+                        if self
+                            .mutate_doc_and_clean_ties(|doc| {
+                                if crate::yaml_editor::remove_note_on_string_in_doc_part(
+                                    doc, p_idx, e_idx, s,
+                                ) {
+                                    Some(())
+                                } else {
+                                    None
+                                }
+                            })
+                            .is_some()
+                        {
+                            self.selected_note_idx_in_event = None;
+                            return;
+                        }
+                    }
+                }
+                self.action_delete_grace_event(e_idx);
+                return;
+            }
+        }
+
+        // 2. Trailing uncommitted blank event at end of measure
+        let end_info = self.find_event_measure_end_info(e_idx);
+        let is_trailing_blank = end_info
+            .as_ref()
+            .is_some_and(|i| i.is_last_in_measure && i.is_blank);
+        if is_trailing_blank {
+            let m_idx = end_info.unwrap().measure_idx;
+            let cur_str = self.editing_string;
+            if self
+                .mutate_doc(|doc| {
+                    if crate::yaml_editor::remove_blank_event_at_end_of_measure_in_doc_part(
+                        doc, p_idx, m_idx,
+                    ) {
+                        Some(())
+                    } else {
+                        None
+                    }
+                })
+                .is_some()
+            {
+                let new_total = self.active_part_event_count();
+                if new_total > 0 {
+                    let prior_idx = e_idx.saturating_sub(1).min(new_total - 1);
+                    self.selected_event_idx = Some(prior_idx);
+                    self.selected_note_idx_in_event = None;
+                    if keep_edit_mode {
+                        let s = cur_str
+                            .or_else(|| self.find_primary_string_for_event(prior_idx))
+                            .unwrap_or(1);
+                        self.editing_string = Some(s);
+                        self.select_note_on_string(prior_idx, s);
+                        self.editing_fret_buf.clear();
+                        self.is_editing_fret = true;
+                    } else {
+                        self.editing_string = None;
+                        self.editing_fret_buf.clear();
+                        self.is_editing_fret = false;
+                    }
+                } else {
+                    self.selected_event_idx = None;
+                    self.is_editing_fret = false;
+                }
+                return;
+            }
+        }
+
+        // 3. Single sub-note inside a multi-note chord
+        let total_notes_in_event = self
+            .active_part()
+            .and_then(|part| part.nth_event(e_idx))
+            .map(|ev| ev.notes.len() + ev.kit_notes.len())
+            .unwrap_or(0);
+        if total_notes_in_event > 1 {
+            let target_sub_str = if keep_edit_mode {
+                self.editing_string
+                    .filter(|&s| self.event_has_note_on_string(e_idx, s))
+            } else {
+                self.selected_note_idx_in_event
+                    .and_then(|n_i| self.get_string_for_note(e_idx, n_i))
+            };
+            if let Some(s) = target_sub_str {
+                if self
+                    .mutate_doc_and_clean_ties(|doc| {
+                        if crate::yaml_editor::remove_note_on_string_in_doc_part(
+                            doc, p_idx, e_idx, s,
+                        ) {
+                            Some(())
+                        } else {
+                            None
+                        }
+                    })
+                    .is_some()
+                {
+                    self.selected_note_idx_in_event = None;
+                    return;
+                }
+            }
+        }
+
+        // 4. Word-editor style event erase: erase current event to rest, populate full-measure
+        // rests once a measure has zero notes left, and step cursor backward by 1 event.
+        let cur_str = self.editing_string;
+        let post_idx_opt = self.mutate_doc_and_clean_ties(|doc| {
+            Self::erase_part_events_to_rests(doc, p_idx, e_idx, e_idx).map(|(_, post_idx)| post_idx)
+        });
+
+        let new_total = self.active_part_event_count();
+        if new_total == 0 {
+            self.selected_event_idx = None;
+            self.is_editing_fret = false;
+            return;
+        }
+        let anchor_after = post_idx_opt.unwrap_or(e_idx).min(new_total - 1);
+        let next_idx = anchor_after.saturating_sub(1).min(new_total - 1);
+
+        self.selection_anchor = None;
+        self.selection_anchor_part = None;
+        self.selected_event_idx = Some(next_idx);
+        self.selected_note_idx_in_event = None;
+        self.editing_fret_buf.clear();
+        if keep_edit_mode {
+            let s = cur_str
+                .or_else(|| self.find_primary_string_for_event(next_idx))
+                .unwrap_or(1);
+            self.editing_string = Some(s);
+            self.select_note_on_string(next_idx, s);
+            self.is_editing_fret = true;
+        } else {
+            self.editing_string = None;
+            self.is_editing_fret = false;
+        }
+        self.needs_scroll = true;
+    }
+
+    pub(crate) fn handle_single_event_forward_delete(&mut self) {
+        let p_idx = self.selected_part_idx;
+        let Some(e_idx) = self.selected_event_idx else {
+            return;
+        };
+
+        if let Some(doc) = &self.parsed_mnx {
+            if doc.find_event_grace_info_for_part(p_idx, e_idx).is_some() {
+                if let Some(n_idx) = self.selected_note_idx_in_event {
+                    if let Some(s) = self.get_string_for_note(e_idx, n_idx) {
+                        let ev_notes = doc
+                            .get_flattened_event_paths_for_part(p_idx)
+                            .get(e_idx)
+                            .and_then(|p| doc.get_event_at_part_path(p_idx, *p))
+                            .map(|ev| ev.notes.len() + ev.kit_notes.len())
+                            .unwrap_or(0);
+                        if ev_notes > 1
+                            && self
+                                .mutate_doc_and_clean_ties(|doc| {
+                                    if crate::yaml_editor::remove_note_on_string_in_doc_part(
+                                        doc, p_idx, e_idx, s,
+                                    ) {
+                                        Some(())
+                                    } else {
+                                        None
+                                    }
+                                })
+                                .is_some()
+                        {
+                            self.selected_note_idx_in_event = None;
+                            return;
+                        }
+                    }
+                }
+                self.action_delete_grace_event(e_idx);
+                return;
+            }
+        }
+
+        let total_notes_in_event = self
+            .active_part()
+            .and_then(|part| part.nth_event(e_idx))
+            .map(|ev| ev.notes.len() + ev.kit_notes.len())
+            .unwrap_or(0);
+        if total_notes_in_event > 1 {
+            if let Some(n_idx) = self.selected_note_idx_in_event {
+                if let Some(s) = self.get_string_for_note(e_idx, n_idx) {
+                    if self
+                        .mutate_doc_and_clean_ties(|doc| {
+                            if crate::yaml_editor::remove_note_on_string_in_doc_part(
+                                doc, p_idx, e_idx, s,
+                            ) {
+                                Some(())
+                            } else {
+                                None
+                            }
+                        })
+                        .is_some()
+                    {
+                        self.selected_note_idx_in_event = None;
+                        return;
+                    }
+                }
+            }
+        }
+
+        let post_idx_opt = self.mutate_doc_and_clean_ties(|doc| {
+            Self::erase_part_events_to_rests(doc, p_idx, e_idx, e_idx).map(|(_, post_idx)| post_idx)
+        });
+        let new_total = self.active_part_event_count();
+        if new_total > 0 {
+            self.selected_event_idx = Some(post_idx_opt.unwrap_or(e_idx).min(new_total - 1));
+        }
+        self.selected_note_idx_in_event = None;
     }
 }

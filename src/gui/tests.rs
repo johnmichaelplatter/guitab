@@ -7503,5 +7503,480 @@ parts:
         assert_eq!(form.tunings_text[7], "F#");
         assert_eq!(form.tunings_octave[7], 1);
     }
+
+    #[test]
+    fn test_ux_bpm_markings_not_pasted_or_duplicated() {
+        let yaml = r#"---
+mnx: { version: 1 }
+global:
+  measures:
+    - time: { count: 4, unit: 4 }
+      tempos:
+        - bpm: 144
+          value: { base: quarter }
+    - {}
+parts:
+  - name: Guitar
+    _x:
+      tuning:
+        - string: 1
+          pitch: { step: E, octave: 4 }
+    measures:
+      - sequences:
+          - content:
+              - duration: { base: whole }
+                notes:
+                  - pitch: { step: E, octave: 4 }
+                    _x: { string: 1, fret: 0 }
+      - sequences:
+          - content:
+              - duration: { base: whole }
+                rest: {}
+"#;
+        let mut app = MnxEditorApp::default();
+        app.update_yaml(yaml.trim().to_string());
+        app.process_and_render();
+
+        // Copy Measure 0 (which has a 144 BPM marking) and paste-overwrite into Measure 1
+        app.selected_event_idx = Some(0);
+        app.selection_anchor = Some(0);
+        app.action_copy();
+
+        app.selected_event_idx = Some(1);
+        app.selection_anchor = None;
+        app.action_paste_overwrite();
+
+        let doc = app.parsed_mnx.as_ref().unwrap();
+        assert_eq!(doc.global.measures[0].tempos.len(), 1);
+        assert!(
+            doc.global.measures[1].tempos.is_empty(),
+            "Paste overwrite must not copy BPM markings into destination measure"
+        );
+
+        // Duplicate insert from Measure 0 must also not duplicate BPM markings
+        app.selected_event_idx = Some(0);
+        app.selection_anchor = Some(0);
+        app.action_duplicate_insert();
+
+        let doc = app.parsed_mnx.as_ref().unwrap();
+        let total_tempos: usize = doc.global.measures.iter().map(|m| m.tempos.len()).sum();
+        assert_eq!(
+            total_tempos, 1,
+            "Duplicate insert must keep only the original BPM marking"
+        );
+        assert!(crate::validate::validate_mnx(doc).is_empty());
+    }
+
+    #[test]
+    fn test_ux_single_line_percussion_barlines_render_nonzero_height() {
+        let yaml = r#"---
+mnx: { version: 1 }
+global:
+  measures:
+    - time: { count: 4, unit: 4 }
+      repeatStart: {}
+      repeatEnd: {}
+    - barline: { type: final }
+parts:
+  - name: Snare
+    kit:
+      snare:
+        name: Snare
+        midiNumber: 38
+        _x:
+          staffLine: 1
+          defaultSymbol: o
+    measures:
+      - sequences:
+          - content:
+              - duration: { base: whole }
+                kitNotes:
+                  - kitComponent: snare
+      - sequences:
+          - content:
+              - duration: { base: whole }
+                rest: {}
+"#;
+        let mut app = MnxEditorApp::default();
+        app.update_yaml(yaml.trim().to_string());
+        app.process_and_render();
+        let doc = app.parsed_mnx.as_ref().unwrap();
+        assert_eq!(doc.parts[0].num_strings(), 1);
+
+        // 1. Check Layout / PDF DisplayList barlines have non-zero vertical height
+        let pages = crate::layout::compute_score_layout_for_parts(doc, 0.0, &[0]);
+        let mut dl = crate::layout::display_list::DisplayList::default();
+        crate::pdf_export::populate_page_display_list(doc, &pages[0], &mut dl);
+
+        let barline_heights: Vec<f32> = dl
+            .items
+            .iter()
+            .filter(|it| {
+                it.id
+                    .as_deref()
+                    .is_some_and(|id| id.starts_with("sys_barline_") || id.starts_with("barline_"))
+            })
+            .filter_map(|it| match it.kind {
+                crate::layout::display_list::DrawKind::Line { from, to, .. } => {
+                    Some((to.y - from.y).abs())
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(
+            barline_heights.len() >= 4,
+            "Expected opening, repeat, and closing barline segments for 1-line percussion"
+        );
+        for h in &barline_heights {
+            assert!(
+                *h >= 15.0,
+                "1-line percussion layout barline must have non-zero vertical height, got {}",
+                h
+            );
+        }
+
+        // 2. Check Continuous Mode draw_tablature emits vertical barline segments of height >= 18px
+        let ctx = eframe::egui::Context::default();
+        crate::setup_custom_fonts(&ctx);
+        let mut warmup = ctx.run_ui(eframe::egui::RawInput::default(), |_ui| {});
+        warmup.textures_delta.clear();
+        let mut out = ctx.run_ui(eframe::egui::RawInput::default(), |ui| {
+            {
+                crate::render::draw_tablature(
+                    ui,
+                    crate::render::TablatureOptions {
+                        part: &doc.parts[0],
+                        part_idx: 0,
+                        global: Some(&doc.global),
+                        errors: &[],
+                        selected_event: None,
+                        selection_anchor: None,
+                        selected_note_in_event: None,
+                        is_editing_fret: false,
+                        is_grid_input_mode: false,
+                        editing_fret_text: "",
+                        editing_string: None,
+                        is_editing_lyric: false,
+                        editing_lyric_text: "",
+                        scroll_to_selected: false,
+                        pitch_bend_range: 2,
+                        min_prefix_width: None,
+                        target_measure_widths: None,
+                        show_global_headers: true,
+                        selected_tempo: None,
+                    },
+                );
+            }
+        });
+        out.textures_delta.clear();
+        let vertical_bar_segments = out
+            .shapes
+            .iter()
+            .filter(|cs| match &cs.shape {
+                eframe::egui::Shape::LineSegment { points, .. } => {
+                    (points[0].x - points[1].x).abs() < 0.01
+                        && (points[1].y - points[0].y - 20.0).abs() < 1.0
+                }
+                _ => false,
+            })
+            .count();
+        assert!(
+            vertical_bar_segments >= 4,
+            "Continuous mode 1-line percussion must draw vertical barline segments (found {})",
+            vertical_bar_segments
+        );
+    }
+
+    #[test]
+    fn test_ux_right_arrow_fills_remaining_measure_duration_instead_of_skipping() {
+        let yaml = r#"---
+mnx: { version: 1 }
+global:
+  measures:
+    - time: { count: 4, unit: 4 }
+    - {}
+parts:
+  - name: Guitar
+    _x:
+      tuning:
+        - string: 1
+          pitch: { step: E, octave: 4 }
+    measures:
+      - sequences:
+          - content:
+              - duration: { base: half }
+                notes:
+                  - pitch: { step: E, octave: 4 }
+                    _x: { string: 1, fret: 0 }
+              - duration: { base: quarter, dots: 1 }
+                notes:
+                  - pitch: { step: F, octave: 4 }
+                    _x: { string: 1, fret: 1 }
+      - sequences:
+          - content:
+              - duration: { base: whole }
+                rest: {}
+"#;
+        // Measure 0 has 2.0 + 1.5 = 3.5 beats used (0.5 beats = eighth remaining).
+        // Pressing Right Arrow on event 1 (dotted quarter = 1.5 beats) would overfill with 1.5,
+        // so it MUST create a blank eighth note (0.5 beats) in Measure 0 rather than skipping to Measure 1!
+        let mut app = MnxEditorApp::default();
+        app.update_yaml(yaml.trim().to_string());
+        app.process_and_render();
+
+        app.selected_event_idx = Some(1);
+        app.is_editing_fret = true;
+        app.editing_string = Some(1);
+        let total = app.active_part_event_count();
+        app.advance_to_next_note_in_edit_mode(Some(1), total);
+
+        let doc = app.parsed_mnx.as_ref().unwrap();
+        assert_eq!(
+            doc.parts[0].measures[0].sequences[0].event_count(),
+            3,
+            "New note must be created at the end of Measure 0, not Measure 1"
+        );
+        let added_ev = doc.parts[0].measures[0].sequences[0].events().nth(2).unwrap();
+        assert_eq!(added_ev.duration.base, "eighth");
+        assert_eq!(added_ev.duration.dots, None);
+        assert!(added_ev.is_blank());
+        assert_eq!(app.selected_event_idx, Some(2));
+
+        // Commit fret 3 on that eighth note so Measure 0 is now completely full (4.0 beats),
+        // then press Right Arrow again: now it SHOULD advance into Measure 1!
+        app.editing_fret_buf = "3".to_string();
+        assert!(app.commit_fret_edit());
+        app.editing_fret_buf.clear();
+        let total_after = app.active_part_event_count();
+        app.advance_to_next_note_in_edit_mode(Some(1), total_after);
+        assert_eq!(
+            app.selected_event_idx,
+            Some(3),
+            "Once Measure 0 is full, Right Arrow should advance into Measure 1"
+        );
+    }
+
+    #[test]
+    fn test_ux_backspace_multi_select_and_repeated_word_editor_erase() {
+        let yaml = r#"---
+mnx: { version: 1 }
+global:
+  measures:
+    - time: { count: 4, unit: 4 }
+    - {}
+parts:
+  - name: Guitar
+    _x:
+      tuning:
+        - string: 1
+          pitch: { step: E, octave: 4 }
+    measures:
+      - sequences:
+          - content:
+              - duration: { base: quarter }
+                notes: [{ pitch: { step: E, octave: 4 }, _x: { string: 1, fret: 0 } }]
+              - duration: { base: quarter }
+                notes: [{ pitch: { step: F, octave: 4 }, _x: { string: 1, fret: 1 } }]
+              - duration: { base: quarter }
+                notes: [{ pitch: { step: G, octave: 4 }, _x: { string: 1, fret: 3 } }]
+              - duration: { base: quarter }
+                notes: [{ pitch: { step: A, octave: 4 }, _x: { string: 1, fret: 5 } }]
+      - sequences:
+          - content:
+              - duration: { base: half }
+                notes: [{ pitch: { step: B, octave: 4 }, _x: { string: 1, fret: 7 } }]
+              - duration: { base: half }
+                notes: [{ pitch: { step: C, octave: 5 }, _x: { string: 1, fret: 8 } }]
+"#;
+        // Part A: Multi-note Backspace across barlines (events 2..=5: last 2 quarters of M0 + all of M1)
+        let mut app = MnxEditorApp::default();
+        app.update_yaml(yaml.trim().to_string());
+        app.process_and_render();
+
+        app.selection_anchor = Some(2);
+        app.selected_event_idx = Some(5);
+        app.action_delete_overwrite();
+
+        let doc = app.parsed_mnx.as_ref().unwrap();
+        assert_eq!(doc.parts[0].measures.len(), 2, "Measure count must be preserved");
+        // M0 still had notes 0 & 1, so events 2 & 3 become quarter rests
+        let m0_evs: Vec<_> = doc.parts[0].measures[0].sequences[0].events().collect();
+        assert_eq!(m0_evs.len(), 4);
+        assert!(m0_evs[0].has_any_notes());
+        assert!(m0_evs[1].has_any_notes());
+        assert!(m0_evs[2].rest.is_some() && !m0_evs[2].has_any_notes());
+        assert!(m0_evs[3].rest.is_some() && !m0_evs[3].has_any_notes());
+        // M1 had all notes erased, so it collapses to a clean whole rest!
+        let m1_evs: Vec<_> = doc.parts[0].measures[1].sequences[0].events().collect();
+        assert_eq!(m1_evs.len(), 1);
+        assert_eq!(m1_evs[0].duration.base, "whole");
+        assert!(m1_evs[0].rest.is_some());
+        assert!(crate::validate::validate_mnx(doc).is_empty());
+
+        // Part B: Word-editor repeated single-note Backspace from end of M1 (event 5) all the way to M0!
+        let mut app2 = MnxEditorApp::default();
+        app2.update_yaml(yaml.trim().to_string());
+        app2.process_and_render();
+        app2.selected_event_idx = Some(5);
+        app2.selection_anchor = None;
+        app2.is_editing_fret = false;
+
+        // Backspace 1 at event 5 (2nd half of M1): leaves half rest, moves cursor to event 4
+        app2.handle_single_event_backspace(false);
+        assert_eq!(app2.selected_event_idx, Some(4));
+        assert!(!app2.is_editing_fret);
+        let d1 = app2.parsed_mnx.as_ref().unwrap();
+        assert_eq!(d1.parts[0].measures[1].sequences[0].event_count(), 2);
+        assert!(d1.parts[0].measures[1].sequences[0].events().nth(1).unwrap().rest.is_some());
+
+        // Backspace 2 at event 4 (1st half of M1): M1 is now completely empty -> populates with 1 whole rest,
+        // and cursor steps across barline to event 3 (last quarter of M0)!
+        app2.handle_single_event_backspace(false);
+        assert_eq!(app2.selected_event_idx, Some(3));
+        let d2 = app2.parsed_mnx.as_ref().unwrap();
+        assert_eq!(d2.parts[0].measures[1].sequences[0].event_count(), 1);
+        assert_eq!(
+            d2.parts[0].measures[1].sequences[0].events().next().unwrap().duration.base,
+            "whole"
+        );
+
+        // Four more Backspaces erase events 3, 2, 1, 0 in M0, collapsing M0 into a clean whole rest!
+        for expected_cursor in [2, 1, 0, 0] {
+            app2.handle_single_event_backspace(false);
+            assert_eq!(app2.selected_event_idx, Some(expected_cursor));
+        }
+        let d_final = app2.parsed_mnx.as_ref().unwrap();
+        assert_eq!(d_final.parts[0].measures[0].sequences[0].event_count(), 1);
+        assert_eq!(
+            d_final.parts[0].measures[0].sequences[0].events().next().unwrap().duration.base,
+            "whole"
+        );
+        assert!(d_final.parts[0].measures[0].sequences[0].events().next().unwrap().rest.is_some());
+        assert!(crate::validate::validate_mnx(d_final).is_empty());
+    }
+
+    #[test]
+    fn test_ux_multipart_rectangular_selection_and_cmd_x_cut_consistency() {
+        let yaml = r#"---
+mnx: { version: 1 }
+global:
+  measures:
+    - time: { count: 4, unit: 4 }
+    - {}
+parts:
+  - name: Guitar
+    _x:
+      tuning:
+        - string: 1
+          pitch: { step: E, octave: 4 }
+    measures:
+      - sequences:
+          - content:
+              - duration: { base: half }
+                notes: [{ pitch: { step: E, octave: 4 }, _x: { string: 1, fret: 0 } }]
+              - duration: { base: half }
+                notes: [{ pitch: { step: G, octave: 4 }, _x: { string: 1, fret: 3 } }]
+      - sequences:
+          - content:
+              - duration: { base: whole }
+                rest: {}
+  - name: Bass
+    _x:
+      tuning:
+        - string: 1
+          pitch: { step: G, octave: 2 }
+    measures:
+      - sequences:
+          - content:
+              - duration: { base: quarter }
+                notes: [{ pitch: { step: G, octave: 2 }, _x: { string: 1, fret: 0 } }]
+              - duration: { base: quarter }
+                notes: [{ pitch: { step: A, octave: 2 }, _x: { string: 1, fret: 2 } }]
+              - duration: { base: quarter }
+                notes: [{ pitch: { step: B, octave: 2 }, _x: { string: 1, fret: 4 } }]
+              - duration: { base: quarter }
+                notes: [{ pitch: { step: C, octave: 3 }, _x: { string: 1, fret: 5 } }]
+      - sequences:
+          - content:
+              - duration: { base: whole }
+                rest: {}
+  - name: Drums
+    kit:
+      snare:
+        name: Snare
+        midiNumber: 38
+        _x:
+          staffLine: 1
+          defaultSymbol: o
+    measures:
+      - sequences:
+          - content:
+              - duration: { base: half }
+                kitNotes: [{ kitComponent: snare }]
+              - duration: { base: half }
+                kitNotes: [{ kitComponent: snare }]
+      - sequences:
+          - content:
+              - duration: { base: whole }
+                rest: {}
+"#;
+        let mut app = MnxEditorApp::default();
+        app.update_yaml(yaml.trim().to_string());
+        app.process_and_render();
+
+        // Click event 0 in Part 0 (Guitar, beats 0..2), then Shift+click event 1 in Part 2 (Drums, beats 2..4)
+        // -> Rectangularly selects full Measure 0 across all 3 parts (Guitar 0..=1, Bass 0..=3, Drums 0..=1)!
+        app.select_part(2);
+        app.selection_anchor_part = Some(0);
+        app.selection_anchor = Some(0);
+        app.selected_event_idx = Some(1);
+
+        let ranges = app.selected_part_event_ranges();
+        assert_eq!(ranges, vec![(0, 0, 1), (1, 0, 3), (2, 0, 1)]);
+
+        // Cut Overwrite (Cmd+X) across all 3 parts!
+        app.action_cut_overwrite();
+
+        let doc = app.parsed_mnx.as_ref().unwrap();
+        for p_idx in 0..3 {
+            let m0_evs: Vec<_> = doc.parts[p_idx].measures[0].sequences[0].events().collect();
+            assert_eq!(m0_evs.len(), 1, "Part {} Measure 0 must collapse to clean whole rest after Cmd+X", p_idx);
+            assert!(m0_evs[0].rest.is_some() && !m0_evs[0].has_any_notes());
+        }
+        assert!(crate::validate::validate_mnx(doc).is_empty());
+
+        // Now Paste Overwrite (Cmd+V) into Measure 1 across all 3 parts (starting from Part 0 event 1 = Measure 1)!
+        app.select_part(0);
+        app.selected_event_idx = Some(1);
+        app.selection_anchor = None;
+        app.action_paste_overwrite();
+
+        let doc = app.parsed_mnx.as_ref().unwrap();
+        assert_eq!(doc.parts[0].measures[1].sequences[0].event_count(), 2);
+        assert_eq!(doc.parts[1].measures[1].sequences[0].event_count(), 4);
+        assert_eq!(doc.parts[2].measures[1].sequences[0].event_count(), 2);
+        assert!(
+            !doc.parts[2].measures[1].sequences[0].events().next().unwrap().kit_notes.is_empty()
+        );
+        let paste_errors = crate::validate::validate_mnx(doc);
+        assert!(paste_errors.is_empty(), "paste errors: {:?}", paste_errors);
+
+        // Finally, verify Cmd+X in Layout Mode when Measure 1 is selected removes music across all visible parts!
+        app.view_mode = ViewMode::Layout;
+        app.layout_view_tab = LayoutViewTab::Ensemble;
+        app.ensemble_visible_parts = vec![true, true, true];
+        app.selected_layout_measures.clear();
+        app.selected_layout_measures.insert(1);
+        app.selected_event_idx = None;
+
+        app.action_cut_overwrite();
+        let doc = app.parsed_mnx.as_ref().unwrap();
+        for p_idx in 0..3 {
+            let m1_evs: Vec<_> = doc.parts[p_idx].measures[1].sequences[0].events().collect();
+            assert_eq!(m1_evs.len(), 1, "Layout Mode Cmd+X must clear Measure 1 in Part {}", p_idx);
+            assert!(m1_evs[0].rest.is_some() && !m1_evs[0].has_any_notes());
+        }
+        assert!(crate::validate::validate_mnx(doc).is_empty());
+    }
 }
 

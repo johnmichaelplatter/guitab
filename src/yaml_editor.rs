@@ -1125,6 +1125,20 @@ pub fn insert_blank_note_after_tuplet_in_doc_part(
     event_idx: usize,
     base: &str,
 ) -> Option<usize> {
+    let dur = crate::mnx::Duration {
+        base: base.to_string(),
+        dots: None,
+        multiple: None,
+    };
+    insert_blank_note_with_duration_after_tuplet_in_doc_part(doc, part_idx, event_idx, &dur)
+}
+
+pub fn insert_blank_note_with_duration_after_tuplet_in_doc_part(
+    doc: &mut crate::mnx::MnxDocument,
+    part_idx: usize,
+    event_idx: usize,
+    dur: &crate::mnx::Duration,
+) -> Option<usize> {
     let info = doc.find_event_tuplet_info_for_part(part_idx, event_idx)?;
     let tuplet_end = info.event_range.end;
     let paths = doc.get_flattened_event_paths_for_part(part_idx);
@@ -1132,11 +1146,6 @@ pub fn insert_blank_note_after_tuplet_in_doc_part(
         return None;
     };
 
-    let dur = crate::mnx::Duration {
-        base: base.to_string(),
-        dots: None,
-        multiple: None,
-    };
     let seq = doc
         .parts
         .get_mut(part_idx)?
@@ -1144,8 +1153,10 @@ pub fn insert_blank_note_after_tuplet_in_doc_part(
         .get_mut(m_idx)?
         .sequences
         .get_mut(s_idx)?;
-    seq.content
-        .insert(i_idx + 1, crate::mnx::SequenceItem::Event(new_blank_event(dur)));
+    seq.content.insert(
+        i_idx + 1,
+        crate::mnx::SequenceItem::Event(new_blank_event(dur.clone())),
+    );
     Some(tuplet_end)
 }
 

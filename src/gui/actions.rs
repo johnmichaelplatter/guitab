@@ -569,6 +569,10 @@ impl MnxEditorApp {
     }
 
     pub fn convert_selected_to_rest(&mut self) {
+        if self.has_multi_selection() {
+            self.action_delete_overwrite();
+            return;
+        }
         let p_idx = self.selected_part_idx;
         if let Some(e_idx) = self.selected_event_idx {
             let was_editing_fret = self.is_editing_fret;
@@ -656,14 +660,10 @@ impl MnxEditorApp {
     }
 
     pub fn bump_selected_duration(&mut self, step: i32) {
-        let p_idx = self.selected_part_idx;
-        let cursor = match self.selected_event_idx {
-            Some(c) => c,
-            None => return,
-        };
-        let anchor = self.selection_anchor.unwrap_or(cursor);
-        let min_idx = cursor.min(anchor);
-        let max_idx = cursor.max(anchor);
+        let ranges = self.selected_part_event_ranges();
+        if ranges.is_empty() {
+            return;
+        }
 
         let nudged_base = |base_str: &str| -> &'static str {
             crate::mnx::NoteValue::from_base_str(base_str)
@@ -672,7 +672,7 @@ impl MnxEditorApp {
                 .as_str()
         };
 
-        if min_idx == max_idx {
+        if ranges.len() == 1 && ranges[0].1 == ranges[0].2 {
             let cur_dur = self
                 .get_selected_event_duration()
                 .unwrap_or_else(|| crate::mnx::Duration {
@@ -685,27 +685,29 @@ impl MnxEditorApp {
         }
 
         self.mutate_doc(|doc| {
-            let paths = doc.get_flattened_event_paths_for_part(p_idx);
             let mut any_changed = false;
-            for e_idx in min_idx..=max_idx {
-                if let Some(&path) = paths.get(e_idx) {
-                    if let Some(ev) = doc.get_event_mut_at_part_path(p_idx, path) {
-                        let new_base = nudged_base(&ev.duration.base);
-                        let is_string_dotted =
-                            ev.duration.base.contains("dotted") || ev.duration.base.contains('.');
-                        let dots = if ev.duration.dots.unwrap_or(0) > 0 {
-                            ev.duration.dots
-                        } else if is_string_dotted {
-                            Some(1)
-                        } else {
-                            ev.duration.dots
-                        };
-                        ev.duration = crate::mnx::Duration {
-                            multiple: None,
-                            base: new_base.to_string(),
-                            dots,
-                        };
-                        any_changed = true;
+            for &(p_idx, min_idx, max_idx) in &ranges {
+                let paths = doc.get_flattened_event_paths_for_part(p_idx);
+                for e_idx in min_idx..=max_idx {
+                    if let Some(&path) = paths.get(e_idx) {
+                        if let Some(ev) = doc.get_event_mut_at_part_path(p_idx, path) {
+                            let new_base = nudged_base(&ev.duration.base);
+                            let is_string_dotted =
+                                ev.duration.base.contains("dotted") || ev.duration.base.contains('.');
+                            let dots = if ev.duration.dots.unwrap_or(0) > 0 {
+                                ev.duration.dots
+                            } else if is_string_dotted {
+                                Some(1)
+                            } else {
+                                ev.duration.dots
+                            };
+                            ev.duration = crate::mnx::Duration {
+                                multiple: None,
+                                base: new_base.to_string(),
+                                dots,
+                            };
+                            any_changed = true;
+                        }
                     }
                 }
             }
@@ -2726,16 +2728,12 @@ impl crate::gui::MnxEditorApp {
     }
 
     pub fn action_shift_selected_frets(&mut self, delta_fret: i32) {
-        let p_idx = self.selected_part_idx;
-        let cursor = match self.selected_event_idx {
-            Some(c) => c,
-            None => return,
-        };
-        let anchor = self.selection_anchor.unwrap_or(cursor);
-        let min_idx = cursor.min(anchor);
-        let max_idx = cursor.max(anchor);
-
-        let single_note_idx = if min_idx == max_idx {
+        let ranges = self.selected_part_event_ranges();
+        if ranges.is_empty() {
+            return;
+        }
+        let is_single_event = ranges.len() == 1 && ranges[0].1 == ranges[0].2;
+        let single_note_idx = if is_single_event {
             self.selected_note_idx_in_event
         } else {
             None
@@ -2745,11 +2743,6 @@ impl crate::gui::MnxEditorApp {
             Some(d) => d.clone(),
             None => return,
         };
-        let part_meta = match doc.parts.get(p_idx) {
-            Some(p) => p.clone(),
-            None => return,
-        };
-
         let ref_note = doc
             .global
             .ext
@@ -2757,62 +2750,76 @@ impl crate::gui::MnxEditorApp {
             .as_ref()
             .and_then(|t| t.reference_note.as_ref())
             .cloned();
-        let table = crate::harmonic::HarmonicLookupTable::from_doc_part(&doc, &part_meta);
-
-        let paths = doc.get_flattened_event_paths_for_part(p_idx);
         let mut changed = false;
 
-        if part_meta.is_percussion() {
-            let kit = match part_meta.kit.as_ref() {
-                Some(k) => k,
-                None => return,
+        for &(p_idx, min_idx, max_idx) in &ranges {
+            let Some(part_meta) = doc.parts.get(p_idx).cloned() else {
+                continue;
             };
-            let editing_comp_id = if min_idx == max_idx {
-                self.editing_string
-                    .and_then(|line| part_meta.kit_component_for_line(line))
-                    .map(|(cid, _)| cid.to_string())
-            } else {
-                None
-            };
+            let table = crate::harmonic::HarmonicLookupTable::from_doc_part(&doc, &part_meta);
+            let paths = doc.get_flattened_event_paths_for_part(p_idx);
 
-            let cycle_kn = |kn: &mut crate::mnx::KitNote| -> bool {
-                let Some(comp) = kit.get(&kn.kit_component) else {
-                    return false;
+            if part_meta.is_percussion() {
+                let Some(kit) = part_meta.kit.as_ref() else {
+                    continue;
                 };
-                let symbols = comp.ordered_tab_symbols();
-                if symbols.len() <= 1 {
-                    return false;
-                }
-                let cur_sym = kn
-                    .ext
-                    .symbol
-                    .as_deref()
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| comp.effective_default_symbol());
-                let cur_pos = symbols.iter().position(|s| s == cur_sym).unwrap_or(0);
-                let next_pos =
-                    (cur_pos as i32 + delta_fret).rem_euclid(symbols.len() as i32) as usize;
-                let next_sym = symbols[next_pos].clone();
-                if kn.ext.symbol.as_deref() != Some(next_sym.as_str()) {
-                    kn.ext.symbol = Some(next_sym);
-                    true
+                let editing_comp_id = if is_single_event {
+                    self.editing_string
+                        .and_then(|line| part_meta.kit_component_for_line(line))
+                        .map(|(cid, _)| cid.to_string())
                 } else {
-                    false
-                }
-            };
-
-            for e_idx in min_idx..=max_idx {
-                let Some(&path) = paths.get(e_idx) else {
-                    continue;
-                };
-                let Some(ev) = doc.get_event_mut_at_part_path(p_idx, path) else {
-                    continue;
+                    None
                 };
 
-                if let Some(n_idx) = single_note_idx {
-                    if let Some(kn) = ev.kit_notes.get_mut(n_idx) {
-                        if cycle_kn(kn) {
-                            changed = true;
+                let cycle_kn = |kn: &mut crate::mnx::KitNote| -> bool {
+                    let Some(comp) = kit.get(&kn.kit_component) else {
+                        return false;
+                    };
+                    let symbols = comp.ordered_tab_symbols();
+                    if symbols.len() <= 1 {
+                        return false;
+                    }
+                    let cur_sym = kn
+                        .ext
+                        .symbol
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| comp.effective_default_symbol());
+                    let cur_pos = symbols.iter().position(|s| s == cur_sym).unwrap_or(0);
+                    let next_pos =
+                        (cur_pos as i32 + delta_fret).rem_euclid(symbols.len() as i32) as usize;
+                    let next_sym = symbols[next_pos].clone();
+                    if kn.ext.symbol.as_deref() != Some(next_sym.as_str()) {
+                        kn.ext.symbol = Some(next_sym);
+                        true
+                    } else {
+                        false
+                    }
+                };
+
+                for e_idx in min_idx..=max_idx {
+                    let Some(&path) = paths.get(e_idx) else {
+                        continue;
+                    };
+                    let Some(ev) = doc.get_event_mut_at_part_path(p_idx, path) else {
+                        continue;
+                    };
+
+                    if let Some(n_idx) = single_note_idx {
+                        if let Some(kn) = ev.kit_notes.get_mut(n_idx) {
+                            if cycle_kn(kn) {
+                                changed = true;
+                            }
+                        } else if let Some(ref target_cid) = editing_comp_id {
+                            if let Some(kn) = ev
+                                .kit_notes
+                                .iter_mut()
+                                .find(|k| &k.kit_component == target_cid)
+                            {
+                                if cycle_kn(kn) {
+                                    changed = true;
+                                }
+                            }
                         }
                     } else if let Some(ref target_cid) = editing_comp_id {
                         if let Some(kn) = ev
@@ -2823,16 +2830,12 @@ impl crate::gui::MnxEditorApp {
                             if cycle_kn(kn) {
                                 changed = true;
                             }
-                        }
-                    }
-                } else if let Some(ref target_cid) = editing_comp_id {
-                    if let Some(kn) = ev
-                        .kit_notes
-                        .iter_mut()
-                        .find(|k| &k.kit_component == target_cid)
-                    {
-                        if cycle_kn(kn) {
-                            changed = true;
+                        } else {
+                            for kn in &mut ev.kit_notes {
+                                if cycle_kn(kn) {
+                                    changed = true;
+                                }
+                            }
                         }
                     } else {
                         for kn in &mut ev.kit_notes {
@@ -2841,90 +2844,79 @@ impl crate::gui::MnxEditorApp {
                             }
                         }
                     }
-                } else {
-                    for kn in &mut ev.kit_notes {
-                        if cycle_kn(kn) {
+                }
+                continue;
+            }
+
+            for e_idx in min_idx..=max_idx {
+                let Some(&path) = paths.get(e_idx) else {
+                    continue;
+                };
+                let Some(ev) = doc.get_event_mut_at_part_path(p_idx, path) else {
+                    continue;
+                };
+
+                if let Some(n_idx) = single_note_idx {
+                    if let Some(note) = ev.notes.get_mut(n_idx) {
+                        let cur_fret = note.fret.unwrap_or(0);
+                        let new_fret = (cur_fret + delta_fret).max(0);
+                        if note.fret != Some(new_fret) {
+                            note.fret = Some(new_fret);
+                            note.decimal_fret = None;
+                            if let Some(s) = note.string {
+                                if let Some(new_pitch) =
+                                    crate::yaml_editor::calculate_pitch_for_string_decimal_fret_with_ref(
+                                        &part_meta,
+                                        s,
+                                        new_fret as f64,
+                                        ref_note.as_ref(),
+                                    )
+                                {
+                                    note.pitch = new_pitch;
+                                }
+                                if let Some(h) = &mut note.harmonic {
+                                    let new_touch = new_fret as f64;
+                                    if let Some(&node) = table.find_nodes_at_touch(s, new_touch).first() {
+                                        h.touch = node.touch_fret;
+                                        h.sounding_note.pitch = node.sounding_pitch.clone();
+                                    } else {
+                                        note.harmonic = None;
+                                    }
+                                }
+                            }
                             changed = true;
                         }
                     }
-                }
-            }
-
-            if changed {
-                self.apply_mutated_doc_and_clean_ties(doc);
-                self.preview_selected_sound();
-            }
-            return;
-        }
-
-        for e_idx in min_idx..=max_idx {
-            let Some(&path) = paths.get(e_idx) else {
-                continue;
-            };
-            let Some(ev) = doc.get_event_mut_at_part_path(p_idx, path) else {
-                continue;
-            };
-
-            if let Some(n_idx) = single_note_idx {
-                if let Some(note) = ev.notes.get_mut(n_idx) {
-                    let cur_fret = note.fret.unwrap_or(0);
-                    let new_fret = (cur_fret + delta_fret).max(0);
-                    if note.fret != Some(new_fret) {
-                        note.fret = Some(new_fret);
-                        note.decimal_fret = None;
-                        if let Some(s) = note.string {
-                            if let Some(new_pitch) =
-                                crate::yaml_editor::calculate_pitch_for_string_decimal_fret_with_ref(
-                                    &part_meta,
-                                    s,
-                                    new_fret as f64,
-                                    ref_note.as_ref(),
-                                )
-                            {
-                                note.pitch = new_pitch;
-                            }
-                            if let Some(h) = &mut note.harmonic {
-                                let new_touch = new_fret as f64;
-                                if let Some(&node) = table.find_nodes_at_touch(s, new_touch).first() {
-                                    h.touch = node.touch_fret;
-                                    h.sounding_note.pitch = node.sounding_pitch.clone();
-                                } else {
-                                    note.harmonic = None;
+                } else {
+                    for note in &mut ev.notes {
+                        let cur_fret = note.fret.unwrap_or(0);
+                        let new_fret = (cur_fret + delta_fret).max(0);
+                        if note.fret != Some(new_fret) {
+                            note.fret = Some(new_fret);
+                            note.decimal_fret = None;
+                            if let Some(s) = note.string {
+                                if let Some(new_pitch) =
+                                    crate::yaml_editor::calculate_pitch_for_string_decimal_fret_with_ref(
+                                        &part_meta,
+                                        s,
+                                        new_fret as f64,
+                                        ref_note.as_ref(),
+                                    )
+                                {
+                                    note.pitch = new_pitch;
+                                }
+                                if let Some(h) = &mut note.harmonic {
+                                    let new_touch = new_fret as f64;
+                                    if let Some(&node) = table.find_nodes_at_touch(s, new_touch).first() {
+                                        h.touch = node.touch_fret;
+                                        h.sounding_note.pitch = node.sounding_pitch.clone();
+                                    } else {
+                                        note.harmonic = None;
+                                    }
                                 }
                             }
+                            changed = true;
                         }
-                        changed = true;
-                    }
-                }
-            } else {
-                for note in &mut ev.notes {
-                    let cur_fret = note.fret.unwrap_or(0);
-                    let new_fret = (cur_fret + delta_fret).max(0);
-                    if note.fret != Some(new_fret) {
-                        note.fret = Some(new_fret);
-                        note.decimal_fret = None;
-                        if let Some(s) = note.string {
-                            if let Some(new_pitch) =
-                                crate::yaml_editor::calculate_pitch_for_string_decimal_fret_with_ref(
-                                    &part_meta,
-                                    s,
-                                    new_fret as f64,
-                                    ref_note.as_ref(),
-                                )
-                            {
-                                note.pitch = new_pitch;
-                            }
-                            if let Some(h) = &mut note.harmonic {
-                                let new_touch = new_fret as f64;
-                                if let Some(&node) = table.find_nodes_at_touch(s, new_touch).first() {
-                                    h.touch = node.touch_fret;
-                                    h.sounding_note.pitch = node.sounding_pitch.clone();
-                                } else {
-                                    note.harmonic = None;
-                                }
-                            }
-                        }
-                        changed = true;
                     }
                 }
             }
@@ -3082,16 +3074,12 @@ fn shift_note_to_string(
 impl MnxEditorApp {
 
     pub fn action_shift_selected_strings(&mut self, delta_string: i8) {
-        let p_idx = self.selected_part_idx;
-        let cursor = match self.selected_event_idx {
-            Some(c) => c,
-            None => return,
-        };
-        let anchor = self.selection_anchor.unwrap_or(cursor);
-        let min_idx = cursor.min(anchor);
-        let max_idx = cursor.max(anchor);
-
-        let single_note_idx = if min_idx == max_idx {
+        let ranges = self.selected_part_event_ranges();
+        if ranges.is_empty() {
+            return;
+        }
+        let is_single_event = ranges.len() == 1 && ranges[0].1 == ranges[0].2;
+        let single_note_idx = if is_single_event {
             self.selected_note_idx_in_event
         } else {
             None
@@ -3101,11 +3089,6 @@ impl MnxEditorApp {
             Some(d) => d.clone(),
             None => return,
         };
-        let part_meta = match doc.parts.get(p_idx) {
-            Some(p) => p.clone(),
-            None => return,
-        };
-        let num_strings = part_meta.num_strings().max(1) as u8;
         let ref_note = doc
             .global
             .ext
@@ -3113,144 +3096,176 @@ impl MnxEditorApp {
             .as_ref()
             .and_then(|t| t.reference_note.as_ref())
             .cloned();
-        let table = crate::harmonic::HarmonicLookupTable::from_doc_part(&doc, &part_meta);
-
-        let paths = doc.get_flattened_event_paths_for_part(p_idx);
         let mut changed = false;
         let mut single_new_string: Option<u8> = None;
 
-        if part_meta.is_percussion() {
-            for e_idx in min_idx..=max_idx {
-                let Some(&path) = paths.get(e_idx) else {
-                    continue;
-                };
-                let Some(ev) = doc.get_event_mut_at_part_path(p_idx, path) else {
-                    continue;
-                };
-                if let Some(n_idx) = single_note_idx {
-                    if n_idx < ev.kit_notes.len() {
-                        let cur_line = part_meta
-                            .kit_line_for_component(&ev.kit_notes[n_idx].kit_component)
-                            .unwrap_or(1);
-                        let new_line = (cur_line as i8 + delta_string).clamp(1, num_strings as i8) as u8;
-                        if new_line != cur_line {
-                            if let Some((new_comp_id, _)) = part_meta.kit_component_for_line(new_line) {
-                                let new_comp_id = new_comp_id.to_string();
-                                let mut moved_kn = ev.kit_notes.remove(n_idx);
-                                ev.kit_notes.retain(|kn| kn.kit_component != new_comp_id);
-                                moved_kn.kit_component = new_comp_id;
-                                ev.kit_notes.push(moved_kn);
-                                ev.kit_notes.sort_by_key(|kn| {
-                                    part_meta.kit_line_for_component(&kn.kit_component).unwrap_or(99)
-                                });
-                                single_new_string = Some(new_line);
-                                changed = true;
-                            }
-                        }
-                    }
-                } else if !ev.kit_notes.is_empty() {
-                    let mut old_kns = std::mem::take(&mut ev.kit_notes);
-                    if delta_string < 0 {
-                        old_kns.sort_by_key(|kn| {
-                            part_meta.kit_line_for_component(&kn.kit_component).unwrap_or(1)
-                        });
-                    } else {
-                        old_kns.sort_by_key(|kn| {
-                            std::cmp::Reverse(
-                                part_meta.kit_line_for_component(&kn.kit_component).unwrap_or(1),
-                            )
-                        });
-                    }
-                    let mut new_kns: Vec<crate::mnx::KitNote> = Vec::with_capacity(old_kns.len());
-                    for mut kn in old_kns {
-                        let cur_line = part_meta
-                            .kit_line_for_component(&kn.kit_component)
-                            .unwrap_or(1);
-                        let new_line = (cur_line as i8 + delta_string).clamp(1, num_strings as i8) as u8;
-                        if new_line != cur_line {
-                            if let Some((new_comp_id, _)) = part_meta.kit_component_for_line(new_line) {
-                                kn.kit_component = new_comp_id.to_string();
-                                changed = true;
-                            }
-                        }
-                        new_kns.retain(|existing| existing.kit_component != kn.kit_component);
-                        new_kns.push(kn);
-                    }
-                    new_kns.sort_by_key(|kn| {
-                        part_meta.kit_line_for_component(&kn.kit_component).unwrap_or(99)
-                    });
-                    ev.kit_notes = new_kns;
-                }
-            }
-        } else {
-            for e_idx in min_idx..=max_idx {
-                let Some(&path) = paths.get(e_idx) else {
-                    continue;
-                };
-                let Some(ev) = doc.get_event_mut_at_part_path(p_idx, path) else {
-                    continue;
-                };
+        for &(p_idx, min_idx, max_idx) in &ranges {
+            let Some(part_meta) = doc.parts.get(p_idx).cloned() else {
+                continue;
+            };
+            let num_strings = part_meta.num_strings().max(1) as u8;
+            let table = crate::harmonic::HarmonicLookupTable::from_doc_part(&doc, &part_meta);
+            let paths = doc.get_flattened_event_paths_for_part(p_idx);
 
-                if let Some(n_idx) = single_note_idx {
-                    if n_idx < ev.notes.len() {
-                        let cur_str = ev.notes[n_idx].string.unwrap_or(1);
-                        let new_str = (cur_str as i8 + delta_string).clamp(1, num_strings as i8) as u8;
-                        if new_str != cur_str {
-                            let mut moved_note = ev.notes.remove(n_idx);
-                            ev.notes.retain(|n| n.string != Some(new_str));
-                            shift_note_to_string(
-                                &mut moved_note,
-                                cur_str,
-                                new_str,
-                                &part_meta,
-                                ref_note.as_ref(),
-                                &table,
-                            );
-                            ev.notes.push(moved_note);
-                            ev.notes.sort_by_key(|n| n.string.unwrap_or(0));
-                            single_new_string = Some(new_str);
-                            changed = true;
+            if part_meta.is_percussion() {
+                for e_idx in min_idx..=max_idx {
+                    let Some(&path) = paths.get(e_idx) else {
+                        continue;
+                    };
+                    let Some(ev) = doc.get_event_mut_at_part_path(p_idx, path) else {
+                        continue;
+                    };
+                    if let Some(n_idx) = single_note_idx {
+                        if n_idx < ev.kit_notes.len() {
+                            let cur_line = part_meta
+                                .kit_line_for_component(&ev.kit_notes[n_idx].kit_component)
+                                .unwrap_or(1);
+                            let new_line =
+                                (cur_line as i8 + delta_string).clamp(1, num_strings as i8) as u8;
+                            if new_line != cur_line {
+                                if let Some((new_comp_id, _)) =
+                                    part_meta.kit_component_for_line(new_line)
+                                {
+                                    let new_comp_id = new_comp_id.to_string();
+                                    let mut moved_kn = ev.kit_notes.remove(n_idx);
+                                    ev.kit_notes.retain(|kn| kn.kit_component != new_comp_id);
+                                    moved_kn.kit_component = new_comp_id;
+                                    ev.kit_notes.push(moved_kn);
+                                    ev.kit_notes.sort_by_key(|kn| {
+                                        part_meta
+                                            .kit_line_for_component(&kn.kit_component)
+                                            .unwrap_or(99)
+                                    });
+                                    single_new_string = Some(new_line);
+                                    changed = true;
+                                }
+                            }
                         }
-                    }
-                } else if !ev.notes.is_empty() {
-                    let mut old_notes = std::mem::take(&mut ev.notes);
-                    if delta_string < 0 {
-                        old_notes.sort_by_key(|n| n.string.unwrap_or(1));
-                    } else {
-                        old_notes.sort_by_key(|n| std::cmp::Reverse(n.string.unwrap_or(1)));
-                    }
-                    let mut new_notes: Vec<crate::mnx::Note> = Vec::with_capacity(old_notes.len());
-                    for mut note in old_notes {
-                        let cur_str = note.string.unwrap_or(1);
-                        let new_str = (cur_str as i8 + delta_string).clamp(1, num_strings as i8) as u8;
-                        if new_str != cur_str {
-                            shift_note_to_string(
-                                &mut note,
-                                cur_str,
-                                new_str,
-                                &part_meta,
-                                ref_note.as_ref(),
-                                &table,
-                            );
-                            changed = true;
+                    } else if !ev.kit_notes.is_empty() {
+                        let mut old_kns = std::mem::take(&mut ev.kit_notes);
+                        if delta_string < 0 {
+                            old_kns.sort_by_key(|kn| {
+                                part_meta
+                                    .kit_line_for_component(&kn.kit_component)
+                                    .unwrap_or(1)
+                            });
+                        } else {
+                            old_kns.sort_by_key(|kn| {
+                                std::cmp::Reverse(
+                                    part_meta
+                                        .kit_line_for_component(&kn.kit_component)
+                                        .unwrap_or(1),
+                                )
+                            });
                         }
-                        new_notes.retain(|n| n.string != Some(new_str));
-                        new_notes.push(note);
+                        let mut new_kns: Vec<crate::mnx::KitNote> =
+                            Vec::with_capacity(old_kns.len());
+                        for mut kn in old_kns {
+                            let cur_line = part_meta
+                                .kit_line_for_component(&kn.kit_component)
+                                .unwrap_or(1);
+                            let new_line =
+                                (cur_line as i8 + delta_string).clamp(1, num_strings as i8) as u8;
+                            if new_line != cur_line {
+                                if let Some((new_comp_id, _)) =
+                                    part_meta.kit_component_for_line(new_line)
+                                {
+                                    kn.kit_component = new_comp_id.to_string();
+                                    changed = true;
+                                }
+                            }
+                            new_kns.retain(|existing| existing.kit_component != kn.kit_component);
+                            new_kns.push(kn);
+                        }
+                        new_kns.sort_by_key(|kn| {
+                            part_meta
+                                .kit_line_for_component(&kn.kit_component)
+                                .unwrap_or(99)
+                        });
+                        ev.kit_notes = new_kns;
                     }
-                    new_notes.sort_by_key(|n| n.string.unwrap_or(0));
-                    ev.notes = new_notes;
+                }
+            } else {
+                for e_idx in min_idx..=max_idx {
+                    let Some(&path) = paths.get(e_idx) else {
+                        continue;
+                    };
+                    let Some(ev) = doc.get_event_mut_at_part_path(p_idx, path) else {
+                        continue;
+                    };
+
+                    if let Some(n_idx) = single_note_idx {
+                        if n_idx < ev.notes.len() {
+                            let cur_str = ev.notes[n_idx].string.unwrap_or(1);
+                            let new_str =
+                                (cur_str as i8 + delta_string).clamp(1, num_strings as i8) as u8;
+                            if new_str != cur_str {
+                                let mut moved_note = ev.notes.remove(n_idx);
+                                ev.notes.retain(|n| n.string != Some(new_str));
+                                shift_note_to_string(
+                                    &mut moved_note,
+                                    cur_str,
+                                    new_str,
+                                    &part_meta,
+                                    ref_note.as_ref(),
+                                    &table,
+                                );
+                                ev.notes.push(moved_note);
+                                ev.notes.sort_by_key(|n| n.string.unwrap_or(0));
+                                single_new_string = Some(new_str);
+                                changed = true;
+                            }
+                        }
+                    } else if !ev.notes.is_empty() {
+                        let mut old_notes = std::mem::take(&mut ev.notes);
+                        if delta_string < 0 {
+                            old_notes.sort_by_key(|n| n.string.unwrap_or(1));
+                        } else {
+                            old_notes.sort_by_key(|n| std::cmp::Reverse(n.string.unwrap_or(1)));
+                        }
+                        let mut new_notes: Vec<crate::mnx::Note> =
+                            Vec::with_capacity(old_notes.len());
+                        for mut note in old_notes {
+                            let cur_str = note.string.unwrap_or(1);
+                            let new_str =
+                                (cur_str as i8 + delta_string).clamp(1, num_strings as i8) as u8;
+                            if new_str != cur_str {
+                                shift_note_to_string(
+                                    &mut note,
+                                    cur_str,
+                                    new_str,
+                                    &part_meta,
+                                    ref_note.as_ref(),
+                                    &table,
+                                );
+                                changed = true;
+                            }
+                            new_notes.retain(|n| n.string != Some(new_str));
+                            new_notes.push(note);
+                        }
+                        new_notes.sort_by_key(|n| n.string.unwrap_or(0));
+                        ev.notes = new_notes;
+                    }
                 }
             }
         }
 
         if changed {
+            let active_num_strings = self
+                .active_part()
+                .map(|p| p.num_strings().max(1) as u8)
+                .unwrap_or(6);
             self.apply_mutated_doc_and_clean_ties(doc);
             if let Some(new_str) = single_new_string {
+                let single_min = ranges[0].1;
                 self.editing_string = Some(new_str);
-                self.select_note_on_string(min_idx, new_str);
-            } else if let Some(s) = self.editing_string {
-                let new_s = (s as i8 + delta_string).clamp(1, num_strings as i8) as u8;
-                self.editing_string = Some(new_s);
+                self.select_note_on_string(single_min, new_str);
+            } else if is_single_event {
+                if let Some(s) = self.editing_string {
+                    let new_s =
+                        (s as i8 + delta_string).clamp(1, active_num_strings as i8) as u8;
+                    self.editing_string = Some(new_s);
+                }
             }
             self.preview_selected_sound();
         }
@@ -3258,13 +3273,9 @@ impl MnxEditorApp {
 
     pub fn action_move_selected_by_grid(&mut self, direction: i8) {
         let p_idx = self.selected_part_idx;
-        let cursor = match self.selected_event_idx {
-            Some(c) => c,
-            None => return,
+        let Some((min_idx, max_idx)) = self.selected_event_range_for_part(p_idx) else {
+            return;
         };
-        let anchor = self.selection_anchor.unwrap_or(cursor);
-        let min_idx = cursor.min(anchor);
-        let max_idx = cursor.max(anchor);
 
         let grid_beats = self.current_grid_beats();
         if grid_beats <= 1e-4 {
