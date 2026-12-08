@@ -471,6 +471,7 @@ pub fn render_synth_editor_window(app: &mut MnxEditorApp, ctx: &egui::Context) {
     }
 
     if reconnect_requested {
+        app.midi_player.stop();
         app.synth_engine = None;
         let _ = app.ensure_synth_engine();
         app.sync_live_play_config();

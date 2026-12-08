@@ -8074,5 +8074,77 @@ parts:
         assert_eq!(ev0.kit_notes[0].kit_component, "djembe_bass");
         assert!(crate::validate::validate_mnx(doc).is_empty());
     }
+
+    #[test]
+    fn test_internal_synth_preview_survives_after_piece_playback_with_external_midi_enabled() {
+        let mut app = MnxEditorApp::default();
+        let (engine, mut mixer) = crate::synth::SynthEngine::new_headless(48_000.0, 2);
+        let tx = engine.sender();
+        assert!(!engine.is_disconnected());
+
+        app.synth_engine = Some(engine);
+        app.use_internal_synth = true;
+        app.use_external_midi = true;
+        app.selected_midi_port = Some(0);
+        app.sync_all_parts_to_synth_engine();
+
+        // Simulate having played the piece once: start_midi_playback_with_options wires
+        // midi_player's synth_sender to the internal synth engine.
+        app.midi_player.set_synth_routing(Some(tx.clone()), true);
+        app.midi_player.stop();
+
+        // Drain any startup/stop commands so the mixer starts silent
+        let mut buf = [0.0_f32; 512];
+        mixer.process_f32(&mut buf, 2);
+        assert_eq!(mixer.active_parts_mask(), 0);
+
+        // Now step to a pitched note in the tab and preview it (while use_external_midi == true,
+        // so preview_selected_sound also invokes midi_player.play_preview).
+        app.selected_event_idx = Some(0);
+        app.preview_selected_sound();
+
+        // Even if play_preview fails to open a hardware port or succeeds in calling stop_internal(false),
+        // it must NEVER have enqueued SynthCommand::AllNotesOff behind the TriggerString!
+        let mut peak = 0.0_f32;
+        for _ in 0..8 {
+            mixer.process_f32(&mut buf, 2);
+            for &s in &buf {
+                peak = peak.max(s.abs());
+            }
+        }
+        assert!(
+            peak > 0.01,
+            "Internal synth preview after playing a piece must produce audio (peak={})",
+            peak
+        );
+
+        // Also test percussion preview after piece playback
+        let lines = crate::presets::standard_6_line_kit_configs();
+        app.start_new_percussion_tab(lines);
+        app.selected_event_idx = Some(0);
+        app.editing_string = Some(4);
+        assert!(app.commit_percussion_hit(Some("o")));
+        app.midi_player.set_synth_routing(Some(tx), true);
+        app.midi_player.stop();
+        mixer.process_f32(&mut buf, 2);
+
+        app.preview_selected_sound();
+        let mut drum_peak = 0.0_f32;
+        for _ in 0..8 {
+            mixer.process_f32(&mut buf, 2);
+            for &s in &buf {
+                drum_peak = drum_peak.max(s.abs());
+            }
+        }
+        assert!(
+            drum_peak > 0.01,
+            "Internal synth percussion preview after playing a piece must produce audio (peak={})",
+            drum_peak
+        );
+
+        // Dropping the audio consumer must be detected by is_disconnected()
+        drop(mixer);
+        assert!(app.synth_engine.as_ref().unwrap().is_disconnected());
+    }
 }
 

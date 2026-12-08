@@ -956,9 +956,17 @@ impl MnxEditorApp {
             let space_pressed = ui.input(|i| i.key_pressed(egui::Key::Space));
             let esc_pressed = ui.input(|i| i.key_pressed(egui::Key::Escape));
 
-            if self.midi_player.is_playing() && (space_pressed || esc_pressed) {
+            if (self.midi_player.is_playing() || self.midi_player.is_in_tail_release())
+                && (space_pressed || esc_pressed)
+            {
                 self.midi_player.stop();
                 self.midi_status_msg = Some("Playback stopped.".to_string());
+            } else if space_pressed {
+                // Hard-cut any ringing internal synth / MIDI tails even after piece playback ended
+                self.midi_player.stop();
+                if let Some(eng) = self.synth_engine.as_mut() {
+                    eng.all_notes_off();
+                }
             } else if esc_pressed && self.show_string_channels_popup {
                 self.show_string_channels_popup = false;
             } else if esc_pressed && self.show_grid_controllers_popup {

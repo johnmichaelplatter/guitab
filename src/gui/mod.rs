@@ -542,7 +542,7 @@ impl MnxEditorApp {
             selected_layout_measures: std::collections::BTreeSet::new(),
             is_dragging_layout_element: false,
             cached_event_ranges: std::sync::Arc::from(&[][..]),
-            current_grid: String::from("quarter"),
+            current_grid: String::from("eighth"),
             instrument_presets: crate::presets::load_presets_with_user_config(),
             drum_kit_presets: crate::presets::load_drum_presets_with_user_config(),
             preset_status_msg: None,
@@ -1640,6 +1640,13 @@ impl MnxEditorApp {
 
     /// Ensures the internal real-time `cpal` synth engine is running and returns a mutable reference.
     pub fn ensure_synth_engine(&mut self) -> Option<&mut crate::synth::SynthEngine> {
+        if self
+            .synth_engine
+            .as_ref()
+            .is_some_and(|eng| eng.is_disconnected())
+        {
+            self.synth_engine = None;
+        }
         if self.synth_engine.is_none() && !cfg!(test) {
             let preferred_dev = self.synth_lab.selected_output_device.clone();
             let preferred_buf = self.synth_lab.selected_buffer_size;
@@ -1655,8 +1662,14 @@ impl MnxEditorApp {
                         eng.channels(),
                         eng.buffer_size_label()
                     ));
+                    let tx = eng.sender();
                     self.synth_engine = Some(eng);
                     self.sync_all_parts_to_synth_engine();
+                    self.midi_player.set_synth_routing(
+                        if self.use_internal_synth { Some(tx) } else { None },
+                        self.use_external_midi && !self.midi_ports.is_empty(),
+                    );
+                    self.live_play_dirty = true;
                 }
                 Err(e) => {
                     self.synth_lab.status_msg = Some(format!("Audio init error: {}", e));
@@ -1669,6 +1682,11 @@ impl MnxEditorApp {
     pub fn preview_selected_sound(&mut self) {
         if self.use_internal_synth || self.synth_lab.route_score_preview {
             let _ = self.ensure_synth_engine();
+        }
+        // If full-score playback is currently running, stop and join its thread BEFORE
+        // triggering the new preview note so its shutdown AllNotesOff cannot cancel our preview.
+        if self.midi_player.is_playing() {
+            self.midi_player.stop();
         }
 
         let e_idx = match self.selected_event_idx {

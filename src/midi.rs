@@ -81,6 +81,10 @@ pub struct PlaybackEvent {
 pub enum PlaybackEventKind {
     Tempo(u32),
     Midi { channel: u4, message: MidiMessage },
+    /// NoteOff for a Let Ring (`L.R.`) note still sustaining at the end of the track.
+    /// Written immediately at `EndOfTrack` for `.mid` SMF export, but deferred during live
+    /// playback until the natural ring-out tail finishes (or Stop is pressed).
+    DeferredNoteOff { channel: u4, key: u7 },
     Synth(crate::synth::SynthCommand),
     EventMarker(usize),
     EndOfTrack,
@@ -111,6 +115,11 @@ pub enum MultiPartPlaybackEventKind {
         channel: u4,
         message: MidiMessage,
     },
+    DeferredNoteOff {
+        port_index: usize,
+        channel: u4,
+        key: u7,
+    },
     Synth(crate::synth::SynthCommand),
     PartEventMarker {
         part_idx: usize,
@@ -129,6 +138,7 @@ struct InternalAbsoluteEvent {
 enum InternalEventKind {
     Tempo(u32),
     Midi { channel: u4, message: MidiMessage },
+    DeferredNoteOff { channel: u4, key: u7 },
     Synth(crate::synth::SynthCommand),
     EventMarker(usize),
     EndOfTrack,
@@ -1201,12 +1211,9 @@ impl<'a> PlaybackTrackGenerator<'a> {
         for (_, (ch, note_val)) in ringing_notes_by_string.drain() {
             self.abs_events.push(InternalAbsoluteEvent {
                 time_ticks: final_ticks,
-                kind: InternalEventKind::Midi {
+                kind: InternalEventKind::DeferredNoteOff {
                     channel: ch,
-                    message: MidiMessage::NoteOff {
-                        key: u7::from(note_val.min(127)),
-                        vel: u7::from(64),
-                    },
+                    key: u7::from(note_val.min(127)),
                 },
             });
         }
@@ -1231,6 +1238,12 @@ impl<'a> PlaybackTrackGenerator<'a> {
                     playback_events.push(PlaybackEvent {
                         delta_ticks: delta,
                         kind: PlaybackEventKind::Midi { channel, message },
+                    });
+                }
+                InternalEventKind::DeferredNoteOff { channel, key } => {
+                    playback_events.push(PlaybackEvent {
+                        delta_ticks: delta,
+                        kind: PlaybackEventKind::DeferredNoteOff { channel, key },
                     });
                 }
                 InternalEventKind::Synth(cmd) => {
@@ -1465,6 +1478,17 @@ pub fn generate_multi_part_playback_track(
                             port_index: cfg.port_index,
                             channel,
                             message,
+                        },
+                    });
+                }
+                InternalEventKind::DeferredNoteOff { channel, key } => {
+                    combined_abs.push(TaggedAbsEvent {
+                        time_ticks: ev.time_ticks,
+                        part_idx: cfg.part_idx,
+                        kind: MultiPartPlaybackEventKind::DeferredNoteOff {
+                            port_index: cfg.port_index,
+                            channel,
+                            key,
                         },
                     });
                 }
@@ -1710,6 +1734,19 @@ pub fn generate_midi<'a>(doc: &MnxDocument, options: MidiOptions) -> Smf<'a> {
                 });
                 accumulated_delta = 0;
             }
+            PlaybackEventKind::DeferredNoteOff { channel, key } => {
+                track.push(TrackEvent {
+                    delta: u28::from_int_lossy(accumulated_delta),
+                    kind: TrackEventKind::Midi {
+                        channel,
+                        message: MidiMessage::NoteOff {
+                            key,
+                            vel: u7::from(64),
+                        },
+                    },
+                });
+                accumulated_delta = 0;
+            }
             PlaybackEventKind::EventMarker(_)
             | PlaybackEventKind::Synth(_)
             | PlaybackEventKind::EndOfTrack => {
@@ -1825,11 +1862,102 @@ pub fn ensure_cached_connection(
     Ok(())
 }
 
+/// Duration (in ms) to let external MIDI notes/tails finish ringing out after natural end-of-piece
+/// before sending deferred NoteOffs and gentle controller resets.
+const END_OF_PIECE_MIDI_TAIL_MS: u64 = 2500;
+
+fn track_midi_note_state(
+    active_notes: &std::sync::Arc<std::sync::Mutex<Vec<(usize, u8, u8)>>>,
+    port_index: usize,
+    channel: u4,
+    message: &MidiMessage,
+) {
+    let ch = channel.as_int();
+    match message {
+        MidiMessage::NoteOn { key, vel } if vel.as_int() > 0 => {
+            if let Ok(mut guard) = active_notes.lock() {
+                let entry = (port_index, ch, key.as_int());
+                if !guard.contains(&entry) {
+                    guard.push(entry);
+                }
+            }
+        }
+        MidiMessage::NoteOff { key, .. } | MidiMessage::NoteOn { key, .. } => {
+            if let Ok(mut guard) = active_notes.lock() {
+                guard.retain(|&(p, c, k)| !(p == port_index && c == ch && k == key.as_int()));
+            }
+        }
+        _ => {}
+    }
+}
+
+fn send_midi_note_offs_for_active(
+    connections: &std::sync::Arc<std::sync::Mutex<Vec<CachedMidiConnection>>>,
+    active_notes: &std::sync::Arc<std::sync::Mutex<Vec<(usize, u8, u8)>>>,
+) {
+    let pending: Vec<(usize, u8, u8)> = active_notes
+        .lock()
+        .map(|mut g| std::mem::take(&mut *g))
+        .unwrap_or_default();
+    if pending.is_empty() {
+        return;
+    }
+    if let Ok(mut guard) = connections.lock() {
+        for (port_index, ch, key) in pending {
+            if let Some(cached) = guard.iter_mut().find(|c| c.port_index == port_index) {
+                let _ = cached.conn.send(&[0x80 | (ch & 0x0F), key & 0x7F, 64]);
+            }
+        }
+    }
+}
+
+fn send_midi_gentle_release_to_ports(
+    connections: &std::sync::Arc<std::sync::Mutex<Vec<CachedMidiConnection>>>,
+    active_notes: &std::sync::Arc<std::sync::Mutex<Vec<(usize, u8, u8)>>>,
+    ports: &[usize],
+) {
+    send_midi_note_offs_for_active(connections, active_notes);
+    if let Ok(mut guard) = connections.lock() {
+        for &p_idx in ports {
+            if let Some(cached) = guard.iter_mut().find(|c| c.port_index == p_idx) {
+                for ch in 0..16 {
+                    let status_cc = 0xB0 | ch;
+                    let _ = cached.conn.send(&[status_cc, 123, 0]); // All Notes Off (natural release)
+                    let _ = cached.conn.send(&[status_cc, 121, 0]); // Reset All Controllers
+                }
+            }
+        }
+    }
+}
+
+fn send_midi_hard_stop_to_ports(
+    connections: &std::sync::Arc<std::sync::Mutex<Vec<CachedMidiConnection>>>,
+    active_notes: &std::sync::Arc<std::sync::Mutex<Vec<(usize, u8, u8)>>>,
+    ports: &[usize],
+) {
+    send_midi_note_offs_for_active(connections, active_notes);
+    if let Ok(mut guard) = connections.lock() {
+        for &p_idx in ports {
+            if let Some(cached) = guard.iter_mut().find(|c| c.port_index == p_idx) {
+                for ch in 0..16 {
+                    let status_cc = 0xB0 | ch;
+                    let _ = cached.conn.send(&[status_cc, 123, 0]); // All Notes Off
+                    let _ = cached.conn.send(&[status_cc, 120, 0]); // All Sound Off (hard cut)
+                    let _ = cached.conn.send(&[status_cc, 121, 0]); // Reset All Controllers
+                }
+            }
+        }
+    }
+}
+
 pub struct MidiPlayer {
     stop_signal: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    in_tail_release: std::sync::Arc<std::sync::atomic::AtomicBool>,
     current_event: std::sync::Arc<std::sync::atomic::AtomicI64>,
     current_part_events: std::sync::Arc<std::sync::Mutex<Vec<Option<usize>>>>,
     connections: std::sync::Arc<std::sync::Mutex<Vec<CachedMidiConnection>>>,
+    active_midi_notes: std::sync::Arc<std::sync::Mutex<Vec<(usize, u8, u8)>>>,
+    last_used_ports: Vec<usize>,
     handle: Option<std::thread::JoinHandle<()>>,
     is_preview: bool,
     synth_sender: Option<crate::synth::SynthSender>,
@@ -1846,9 +1974,12 @@ impl MidiPlayer {
     pub fn new() -> Self {
         Self {
             stop_signal: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            in_tail_release: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             current_event: std::sync::Arc::new(std::sync::atomic::AtomicI64::new(-1)),
             current_part_events: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             connections: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            active_midi_notes: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            last_used_ports: Vec::new(),
             handle: None,
             is_preview: false,
             synth_sender: None,
@@ -1883,7 +2014,26 @@ impl MidiPlayer {
                 false
             } else {
                 !self.stop_signal.load(std::sync::atomic::Ordering::Relaxed)
+                    && !self
+                        .in_tail_release
+                        .load(std::sync::atomic::Ordering::Relaxed)
             }
+        } else {
+            false
+        }
+    }
+
+    /// Returns `true` while the piece has naturally ended and external MIDI is in its ring-out tail.
+    pub fn is_in_tail_release(&self) -> bool {
+        if self.is_preview {
+            return false;
+        }
+        if let Some(h) = &self.handle {
+            !h.is_finished()
+                && !self.stop_signal.load(std::sync::atomic::Ordering::Relaxed)
+                && self
+                    .in_tail_release
+                    .load(std::sync::atomic::Ordering::Relaxed)
         } else {
             false
         }
@@ -1915,22 +2065,39 @@ impl MidiPlayer {
         }
     }
 
-    pub fn stop(&mut self) {
+    fn stop_internal(&mut self, silence_internal_synth: bool) {
         self.is_preview = false;
         self.stop_signal
             .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.in_tail_release
+            .store(false, std::sync::atomic::Ordering::SeqCst);
         self.current_event
             .store(-1, std::sync::atomic::Ordering::SeqCst);
         if let Ok(mut guard) = self.current_part_events.lock() {
             guard.clear();
         }
-        if let Some(sender) = &self.synth_sender {
-            sender.all_notes_off();
-        }
         if let Some(h) = self.handle.take() {
             h.thread().unpark();
             let _ = h.join();
         }
+        if silence_internal_synth {
+            if let Some(sender) = &self.synth_sender {
+                sender.all_notes_off();
+            }
+            if self.use_external_midi && !self.last_used_ports.is_empty() {
+                send_midi_hard_stop_to_ports(
+                    &self.connections,
+                    &self.active_midi_notes,
+                    &self.last_used_ports,
+                );
+            }
+        } else if self.use_external_midi {
+            send_midi_note_offs_for_active(&self.connections, &self.active_midi_notes);
+        }
+    }
+
+    pub fn stop(&mut self) {
+        self.stop_internal(true);
     }
 
     pub fn play(
@@ -1943,6 +2110,9 @@ impl MidiPlayer {
         let use_midi = self.use_external_midi;
         if use_midi {
             self.ensure_connection(port_index)?;
+            self.last_used_ports = vec![port_index];
+        } else {
+            self.last_used_ports.clear();
         }
 
         let (track, ppq) = generate_playback_track(doc, options);
@@ -1950,11 +2120,17 @@ impl MidiPlayer {
         let stop_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.stop_signal = stop_flag.clone();
 
+        let tail_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.in_tail_release = tail_flag.clone();
+
         let current_event_tracker = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(-1));
         self.current_event = current_event_tracker.clone();
 
         let part_events_tracker = std::sync::Arc::new(std::sync::Mutex::new(vec![None; doc.parts.len().max(1)]));
         self.current_part_events = part_events_tracker.clone();
+
+        let active_notes_arc = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        self.active_midi_notes = active_notes_arc.clone();
 
         let conn_arc = self.connections.clone();
         let synth_tx = self.synth_sender.clone();
@@ -2003,7 +2179,11 @@ impl MidiPlayer {
                                     }
                                 }
                             }
+                            track_midi_note_state(&active_notes_arc, port_index, channel, &message);
                         }
+                    }
+                    PlaybackEventKind::DeferredNoteOff { .. } => {
+                        // Let Ring notes stay open in active_notes_arc until the natural ring-out tail finishes.
                     }
                     PlaybackEventKind::Synth(cmd) => {
                         if let Some(tx) = &synth_tx {
@@ -2023,23 +2203,41 @@ impl MidiPlayer {
                 }
             }
 
-            if let Some(tx) = &synth_tx {
-                tx.all_notes_off();
-            }
-
-            if use_midi {
-                if let Ok(mut guard) = conn_arc.lock() {
-                    if let Some(cached) = guard.iter_mut().find(|c| c.port_index == port_index) {
-                        for ch in 0..16 {
-                            let status_cc = 0xB0 | ch;
-                            let _ = cached.conn.send(&[status_cc, 123, 0]);
-                            let _ = cached.conn.send(&[status_cc, 121, 0]);
-                        }
-                    }
-                }
-            }
-
+            let was_stopped = stop_flag.load(std::sync::atomic::Ordering::SeqCst);
             current_event_tracker.store(-1, std::sync::atomic::Ordering::Relaxed);
+            if let Ok(mut guard) = part_events_tracker.lock() {
+                guard.clear();
+            }
+
+            if was_stopped {
+                // Hard stop requested by user: cut internal synth and external MIDI immediately.
+                if let Some(tx) = &synth_tx {
+                    tx.all_notes_off();
+                }
+                if use_midi {
+                    send_midi_hard_stop_to_ports(&conn_arc, &active_notes_arc, &[port_index]);
+                }
+            } else if use_midi {
+                // Natural end of piece: allow internal synth to decay naturally without AllNotesOff,
+                // and let external MIDI ringing notes / release tails finish before sending releases.
+                tail_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                let tail_deadline = std::time::Instant::now()
+                    + std::time::Duration::from_millis(END_OF_PIECE_MIDI_TAIL_MS);
+                loop {
+                    if stop_flag.load(std::sync::atomic::Ordering::SeqCst) {
+                        break;
+                    }
+                    let now = std::time::Instant::now();
+                    if now >= tail_deadline {
+                        break;
+                    }
+                    std::thread::park_timeout(tail_deadline - now);
+                }
+                if !stop_flag.load(std::sync::atomic::Ordering::SeqCst) {
+                    send_midi_gentle_release_to_ports(&conn_arc, &active_notes_arc, &[port_index]);
+                }
+                tail_flag.store(false, std::sync::atomic::Ordering::SeqCst);
+            }
         });
 
         self.handle = Some(handle);
@@ -2058,11 +2256,18 @@ impl MidiPlayer {
         self.stop();
 
         let use_midi = self.use_external_midi;
-        if use_midi {
+        let mut used_ports: Vec<usize> = if use_midi {
             for cfg in &part_configs {
                 self.ensure_connection(cfg.port_index)?;
             }
-        }
+            let mut ports: Vec<usize> = part_configs.iter().map(|c| c.port_index).collect();
+            ports.sort_unstable();
+            ports.dedup();
+            ports
+        } else {
+            Vec::new()
+        };
+        self.last_used_ports = used_ports.clone();
 
         let (track, ppq_f64) = generate_multi_part_playback_track(
             doc,
@@ -2076,17 +2281,21 @@ impl MidiPlayer {
         let stop_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.stop_signal = stop_flag.clone();
 
+        let tail_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.in_tail_release = tail_flag.clone();
+
         let current_event_tracker = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(-1));
         self.current_event = current_event_tracker.clone();
 
         let part_events_tracker = std::sync::Arc::new(std::sync::Mutex::new(vec![None; doc.parts.len().max(1)]));
         self.current_part_events = part_events_tracker.clone();
 
+        let active_notes_arc = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        self.active_midi_notes = active_notes_arc.clone();
+
         let conn_arc = self.connections.clone();
         let synth_tx = self.synth_sender.clone();
-        let mut used_ports: Vec<usize> = part_configs.iter().map(|c| c.port_index).collect();
-        used_ports.sort_unstable();
-        used_ports.dedup();
+        used_ports.shrink_to_fit();
 
         let handle = std::thread::spawn(move || {
             let mut tempo_micros_per_beat = 500_000.0_f64;
@@ -2138,7 +2347,11 @@ impl MidiPlayer {
                                     }
                                 }
                             }
+                            track_midi_note_state(&active_notes_arc, port_index, channel, &message);
                         }
+                    }
+                    MultiPartPlaybackEventKind::DeferredNoteOff { .. } => {
+                        // Let Ring notes stay open in active_notes_arc until the natural ring-out tail finishes.
                     }
                     MultiPartPlaybackEventKind::Synth(cmd) => {
                         if let Some(tx) = &synth_tx {
@@ -2163,25 +2376,41 @@ impl MidiPlayer {
                 }
             }
 
-            if let Some(tx) = &synth_tx {
-                tx.all_notes_off();
-            }
-
-            if use_midi {
-                if let Ok(mut guard) = conn_arc.lock() {
-                    for &p_idx in &used_ports {
-                        if let Some(cached) = guard.iter_mut().find(|c| c.port_index == p_idx) {
-                            for ch in 0..16 {
-                                let status_cc = 0xB0 | ch;
-                                let _ = cached.conn.send(&[status_cc, 123, 0]);
-                                let _ = cached.conn.send(&[status_cc, 121, 0]);
-                            }
-                        }
-                    }
-                }
-            }
-
+            let was_stopped = stop_flag.load(std::sync::atomic::Ordering::SeqCst);
             current_event_tracker.store(-1, std::sync::atomic::Ordering::Relaxed);
+            if let Ok(mut guard) = part_events_tracker.lock() {
+                guard.clear();
+            }
+
+            if was_stopped {
+                // Hard stop requested by user: cut internal synth and external MIDI immediately.
+                if let Some(tx) = &synth_tx {
+                    tx.all_notes_off();
+                }
+                if use_midi {
+                    send_midi_hard_stop_to_ports(&conn_arc, &active_notes_arc, &used_ports);
+                }
+            } else if use_midi {
+                // Natural end of piece: allow internal synth to decay naturally without AllNotesOff,
+                // and let external MIDI ringing notes / release tails finish before sending releases.
+                tail_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                let tail_deadline = std::time::Instant::now()
+                    + std::time::Duration::from_millis(END_OF_PIECE_MIDI_TAIL_MS);
+                loop {
+                    if stop_flag.load(std::sync::atomic::Ordering::SeqCst) {
+                        break;
+                    }
+                    let now = std::time::Instant::now();
+                    if now >= tail_deadline {
+                        break;
+                    }
+                    std::thread::park_timeout(tail_deadline - now);
+                }
+                if !stop_flag.load(std::sync::atomic::Ordering::SeqCst) {
+                    send_midi_gentle_release_to_ports(&conn_arc, &active_notes_arc, &used_ports);
+                }
+                tail_flag.store(false, std::sync::atomic::Ordering::SeqCst);
+            }
         });
 
         self.handle = Some(handle);
@@ -2197,7 +2426,10 @@ impl MidiPlayer {
         member_channels: u8,
         pb_range: u8,
     ) -> Result<(), String> {
-        self.stop();
+        // Only stop any prior external MIDI preview/playback thread; never send
+        // AllNotesOff to the internal synth here because callers trigger the
+        // internal synth preview right before invoking external MIDI preview.
+        self.stop_internal(false);
 
         if notes.is_empty() {
             return Ok(());
@@ -3315,6 +3547,111 @@ parts:
             )),
             "MultiPart playback must emit Snare (38) SynthCommand"
         );
+    }
+
+    #[test]
+    fn test_natural_end_of_piece_rings_out_while_stop_hard_cuts() {
+        let yaml = r#"---
+mnx: { version: 1 }
+global:
+  measures:
+    - time: { count: 1, unit: 4 }
+      tempos:
+        - bpm: 1200
+          value: { base: quarter }
+parts:
+  - name: Guitar
+    _x:
+      tuning:
+        - string: 1
+          pitch: { step: E, octave: 4 }
+    measures:
+      - sequences:
+          - content:
+              - duration: { base: quarter }
+                notes:
+                  - id: n1
+                    pitch: { step: E, octave: 4 }
+                    ties:
+                      - target: let_ring_open
+                    _x: { string: 1, fret: 0 }
+"#;
+        let doc: MnxDocument = serde_saphyr::from_str(yaml).unwrap();
+
+        // 1. Live playback track emits DeferredNoteOff for Let Ring at end of track
+        let (track, _) = generate_playback_track(&doc, MidiOptions::default());
+        assert!(
+            track
+                .iter()
+                .any(|e| matches!(e.kind, PlaybackEventKind::DeferredNoteOff { .. })),
+            "Let Ring note at end of piece should emit DeferredNoteOff for live ring-out"
+        );
+        // SMF export still writes a standard NoteOff so exported .mid files stay valid
+        let smf = generate_midi(&doc, MidiOptions::default());
+        let smf_note_offs = smf.tracks[0]
+            .iter()
+            .filter(|ev| {
+                matches!(
+                    ev.kind,
+                    TrackEventKind::Midi {
+                        message: MidiMessage::NoteOff { .. },
+                        ..
+                    }
+                )
+            })
+            .count();
+        assert_eq!(smf_note_offs, 1, "SMF export must still emit NoteOff for Let Ring");
+
+        // 2. Natural completion on internal synth does NOT send AllNotesOff -> sound keeps ringing!
+        let (engine, mut mixer) = crate::synth::SynthEngine::new_headless(48_000.0, 2);
+        let mut player = MidiPlayer::new();
+        player.set_synth_routing(Some(engine.sender()), false);
+
+        let cfg = PartMidiConfig {
+            part_idx: 0,
+            port_index: 0,
+            pitch_bend_range: 2,
+            string_to_channel: HashMap::new(),
+            is_mpe: false,
+            is_percussion: false,
+            percussion_channel: u4::from(9),
+        };
+        player
+            .play_multi_part(&doc, vec![cfg], 1200.0, u15::from(480), 0, None)
+            .expect("play_multi_part");
+
+        // Wait for the 50ms piece to finish naturally (1 beat at 1200 BPM = 50ms)
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while player.is_playing() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(!player.is_playing(), "Playback should have completed naturally");
+
+        // Render audio after piece finished naturally: the ringing string MUST still be audible!
+        let mut buf = [0.0_f32; 512];
+        let mut peak_after_natural_end = 0.0_f32;
+        for _ in 0..8 {
+            mixer.process_f32(&mut buf, 2);
+            for &s in &buf {
+                peak_after_natural_end = peak_after_natural_end.max(s.abs());
+            }
+        }
+        assert!(
+            peak_after_natural_end > 0.01 && mixer.active_parts_mask() != 0,
+            "Natural end of piece must let internal synth ring out (peak={})",
+            peak_after_natural_end
+        );
+
+        // 3. Pressing Stop MUST hard-cut the ringing synth sound immediately!
+        player.stop();
+        mixer.process_f32(&mut buf, 2);
+        assert_eq!(
+            mixer.active_parts_mask(),
+            0,
+            "Hitting Stop must hard-cut internal synth voices"
+        );
+        let peak_after_stop = buf.iter().fold(0.0_f32, |acc, &s| acc.max(s.abs()));
+        assert_eq!(peak_after_stop, 0.0, "Audio buffer must be completely silent after Stop");
     }
 }
 

@@ -60,6 +60,15 @@ impl SynthSender {
     pub fn sample_rate(&self) -> f32 {
         self.sample_rate
     }
+
+    /// Returns `true` if the audio consumer side of the ringbuffer has been dropped/disconnected.
+    #[inline]
+    pub fn is_disconnected(&self) -> bool {
+        self.producer
+            .lock()
+            .map(|guard| guard.is_abandoned())
+            .unwrap_or(true)
+    }
 }
 
 /// Tab category for the Sound Design & Patch Editor inspector.
@@ -275,6 +284,12 @@ impl SynthEngine {
     #[inline]
     pub fn stream_error_count(&self) -> u64 {
         self.stream_error_count.load(Ordering::Relaxed)
+    }
+
+    /// Returns `true` if the underlying audio callback consumer has disconnected.
+    #[inline]
+    pub fn is_disconnected(&self) -> bool {
+        self.sender.is_disconnected()
     }
 }
 
