@@ -2,15 +2,18 @@
 pub mod actions;
 pub mod clipboard;
 pub mod dialogs;
+pub mod icons;
 pub mod input;
 pub mod panels;
 pub mod synth_editor;
 pub mod theme;
+pub mod widgets;
+pub mod workspace;
 #[cfg(test)]
 mod tests;
 
 use crate::yaml_editor::*;
-use eframe::egui::{self, include_image};
+use eframe::egui;
 
 use crate::mnx::MnxDocument;
 use crate::render;
@@ -151,6 +154,9 @@ pub struct MnxEditorApp {
     pub layout_view_tab: LayoutViewTab,
     pub ensemble_visible_parts: Vec<bool>,
     pub show_yaml_panel: bool,
+    pub(crate) show_notation_palette: bool,
+    pub(crate) inspector_tab: InspectorTab,
+    pub(crate) show_error_drawer: bool,
     pub selected_layout_element_id: Option<String>,
     pub selected_layout_element_ids: std::collections::HashSet<String>,
     pub selected_layout_measures: std::collections::BTreeSet<usize>,
@@ -190,8 +196,17 @@ pub(crate) struct WavExportTask {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViewMode {
+    Setup,
     Continuous,
     Layout,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum InspectorTab {
+    #[default]
+    Yaml,
+    Midi,
+    Grid,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -560,6 +575,9 @@ impl MnxEditorApp {
             layout_view_tab: LayoutViewTab::Ensemble,
             ensemble_visible_parts: vec![true],
             show_yaml_panel: true,
+            show_notation_palette: true,
+            inspector_tab: InspectorTab::Yaml,
+            show_error_drawer: true,
             selected_layout_element_id: None,
             selected_layout_element_ids: std::collections::HashSet::new(),
             selected_layout_measures: std::collections::BTreeSet::new(),
@@ -3953,24 +3971,28 @@ impl eframe::App for MnxEditorApp {
 
         self.handle_keyboard_input(ui, editor_focused, &event_ranges, total_events);
 
-        // 1. Top Menu Bar (Updated with file operations & Duration Toolbar)
+        // 1. Top Studio Header & Transport Bar
         self.render_top_panel(ui, &event_ranges, total_events);
 
-        // 2. Bottom Panel for Errors (only shown if errors exist)
+        // 2. Bottom 24px Status Bar & Collapsible Validation Errors
+        self.render_status_bar(ui, &event_ranges, total_events);
         self.render_error_panel(ui);
 
-        // 3. Right Pane: YAML Text Editor (optional)
+        // 3. Collapsible Left Vertical Notation Palette (Write / Engrave modes)
+        self.render_left_notation_palette(ui);
+
+        // 4. Right Tabbed Inspector Drawer (YAML | MIDI | Grid)
         if self.show_yaml_panel {
             self.render_yaml_panel(ui, text_edit_id, &event_ranges);
         }
 
-        // 4. Left Pane: Render Output
+        // 5. Central Workspace (Setup | Write | Engrave)
         self.render_central_panel(ui);
 
-        // 5. Modal Dialogs (Create Tuplet, Confirm Remove Tuplet)
+        // 6. Modal Dialogs
         self.render_dialogs(ui.ctx());
 
-        // 6. Floating F12 UI Theme Studio
+        // 7. Floating F12 UI Theme Studio
         self.theme.render_theme_studio(ui.ctx());
     }
 }

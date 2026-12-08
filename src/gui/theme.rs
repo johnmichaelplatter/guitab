@@ -10,6 +10,7 @@ use std::time::{Duration, Instant, SystemTime};
 pub const DEFAULT_THEME_FILE: &str = "ui_theme.yaml";
 
 const HOT_RELOAD_POLL_INTERVAL: Duration = Duration::from_millis(250);
+const THEME_TOKENS_DATA_ID: &str = "guitab_active_theme_tokens";
 
 /// RGBA color token serialized in YAML as `#RRGGBB` or `#RRGGBBAA`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,6 +120,15 @@ impl ThemeColor {
         let l2 = other.relative_luminance();
         let (bright, dark) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
         (bright + 0.05) / (dark + 0.05)
+    }
+
+    /// Chooses `dark` on bright backgrounds or `light` on dark backgrounds using luminance.
+    pub fn contrasting_text(self, light: Color32, dark: Color32) -> Color32 {
+        if self.relative_luminance() > 0.36 {
+            dark
+        } else {
+            light
+        }
     }
 }
 
@@ -372,6 +382,10 @@ impl UiThemeTokens {
         visuals.widgets.open.fg_stroke = Stroke::new(1.25, self.text_primary.to_color32());
         visuals.widgets.open.corner_radius = r_md;
 
+        ctx.data_mut(|d| {
+            d.insert_temp(egui::Id::new(THEME_TOKENS_DATA_ID), self.clone());
+        });
+
         ctx.set_theme(if self.dark_mode {
             egui::Theme::Dark
         } else {
@@ -379,6 +393,24 @@ impl UiThemeTokens {
         });
         ctx.global_style_mut(|style| {
             style.visuals = visuals;
+            style.text_styles.insert(
+                egui::TextStyle::Heading,
+                egui::FontId::proportional(17.0),
+            );
+            style
+                .text_styles
+                .insert(egui::TextStyle::Body, egui::FontId::proportional(13.5));
+            style.text_styles.insert(
+                egui::TextStyle::Button,
+                egui::FontId::proportional(13.0),
+            );
+            style
+                .text_styles
+                .insert(egui::TextStyle::Small, egui::FontId::proportional(11.0));
+            style.text_styles.insert(
+                egui::TextStyle::Monospace,
+                egui::FontId::monospace(12.5),
+            );
             style.spacing.button_padding = Vec2::new(
                 self.pill_padding_x.clamp(2.0, 20.0),
                 self.pill_padding_y.clamp(1.0, 14.0),
@@ -389,6 +421,35 @@ impl UiThemeTokens {
             );
             style.spacing.window_margin = Margin::same(12);
         });
+    }
+
+    /// Retrieves the active theme tokens stored in `ctx` (or preset fallback matching `ctx.theme()`).
+    #[allow(dead_code)]
+    pub fn from_ctx(ctx: &egui::Context) -> Self {
+        if let Some(tokens) =
+            ctx.data(|d| d.get_temp::<UiThemeTokens>(egui::Id::new(THEME_TOKENS_DATA_ID)))
+        {
+            return tokens;
+        }
+        match ctx.theme() {
+            egui::Theme::Dark => Self::obsidian_violet(),
+            egui::Theme::Light => Self::editorial_violet(),
+        }
+    }
+
+    /// Retrieves active theme tokens from `ui`, falling back to `ui.visuals().dark_mode` if unset.
+    pub fn from_ui(ui: &egui::Ui) -> Self {
+        if let Some(tokens) =
+            ui.ctx()
+                .data(|d| d.get_temp::<UiThemeTokens>(egui::Id::new(THEME_TOKENS_DATA_ID)))
+        {
+            return tokens;
+        }
+        if ui.visuals().dark_mode {
+            Self::obsidian_violet()
+        } else {
+            Self::editorial_violet()
+        }
     }
 }
 

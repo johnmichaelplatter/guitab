@@ -769,6 +769,7 @@ pub fn draw_tablature(
     let (response, painter) =
         ui.allocate_painter(Vec2::new(total_width, total_height), egui::Sense::click());
     let rect = response.rect;
+    let theme = crate::gui::theme::UiThemeTokens::from_ui(ui);
 
     let first_barline_x = rect.min.x + first_barline_offset;
     let label_x = first_barline_x - label_gap;
@@ -803,7 +804,7 @@ pub fn draw_tablature(
                 egui::Align2::LEFT_CENTER,
                 name,
                 FontId::new(20.0, egui::FontFamily::Proportional),
-                ui.visuals().strong_text_color(),
+                theme.text_primary.to_color32(),
             );
         }
 
@@ -821,7 +822,7 @@ pub fn draw_tablature(
                 egui::Align2::LEFT_CENTER,
                 subtitle,
                 FontId::new(15.0, egui::FontFamily::Proportional),
-                Color32::from_gray(160),
+                theme.text_secondary.to_color32(),
             );
         }
     }
@@ -838,7 +839,7 @@ pub fn draw_tablature(
                 Pos2::new(first_barline_x, y),
                 Pos2::new(rect.max.x - 10.0, y),
             ],
-            Stroke::new(1.0, Color32::from_gray(100)),
+            Stroke::new(1.0, theme.staff_line.to_color32()),
         );
 
         // String name / number label to the left of the opening barline
@@ -848,7 +849,7 @@ pub fn draw_tablature(
             egui::Align2::RIGHT_CENTER,
             label_str,
             font_id.clone(),
-            Color32::from_gray(180),
+            theme.text_secondary.to_color32(),
         );
     }
 
@@ -886,14 +887,21 @@ pub fn draw_tablature(
 
     // ── Opening barline ───────────────────────────────────────────────────────
 
-    let bg_color = ui.visuals().panel_fill;
-    let note_color = ui.visuals().text_color();
-    let highlight_color = if opts.is_grid_input_mode {
-        Color32::from_rgb(255, 110, 110) // Light red for Grid Controller Input Mode
+    let bg_color = theme.fret_halo.to_color32();
+    let note_color = theme.fret_text.to_color32();
+    let highlight_token = if opts.is_grid_input_mode {
+        theme.accent_grid
     } else {
-        Color32::from_rgb(100, 180, 255) // Light blue
+        theme.accent_royal
     };
-    let edit_color = Color32::from_rgb(255, 175, 75); // Light orange
+    let highlight_color = highlight_token.to_color32();
+    let edit_token = theme.accent_edit;
+    let edit_color = edit_token.to_color32();
+    let dark_ink = Color32::from_rgb(18, 16, 26);
+    let light_ink = Color32::from_rgb(248, 246, 255);
+    let highlight_text_color = highlight_token.contrasting_text(light_ink, dark_ink);
+    let edit_text_color = edit_token.contrasting_text(light_ink, dark_ink);
+    let barline_color = theme.barline.to_color32();
 
     let mut current_x = first_barline_x;
 
@@ -909,17 +917,17 @@ pub fn draw_tablature(
                 Pos2::new(current_x, barline_top_y),
                 Pos2::new(current_x, barline_bot_y),
             ],
-            Stroke::new(3.0, Color32::from_gray(150)),
+            Stroke::new(3.0, barline_color),
         );
         painter.line_segment(
             [
                 Pos2::new(current_x + 4.0, barline_top_y),
                 Pos2::new(current_x + 4.0, barline_bot_y),
             ],
-            Stroke::new(1.0, Color32::from_gray(150)),
+            Stroke::new(1.0, barline_color),
         );
-        painter.circle_filled(Pos2::new(current_x + 8.0, mid_y1), 2.0, Color32::from_gray(150));
-        painter.circle_filled(Pos2::new(current_x + 8.0, mid_y2), 2.0, Color32::from_gray(150));
+        painter.circle_filled(Pos2::new(current_x + 8.0, mid_y1), 2.0, barline_color);
+        painter.circle_filled(Pos2::new(current_x + 8.0, mid_y2), 2.0, barline_color);
         current_x += 12.0;
     } else {
         painter.line_segment(
@@ -927,7 +935,7 @@ pub fn draw_tablature(
                 Pos2::new(current_x, barline_top_y),
                 Pos2::new(current_x, barline_bot_y),
             ],
-            Stroke::new(2.0, Color32::from_gray(150)),
+            Stroke::new(2.0, barline_color),
         );
     }
     let mut current_time_sig: Option<TimeSignature> = None;
@@ -1113,22 +1121,22 @@ pub fn draw_tablature(
                                     egui::Pos2::new(start_x, y + 6.0),
                                     egui::Pos2::new(start_x, y),
                                 ],
-                                Stroke::new(1.0, Color32::GRAY),
+                                Stroke::new(1.0, theme.text_muted.to_color32()),
                             );
                             painter.line_segment(
                                 [egui::Pos2::new(start_x, y), egui::Pos2::new(end_x, y)],
-                                Stroke::new(1.0, Color32::GRAY),
+                                Stroke::new(1.0, theme.text_muted.to_color32()),
                             );
                             painter.line_segment(
                                 [egui::Pos2::new(end_x, y), egui::Pos2::new(end_x, y + 6.0)],
-                                Stroke::new(1.0, Color32::GRAY),
+                                Stroke::new(1.0, theme.text_muted.to_color32()),
                             );
                             painter.text(
                                 egui::Pos2::new((start_x + end_x) / 2.0, y - 8.0),
                                 egui::Align2::CENTER_CENTER,
                                 mult.to_string(),
                                 FontId::monospace(11.0),
-                                Color32::GRAY,
+                                theme.text_muted.to_color32(),
                             );
                         }
                         continue;
@@ -1277,12 +1285,15 @@ pub fn draw_tablature(
                                     painter.rect_filled(
                                         total_rect,
                                         3.0,
-                                        egui::Color32::from_rgba_unmultiplied(60, 140, 240, 60),
+                                        theme.selection_column_fill.to_color32(),
                                     );
                                     painter.rect_stroke(
                                         total_rect,
                                         3.0,
-                                        egui::Stroke::new(1.5, egui::Color32::from_rgb(80, 160, 255)),
+                                        egui::Stroke::new(
+                                            1.5,
+                                            theme.selection_box_stroke.to_color32(),
+                                        ),
                                         egui::StrokeKind::Outside,
                                     );
                                 }
@@ -1395,18 +1406,25 @@ pub fn draw_tablature(
 
                 if is_selected {
                     let col_color = if is_editing_fret {
-                        Color32::from_rgba_unmultiplied(255, 175, 75, 35)
+                        theme.accent_edit.with_alpha(45).to_color32()
                     } else if opts.is_grid_input_mode {
-                        Color32::from_rgba_unmultiplied(255, 110, 110, 48)
+                        theme.accent_grid.with_alpha(52).to_color32()
                     } else {
-                        Color32::from_rgba_unmultiplied(100, 180, 255, 35)
+                        theme.selection_column_fill.to_color32()
                     };
                     painter.rect_filled(col_rect, 4.0, col_color);
                     if opts.is_grid_input_mode {
                         painter.rect_stroke(
                             col_rect,
                             4.0,
-                            Stroke::new(1.5, Color32::from_rgb(255, 110, 110)),
+                            Stroke::new(1.5, theme.accent_grid.to_color32()),
+                            egui::StrokeKind::Inside,
+                        );
+                    } else if !is_editing_fret {
+                        painter.rect_stroke(
+                            col_rect,
+                            4.0,
+                            Stroke::new(1.0, theme.selection_box_stroke.with_alpha(150).to_color32()),
                             egui::StrokeKind::Inside,
                         );
                     }
@@ -1696,9 +1714,11 @@ pub fn draw_tablature(
                                 || selected_note_in_event == Some(n_idx));
 
                         let text_color = if is_err {
-                            Color32::RED
-                        } else if is_this_string_editing || is_this_note_selected {
-                            Color32::BLACK
+                            theme.status_error.to_color32()
+                        } else if is_this_string_editing {
+                            edit_text_color
+                        } else if is_this_note_selected {
+                            highlight_text_color
                         } else {
                             note_color
                         };
@@ -1742,9 +1762,9 @@ pub fn draw_tablature(
                         } else if is_selected {
                             // Subtly frame other notes in the selected chord
                             let chord_frame_color = if opts.is_grid_input_mode {
-                                Color32::from_rgba_unmultiplied(255, 110, 110, 90)
+                                theme.accent_grid.with_alpha(95).to_color32()
                             } else {
-                                Color32::from_rgba_unmultiplied(100, 180, 255, 60)
+                                theme.accent_royal.with_alpha(85).to_color32()
                             };
                             painter.rect_filled(text_rect.expand(2.5), 2.0, chord_frame_color);
                         } else {
@@ -1922,9 +1942,11 @@ pub fn draw_tablature(
                                 || selected_note_in_event == Some(*kn_idx));
 
                         let text_color = if is_err {
-                            Color32::RED
-                        } else if is_this_string_editing || is_this_note_selected {
-                            Color32::BLACK
+                            theme.status_error.to_color32()
+                        } else if is_this_string_editing {
+                            edit_text_color
+                        } else if is_this_note_selected {
+                            highlight_text_color
                         } else {
                             note_color
                         };
@@ -1956,9 +1978,9 @@ pub fn draw_tablature(
                             painter.rect_filled(text_rect.expand(3.5), 3.0, highlight_color);
                         } else if is_selected {
                             let chord_frame_color = if opts.is_grid_input_mode {
-                                Color32::from_rgba_unmultiplied(255, 110, 110, 90)
+                                theme.accent_grid.with_alpha(95).to_color32()
                             } else {
-                                Color32::from_rgba_unmultiplied(100, 180, 255, 60)
+                                theme.accent_royal.with_alpha(85).to_color32()
                             };
                             painter.rect_filled(text_rect.expand(2.5), 2.0, chord_frame_color);
                         } else {
@@ -1973,12 +1995,15 @@ pub fn draw_tablature(
                         } else {
                             editing_fret_text.to_string()
                         };
-                        let galley =
-                            painter.layout_no_wrap(display_text, current_font_id.clone(), Color32::BLACK);
+                        let galley = painter.layout_no_wrap(
+                            display_text,
+                            current_font_id.clone(),
+                            edit_text_color,
+                        );
                         let text_rect =
                             Rect::from_center_size(Pos2::new(current_x, y), galley.size());
                         painter.rect_filled(text_rect.expand(3.5), 3.0, edit_color);
-                        painter.galley(text_rect.min, galley, Color32::BLACK);
+                        painter.galley(text_rect.min, galley, edit_text_color);
                     }
                 }
 
@@ -2067,14 +2092,14 @@ pub fn draw_tablature(
                                 Pos2::new(current_x - 4.0, barline_top_y),
                                 Pos2::new(current_x - 4.0, barline_bot_y),
                             ],
-                            Stroke::new(1.0, Color32::from_gray(150)),
+                            Stroke::new(1.0, barline_color),
                         );
                         painter.line_segment(
                             [
                                 Pos2::new(current_x, barline_top_y),
                                 Pos2::new(current_x, barline_bot_y),
                             ],
-                            Stroke::new(1.0, Color32::from_gray(150)),
+                            Stroke::new(1.0, barline_color),
                         );
                         drawn_end_barline = true;
                     } else if b.barline_type == "final" || b.barline_type == "ending" {
@@ -2083,14 +2108,14 @@ pub fn draw_tablature(
                                 Pos2::new(current_x - 3.5, barline_top_y),
                                 Pos2::new(current_x - 3.5, barline_bot_y),
                             ],
-                            Stroke::new(1.0, Color32::from_gray(150)),
+                            Stroke::new(1.0, barline_color),
                         );
                         painter.line_segment(
                             [
                                 Pos2::new(current_x, barline_top_y),
                                 Pos2::new(current_x, barline_bot_y),
                             ],
-                            Stroke::new(3.5, Color32::from_gray(150)),
+                            Stroke::new(3.5, barline_color),
                         );
                         drawn_end_barline = true;
                     }
@@ -2102,21 +2127,21 @@ pub fn draw_tablature(
                     let mid_y1 = staff_mid - string_spacing * 0.5;
                     let mid_y2 = staff_mid + string_spacing * 0.5;
 
-                    painter.circle_filled(Pos2::new(current_x - 10.0, mid_y1), 2.0, Color32::from_gray(150));
-                    painter.circle_filled(Pos2::new(current_x - 10.0, mid_y2), 2.0, Color32::from_gray(150));
+                    painter.circle_filled(Pos2::new(current_x - 10.0, mid_y1), 2.0, barline_color);
+                    painter.circle_filled(Pos2::new(current_x - 10.0, mid_y2), 2.0, barline_color);
                     painter.line_segment(
                         [
                             Pos2::new(current_x - 6.0, barline_top_y),
                             Pos2::new(current_x - 6.0, barline_bot_y),
                         ],
-                        Stroke::new(1.0, Color32::from_gray(150)),
+                        Stroke::new(1.0, barline_color),
                     );
                     painter.line_segment(
                         [
                             Pos2::new(current_x - 2.0, barline_top_y),
                             Pos2::new(current_x - 2.0, barline_bot_y),
                         ],
-                        Stroke::new(3.0, Color32::from_gray(150)),
+                        Stroke::new(3.0, barline_color),
                     );
                     drawn_end_barline = true;
                 }
@@ -2146,17 +2171,17 @@ pub fn draw_tablature(
                         Pos2::new(current_x + 2.0, barline_top_y),
                         Pos2::new(current_x + 2.0, barline_bot_y),
                     ],
-                    Stroke::new(3.0, Color32::from_gray(150)),
+                    Stroke::new(3.0, barline_color),
                 );
                 painter.line_segment(
                     [
                         Pos2::new(current_x + 6.0, barline_top_y),
                         Pos2::new(current_x + 6.0, barline_bot_y),
                     ],
-                    Stroke::new(1.0, Color32::from_gray(150)),
+                    Stroke::new(1.0, barline_color),
                 );
-                painter.circle_filled(Pos2::new(current_x + 10.0, mid_y1), 2.0, Color32::from_gray(150));
-                painter.circle_filled(Pos2::new(current_x + 10.0, mid_y2), 2.0, Color32::from_gray(150));
+                painter.circle_filled(Pos2::new(current_x + 10.0, mid_y1), 2.0, barline_color);
+                painter.circle_filled(Pos2::new(current_x + 10.0, mid_y2), 2.0, barline_color);
             } else {
                 // It was NOT an end repeat. Replace the thin line at current_x with the start repeat.
                 painter.line_segment(
@@ -2164,17 +2189,17 @@ pub fn draw_tablature(
                         Pos2::new(current_x, barline_top_y),
                         Pos2::new(current_x, barline_bot_y),
                     ],
-                    Stroke::new(3.0, Color32::from_gray(150)),
+                    Stroke::new(3.0, barline_color),
                 );
                 painter.line_segment(
                     [
                         Pos2::new(current_x + 4.0, barline_top_y),
                         Pos2::new(current_x + 4.0, barline_bot_y),
                     ],
-                    Stroke::new(1.0, Color32::from_gray(150)),
+                    Stroke::new(1.0, barline_color),
                 );
-                painter.circle_filled(Pos2::new(current_x + 8.0, mid_y1), 2.0, Color32::from_gray(150));
-                painter.circle_filled(Pos2::new(current_x + 8.0, mid_y2), 2.0, Color32::from_gray(150));
+                painter.circle_filled(Pos2::new(current_x + 8.0, mid_y1), 2.0, barline_color);
+                painter.circle_filled(Pos2::new(current_x + 8.0, mid_y2), 2.0, barline_color);
                 drawn_end_barline = true; // prevents the normal thin line from being drawn
             }
         }
@@ -2185,7 +2210,7 @@ pub fn draw_tablature(
                     Pos2::new(current_x, barline_top_y),
                     Pos2::new(current_x, barline_bot_y),
                 ],
-                Stroke::new(1.0, Color32::from_gray(150)),
+                Stroke::new(1.0, barline_color),
             );
         }
 
@@ -2337,7 +2362,7 @@ pub fn draw_tablature(
                         egui::Align2::CENTER_TOP,
                         "l.r.",
                         FontId::proportional(10.0),
-                        Color32::from_gray(160),
+                        theme.text_muted.to_color32(),
                     );
                 }
             }
@@ -2672,10 +2697,14 @@ pub fn draw_tablature(
 
         if lyr.is_editing {
             let display_text = if lyr.text.is_empty() { "|" } else { &lyr.text };
-            let text_galley = painter.layout_no_wrap(display_text.to_string(), font_id.clone(), Color32::WHITE);
+            let text_galley = painter.layout_no_wrap(
+                display_text.to_string(),
+                font_id.clone(),
+                theme.icon_active.to_color32(),
+            );
             let text_rect = Rect::from_center_size(Pos2::new(lyr.x, y), text_galley.size());
-            painter.rect_filled(text_rect.expand(3.0), 3.0, Color32::from_rgb(50, 110, 200));
-            painter.galley(text_rect.min, text_galley, Color32::WHITE);
+            painter.rect_filled(text_rect.expand(3.0), 3.0, theme.accent_royal.to_color32());
+            painter.galley(text_rect.min, text_galley, theme.icon_active.to_color32());
         } else if !clean_text.is_empty() {
             painter.text(
                 Pos2::new(lyr.x, y),
@@ -2793,13 +2822,13 @@ pub fn draw_tablature(
 
     let (btn_stroke, btn_bg) = if is_btn_hovered {
         (
-            Stroke::new(1.8, ui.visuals().strong_text_color()),
-            Color32::from_rgba_unmultiplied(100, 180, 255, 35),
+            Stroke::new(1.8, theme.accent_neon.to_color32()),
+            theme.selection_column_fill.to_color32(),
         )
     } else {
         (
-            Stroke::new(1.0, Color32::from_rgba_unmultiplied(140, 140, 140, 75)),
-            Color32::from_rgba_unmultiplied(150, 150, 150, 10),
+            Stroke::new(1.0, theme.border_subtle.to_color32()),
+            theme.bg_toolbar_group.with_alpha(90).to_color32(),
         )
     };
 

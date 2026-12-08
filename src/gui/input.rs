@@ -951,6 +951,29 @@ impl MnxEditorApp {
                 self.toggle_selected_duration_dot();
             }
 
+            let is_perc_active = self.active_part().is_some_and(|p| p.is_percussion());
+            if !is_perc_active && self.active_dialog == ActiveDialog::None {
+                let shift_t_pressed = ui.input(|i| i.modifiers.shift && i.key_pressed(egui::Key::T));
+                let plain_t_pressed = ui.input(|i| !i.modifiers.shift && i.key_pressed(egui::Key::T));
+                let l_pressed = ui.input(|i| !i.modifiers.shift && i.key_pressed(egui::Key::L));
+                let b_pressed = ui.input(|i| !i.modifiers.shift && i.key_pressed(egui::Key::B));
+                let h_pressed = ui.input(|i| !i.modifiers.any() && i.key_pressed(egui::Key::H));
+
+                if shift_t_pressed {
+                    self.action_add_tie();
+                } else if s_pressed {
+                    self.action_add_slur();
+                } else if plain_t_pressed {
+                    self.action_toggle_tap();
+                } else if l_pressed {
+                    self.action_toggle_slide();
+                } else if b_pressed {
+                    self.action_edit_bend();
+                } else if h_pressed {
+                    self.action_toggle_harmonic();
+                }
+            }
+
             let p_pressed = ui.input(|i| i.key_pressed(egui::Key::P));
             let shift_down = ui.input(|i| i.modifiers.shift);
             let space_pressed = ui.input(|i| i.key_pressed(egui::Key::Space));
