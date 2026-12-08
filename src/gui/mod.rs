@@ -3071,7 +3071,7 @@ impl MnxEditorApp {
         name: String,
         lines: Vec<crate::presets::PercussionLineConfig>,
     ) {
-        let kit = crate::presets::line_configs_to_kit(&lines);
+        let (kit, id_remap) = crate::presets::line_configs_to_kit_with_id_map(&lines);
         self.mutate_doc(|doc| {
             let part = doc.parts.get_mut(part_idx)?;
             let trimmed = name.trim();
@@ -3086,10 +3086,19 @@ impl MnxEditorApp {
             if part.ext.midi_channel.is_none() {
                 part.ext.midi_channel = Some(10);
             }
-            // Remove any kit_notes referencing deleted component IDs
+            // Remap existing kit_notes whose component ID changed (e.g. after renaming a line)
+            // and remove any kit_notes referencing deleted component IDs.
             for ev in part.events_mut() {
                 ev.notes.clear();
-                ev.kit_notes.retain(|kn| kit.contains_key(&kn.kit_component));
+                for kn in &mut ev.kit_notes {
+                    if let Some(new_id) = id_remap.get(&kn.kit_component) {
+                        kn.kit_component = new_id.clone();
+                    }
+                }
+                let mut seen = std::collections::HashSet::new();
+                ev.kit_notes.retain(|kn| {
+                    kit.contains_key(&kn.kit_component) && seen.insert(kn.kit_component.clone())
+                });
                 if ev.kit_notes.is_empty() {
                     ev.rest = Some(crate::mnx::Rest {});
                 }

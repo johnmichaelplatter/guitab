@@ -211,6 +211,44 @@ pub fn save_drum_presets_to_user_config(presets: &[DrumKitPreset]) -> Result<(),
     Ok(())
 }
 
+/// Converts a human-readable percussion instrument name into a clean ASCII `snake_case`
+/// machine-readable MNX `kit` component key (e.g. `"Crash Cymbal"` -> `"crash_cymbal"`,
+/// `"Hi-Hat / Cymbal"` -> `"hi_hat_cymbal"`, `"rideCymbal"` -> `"ride_cymbal"`).
+pub fn to_snake_case_kit_id(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let chars: Vec<char> = input.trim().chars().collect();
+    let mut prev_was_sep = true;
+    let mut prev_was_lower_or_digit = false;
+    let mut prev_was_upper = false;
+
+    for (i, &ch) in chars.iter().enumerate() {
+        if ch.is_ascii_alphanumeric() {
+            let is_upper = ch.is_ascii_uppercase();
+            let next_is_lower = chars.get(i + 1).is_some_and(|n| n.is_ascii_lowercase());
+            if !prev_was_sep
+                && is_upper
+                && (prev_was_lower_or_digit || (prev_was_upper && next_is_lower))
+            {
+                out.push('_');
+            }
+            out.push(ch.to_ascii_lowercase());
+            prev_was_sep = false;
+            prev_was_lower_or_digit = ch.is_ascii_lowercase() || ch.is_ascii_digit();
+            prev_was_upper = is_upper;
+        } else if !prev_was_sep {
+            out.push('_');
+            prev_was_sep = true;
+            prev_was_lower_or_digit = false;
+            prev_was_upper = false;
+        }
+    }
+
+    while out.ends_with('_') {
+        out.pop();
+    }
+    out
+}
+
 impl PercussionLineConfig {
     pub fn new(
         id: &str,
@@ -220,8 +258,14 @@ impl PercussionLineConfig {
         sound: u8,
         symbol_sounds: &[(&str, u8)],
     ) -> Self {
+        let derived_id = to_snake_case_kit_id(name);
+        let final_id = if !derived_id.is_empty() {
+            derived_id
+        } else {
+            to_snake_case_kit_id(id)
+        };
         Self {
-            id: id.to_string(),
+            id: final_id,
             short_name: short_name.to_string(),
             name: name.to_string(),
             default_symbol: default_symbol.to_string(),
@@ -236,18 +280,18 @@ impl PercussionLineConfig {
 
 pub fn default_percussion_line_for_index(line_1_based: u8) -> PercussionLineConfig {
     match line_1_based {
-        1 => PercussionLineConfig::new("crash", "CC", "Crash Cymbal", "x", 49, &[("o", 55), ("c", 52)]),
-        2 => PercussionLineConfig::new("hi-hat", "HH", "Hi-Hat", "x", 42, &[("o", 46), ("p", 44)]),
-        3 => PercussionLineConfig::new("high-tom", "HT", "High Tom", "o", 48, &[("r", 37)]),
-        4 => PercussionLineConfig::new("snare", "SD", "Snare Drum", "o", 38, &[("x", 37), ("r", 37), ("b", 53)]),
-        5 => PercussionLineConfig::new("floor-tom", "FT", "Floor Tom", "o", 43, &[("r", 37)]),
-        6 => PercussionLineConfig::new("kick", "BD", "Kick Drum", "o", 36, &[("x", 44)]),
-        7 => PercussionLineConfig::new("ride", "RD", "Ride Cymbal", "x", 51, &[("b", 53), ("o", 59)]),
-        8 => PercussionLineConfig::new("mid-tom", "MT", "Mid Tom", "o", 47, &[("r", 37)]),
+        1 => PercussionLineConfig::new("crash_cymbal", "CC", "Crash Cymbal", "x", 49, &[("o", 55), ("c", 52)]),
+        2 => PercussionLineConfig::new("hi_hat", "HH", "Hi-Hat", "x", 42, &[("o", 46), ("p", 44)]),
+        3 => PercussionLineConfig::new("high_tom", "HT", "High Tom", "o", 48, &[("r", 37)]),
+        4 => PercussionLineConfig::new("snare_drum", "SD", "Snare Drum", "o", 38, &[("x", 37), ("r", 37), ("b", 53)]),
+        5 => PercussionLineConfig::new("floor_tom", "FT", "Floor Tom", "o", 43, &[("r", 37)]),
+        6 => PercussionLineConfig::new("kick_drum", "BD", "Kick Drum", "o", 36, &[("x", 44)]),
+        7 => PercussionLineConfig::new("ride_cymbal", "RD", "Ride Cymbal", "x", 51, &[("b", 53), ("o", 59)]),
+        8 => PercussionLineConfig::new("mid_tom", "MT", "Mid Tom", "o", 47, &[("r", 37)]),
         9 => PercussionLineConfig::new("cowbell", "CB", "Cowbell", "x", 56, &[]),
         10 => PercussionLineConfig::new("tambourine", "TB", "Tambourine", "x", 54, &[]),
         other => PercussionLineConfig::new(
-            &format!("perc-{}", other),
+            &format!("percussion_{}", other),
             &format!("P{}", other),
             &format!("Percussion {}", other),
             "o",
@@ -313,27 +357,64 @@ pub fn kit_to_line_configs(kit: &BTreeMap<String, KitComponent>) -> Vec<Percussi
         .collect()
 }
 
-pub fn line_configs_to_kit(lines: &[PercussionLineConfig]) -> BTreeMap<String, KitComponent> {
+pub fn normalize_percussion_line_ids(lines: &mut [PercussionLineConfig]) {
+    let mut used_ids = std::collections::HashSet::new();
+    for (idx, cfg) in lines.iter_mut().enumerate() {
+        let line_num = (idx + 1) as u8;
+        let from_name = to_snake_case_kit_id(&cfg.name);
+        let from_id = to_snake_case_kit_id(&cfg.id);
+        let base_id = if !from_name.is_empty() {
+            from_name
+        } else if !from_id.is_empty() {
+            from_id
+        } else {
+            format!("line_{}", line_num)
+        };
+        let mut unique_id = base_id.clone();
+        let mut suffix = 2;
+        while used_ids.contains(&unique_id) {
+            unique_id = format!("{}_{}", base_id, suffix);
+            suffix += 1;
+        }
+        used_ids.insert(unique_id.clone());
+        cfg.id = unique_id;
+    }
+}
+
+pub fn line_configs_to_kit_with_id_map(
+    lines: &[PercussionLineConfig],
+) -> (
+    BTreeMap<String, KitComponent>,
+    std::collections::HashMap<String, String>,
+) {
     let mut kit = BTreeMap::new();
+    let mut id_remap = std::collections::HashMap::new();
     let mut used_ids = std::collections::HashSet::new();
     let total = lines.len() as i32;
 
     for (idx, cfg) in lines.iter().enumerate() {
         let line_num = (idx + 1) as u8;
-        let base_id = if !cfg.id.trim().is_empty() {
-            cfg.id.trim().to_lowercase().replace(' ', "-")
-        } else if !cfg.name.trim().is_empty() {
-            cfg.name.trim().to_lowercase().replace(' ', "-")
+        let from_name = to_snake_case_kit_id(&cfg.name);
+        let from_id = to_snake_case_kit_id(&cfg.id);
+        let base_id = if !from_name.is_empty() {
+            from_name
+        } else if !from_id.is_empty() {
+            from_id
         } else {
-            format!("line-{}", line_num)
+            format!("line_{}", line_num)
         };
         let mut unique_id = base_id.clone();
         let mut suffix = 2;
         while used_ids.contains(&unique_id) {
-            unique_id = format!("{}-{}", base_id, suffix);
+            unique_id = format!("{}_{}", base_id, suffix);
             suffix += 1;
         }
         used_ids.insert(unique_id.clone());
+        if !cfg.id.trim().is_empty() {
+            id_remap
+                .entry(cfg.id.clone())
+                .or_insert_with(|| unique_id.clone());
+        }
 
         let mut sym_map: Vec<(String, u8)> = Vec::new();
         for (sym, note) in &cfg.symbol_sounds {
@@ -374,7 +455,11 @@ pub fn line_configs_to_kit(lines: &[PercussionLineConfig]) -> BTreeMap<String, K
             },
         );
     }
-    kit
+    (kit, id_remap)
+}
+
+pub fn line_configs_to_kit(lines: &[PercussionLineConfig]) -> BTreeMap<String, KitComponent> {
+    line_configs_to_kit_with_id_map(lines).0
 }
 
 pub fn builtin_drum_kit_presets() -> Vec<(String, Vec<PercussionLineConfig>)> {
@@ -386,33 +471,33 @@ pub fn builtin_drum_kit_presets() -> Vec<(String, Vec<PercussionLineConfig>)> {
         (
             "8-Line Full Drum Kit".to_string(),
             vec![
-                PercussionLineConfig::new("crash", "CC", "Crash Cymbal", "x", 49, &[("o", 55), ("c", 52)]),
-                PercussionLineConfig::new("ride", "RD", "Ride Cymbal", "x", 51, &[("b", 53), ("o", 59)]),
-                PercussionLineConfig::new("hi-hat", "HH", "Hi-Hat", "x", 42, &[("o", 46), ("p", 44)]),
-                PercussionLineConfig::new("high-tom", "HT", "High Tom", "o", 50, &[("r", 37)]),
-                PercussionLineConfig::new("mid-tom", "MT", "Mid Tom", "o", 47, &[("r", 37)]),
-                PercussionLineConfig::new("snare", "SD", "Snare Drum", "o", 38, &[("x", 37), ("r", 37), ("b", 53)]),
-                PercussionLineConfig::new("floor-tom", "FT", "Floor Tom", "o", 43, &[("r", 37)]),
-                PercussionLineConfig::new("kick", "BD", "Kick Drum", "o", 36, &[("x", 44)]),
+                PercussionLineConfig::new("crash_cymbal", "CC", "Crash Cymbal", "x", 49, &[("o", 55), ("c", 52)]),
+                PercussionLineConfig::new("ride_cymbal", "RD", "Ride Cymbal", "x", 51, &[("b", 53), ("o", 59)]),
+                PercussionLineConfig::new("hi_hat", "HH", "Hi-Hat", "x", 42, &[("o", 46), ("p", 44)]),
+                PercussionLineConfig::new("high_tom", "HT", "High Tom", "o", 50, &[("r", 37)]),
+                PercussionLineConfig::new("mid_tom", "MT", "Mid Tom", "o", 47, &[("r", 37)]),
+                PercussionLineConfig::new("snare_drum", "SD", "Snare Drum", "o", 38, &[("x", 37), ("r", 37), ("b", 53)]),
+                PercussionLineConfig::new("floor_tom", "FT", "Floor Tom", "o", 43, &[("r", 37)]),
+                PercussionLineConfig::new("kick_drum", "BD", "Kick Drum", "o", 36, &[("x", 44)]),
             ],
         ),
         (
             "5-Line Compact Kit".to_string(),
             vec![
-                PercussionLineConfig::new("hi-hat", "HH", "Hi-Hat / Cymbal", "x", 42, &[("o", 46), ("c", 49), ("b", 53)]),
-                PercussionLineConfig::new("high-tom", "HT", "High Tom", "o", 48, &[("r", 37)]),
-                PercussionLineConfig::new("snare", "SD", "Snare Drum", "o", 38, &[("x", 37), ("r", 37)]),
-                PercussionLineConfig::new("floor-tom", "FT", "Floor Tom", "o", 43, &[("r", 37)]),
-                PercussionLineConfig::new("kick", "BD", "Kick Drum", "o", 36, &[("x", 44)]),
+                PercussionLineConfig::new("hi_hat_cymbal", "HH", "Hi-Hat / Cymbal", "x", 42, &[("o", 46), ("c", 49), ("b", 53)]),
+                PercussionLineConfig::new("high_tom", "HT", "High Tom", "o", 48, &[("r", 37)]),
+                PercussionLineConfig::new("snare_drum", "SD", "Snare Drum", "o", 38, &[("x", 37), ("r", 37)]),
+                PercussionLineConfig::new("floor_tom", "FT", "Floor Tom", "o", 43, &[("r", 37)]),
+                PercussionLineConfig::new("kick_drum", "BD", "Kick Drum", "o", 36, &[("x", 44)]),
             ],
         ),
         (
             "4-Line Minimal / Jazz Kit".to_string(),
             vec![
-                PercussionLineConfig::new("ride", "RD", "Ride Cymbal", "x", 51, &[("b", 53), ("c", 49)]),
-                PercussionLineConfig::new("hi-hat", "HH", "Hi-Hat", "x", 42, &[("o", 46), ("p", 44)]),
-                PercussionLineConfig::new("snare", "SD", "Snare Drum", "o", 38, &[("x", 37), ("r", 37)]),
-                PercussionLineConfig::new("kick", "BD", "Kick Drum", "o", 36, &[]),
+                PercussionLineConfig::new("ride_cymbal", "RD", "Ride Cymbal", "x", 51, &[("b", 53), ("c", 49)]),
+                PercussionLineConfig::new("hi_hat", "HH", "Hi-Hat", "x", 42, &[("o", 46), ("p", 44)]),
+                PercussionLineConfig::new("snare_drum", "SD", "Snare Drum", "o", 38, &[("x", 37), ("r", 37)]),
+                PercussionLineConfig::new("kick_drum", "BD", "Kick Drum", "o", 36, &[]),
             ],
         ),
         (
@@ -421,9 +506,9 @@ pub fn builtin_drum_kit_presets() -> Vec<(String, Vec<PercussionLineConfig>)> {
                 PercussionLineConfig::new("cowbell", "CB", "Cowbell", "x", 56, &[("a", 67), ("l", 68)]),
                 PercussionLineConfig::new("timbales", "TM", "Timbales", "o", 65, &[("l", 66), ("r", 37)]),
                 PercussionLineConfig::new("bongos", "BG", "Bongos", "o", 60, &[("l", 61)]),
-                PercussionLineConfig::new("high-conga", "HC", "High Conga", "o", 63, &[("m", 62)]),
-                PercussionLineConfig::new("low-conga", "LC", "Low Conga", "o", 64, &[]),
-                PercussionLineConfig::new("claves", "CL", "Claves / Maracas", "x", 75, &[("m", 70), ("t", 54)]),
+                PercussionLineConfig::new("high_conga", "HC", "High Conga", "o", 63, &[("m", 62)]),
+                PercussionLineConfig::new("low_conga", "LC", "Low Conga", "o", 64, &[]),
+                PercussionLineConfig::new("claves_maracas", "CL", "Claves / Maracas", "x", 75, &[("m", 70), ("t", 54)]),
             ],
         ),
     ]

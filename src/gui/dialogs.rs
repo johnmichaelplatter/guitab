@@ -2884,9 +2884,11 @@ impl MnxEditorApp {
                             form,
                         };
                     } else {
+                        let mut preset_lines = self.instrument_setup_percussion_lines.clone();
+                        crate::presets::normalize_percussion_line_ids(&mut preset_lines);
                         let preset = crate::presets::DrumKitPreset {
                             name: clean_name,
-                            lines: self.instrument_setup_percussion_lines.clone(),
+                            lines: preset_lines,
                         };
                         let saved_label = preset.display_label();
                         crate::presets::add_or_update_drum_preset(
@@ -2962,9 +2964,11 @@ impl MnxEditorApp {
                                 n.to_string()
                             }
                         });
+                    let mut preset_lines = self.instrument_setup_percussion_lines.clone();
+                    crate::presets::normalize_percussion_line_ids(&mut preset_lines);
                     let preset = crate::presets::DrumKitPreset {
                         name: matched_name,
-                        lines: self.instrument_setup_percussion_lines.clone(),
+                        lines: preset_lines,
                     };
                     if let Ok(yaml) = crate::presets::serialize_drum_preset_to_yaml(&preset) {
                         if let Some(path) = rfd::FileDialog::new()

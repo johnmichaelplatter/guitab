@@ -6742,7 +6742,7 @@ parts:
         let doc = app.parsed_mnx.as_ref().unwrap();
         let ev0 = doc.parts[0].measures[0].sequences[0].flattened_events()[0];
         assert_eq!(ev0.kit_notes.len(), 1);
-        assert_eq!(ev0.kit_notes[0].kit_component, "snare");
+        assert_eq!(ev0.kit_notes[0].kit_component, "snare_drum");
         assert_eq!(ev0.kit_notes[0].ext.symbol, None);
         assert_eq!(
             crate::render::format_kit_note_symbol(&ev0.kit_notes[0], "o"),
@@ -6761,7 +6761,7 @@ parts:
         let doc = app.parsed_mnx.as_ref().unwrap();
         let ev0 = doc.parts[0].measures[0].sequences[0].flattened_events()[0];
         assert_eq!(ev0.kit_notes[0].ext.symbol.as_deref(), Some("b"));
-        let snare_comp = doc.parts[0].kit.as_ref().unwrap().get("snare").unwrap();
+        let snare_comp = doc.parts[0].kit.as_ref().unwrap().get("snare_drum").unwrap();
         assert_eq!(snare_comp.resolve_midi_sound(Some("b")), 53);
 
         // Move to Line 3 (High Tom) and press 'r' -> commits custom symbol 'r' (37) instead of rest!
@@ -6788,10 +6788,10 @@ parts:
         let tom_kn = ev0
             .kit_notes
             .iter()
-            .find(|kn| kn.kit_component == "high-tom")
-            .expect("high-tom hit");
+            .find(|kn| kn.kit_component == "high_tom")
+            .expect("high_tom hit");
         assert_eq!(tom_kn.ext.symbol.as_deref(), Some("r"));
-        let tom_comp = doc.parts[0].kit.as_ref().unwrap().get("high-tom").unwrap();
+        let tom_comp = doc.parts[0].kit.as_ref().unwrap().get("high_tom").unwrap();
         assert_eq!(tom_comp.resolve_midi_sound(Some("r")), 37);
 
         // Move to Line 2 (Hi-Hat) and press 'g' -> ghost note displayed as "(x)"
@@ -6809,8 +6809,8 @@ parts:
         let hh_kn = ev0
             .kit_notes
             .iter()
-            .find(|kn| kn.kit_component == "hi-hat")
-            .expect("hi-hat hit");
+            .find(|kn| kn.kit_component == "hi_hat")
+            .expect("hi_hat hit");
         assert_eq!(
             crate::render::format_kit_note_symbol(hh_kn, "x"),
             "(x)"
@@ -6829,7 +6829,7 @@ parts:
                 .kit
                 .as_ref()
                 .unwrap()
-                .get("snare")
+                .get("snare_drum")
                 .unwrap()
                 .resolve_midi_sound(Some("b")),
             53
@@ -6914,7 +6914,7 @@ parts:
         let doc = app.parsed_mnx.as_ref().unwrap();
         let ev0 = doc.parts[0].measures[0].sequences[0].flattened_events()[0];
         assert_eq!(ev0.kit_notes.len(), 1);
-        assert_eq!(ev0.kit_notes[0].kit_component, "high-tom");
+        assert_eq!(ev0.kit_notes[0].kit_component, "high_tom");
 
         // Render InstrumentSetup dialog in Percussion mode and MIDI/String Channels popup
         let ctx = egui::Context::default();
@@ -7021,9 +7021,9 @@ parts:
         );
         let ev1 = doc.parts[0].measures[0].sequences[0].flattened_events()[0];
         assert_eq!(ev1.kit_notes.len(), 3);
-        let kick_kn = ev1.kit_notes.iter().find(|k| k.kit_component == "kick").unwrap();
-        let hh_kn = ev1.kit_notes.iter().find(|k| k.kit_component == "hi-hat").unwrap();
-        let snare_kn = ev1.kit_notes.iter().find(|k| k.kit_component == "snare").unwrap();
+        let kick_kn = ev1.kit_notes.iter().find(|k| k.kit_component == "kick_drum").unwrap();
+        let hh_kn = ev1.kit_notes.iter().find(|k| k.kit_component == "hi_hat").unwrap();
+        let snare_kn = ev1.kit_notes.iter().find(|k| k.kit_component == "snare_drum").unwrap();
         assert_eq!(kick_kn.ext.symbol.as_deref(), Some("o"));
         assert_eq!(hh_kn.ext.symbol.as_deref(), Some("o")); // col 1 on Hi-Hat -> 1st mapping 'o' (Open Hi-Hat)
         assert_eq!(snare_kn.ext.symbol.as_deref(), Some("b")); // col 2 on Snare -> 2nd mapping 'b'
@@ -7976,6 +7976,102 @@ parts:
             assert_eq!(m1_evs.len(), 1, "Layout Mode Cmd+X must clear Measure 1 in Part {}", p_idx);
             assert!(m1_evs[0].rest.is_some() && !m1_evs[0].has_any_notes());
         }
+        assert!(crate::validate::validate_mnx(doc).is_empty());
+    }
+
+    #[test]
+    fn test_drum_kit_component_keys_use_snake_case_from_user_name_and_remap_notes() {
+        use crate::presets::{
+            kit_to_line_configs, line_configs_to_kit, to_snake_case_kit_id, PercussionLineConfig,
+        };
+
+        assert_eq!(to_snake_case_kit_id("Crash Cymbal"), "crash_cymbal");
+        assert_eq!(to_snake_case_kit_id("Hi-Hat"), "hi_hat");
+        assert_eq!(to_snake_case_kit_id("Hi-Hat / Cymbal"), "hi_hat_cymbal");
+        assert_eq!(to_snake_case_kit_id("rideCymbal"), "ride_cymbal");
+        assert_eq!(to_snake_case_kit_id("  Wood--Block (High)  "), "wood_block_high");
+        assert_eq!(to_snake_case_kit_id("808 Kick"), "808_kick");
+        assert_eq!(to_snake_case_kit_id("!!!"), "");
+
+        // Simulate a user starting from the default line 1 (which historically had id="crash")
+        // and renaming it in Instrument Setup to "Hand Clap" and adding two "Floor Tom" lines.
+        let mut line1 = PercussionLineConfig {
+            id: "crash".to_string(),
+            short_name: "CL".to_string(),
+            name: "Hand Clap".to_string(),
+            default_symbol: "x".to_string(),
+            sound: 39,
+            symbol_sounds: Vec::new(),
+        };
+        let line2 = PercussionLineConfig {
+            id: "crash".to_string(),
+            short_name: "FT".to_string(),
+            name: "Floor Tom".to_string(),
+            default_symbol: "o".to_string(),
+            sound: 43,
+            symbol_sounds: Vec::new(),
+        };
+        let line3 = PercussionLineConfig {
+            id: "crash".to_string(),
+            short_name: "F2".to_string(),
+            name: "Floor Tom".to_string(),
+            default_symbol: "o".to_string(),
+            sound: 41,
+            symbol_sounds: Vec::new(),
+        };
+
+        let kit = line_configs_to_kit(&[line1.clone(), line2, line3]);
+        assert!(!kit.contains_key("crash"), "Stale default id 'crash' must not be used");
+        assert_eq!(kit["hand_clap"].name.as_deref(), Some("Hand Clap"));
+        assert_eq!(kit["floor_tom"].name.as_deref(), Some("Floor Tom"));
+        assert_eq!(kit["floor_tom_2"].name.as_deref(), Some("Floor Tom"));
+
+        // Verify round-trip through kit_to_line_configs preserves exact typed names and snake_case IDs
+        let roundtripped = kit_to_line_configs(&kit);
+        assert_eq!(roundtripped[0].id, "hand_clap");
+        assert_eq!(roundtripped[0].name, "Hand Clap");
+
+        // Verify applying renamed setup to an existing percussion part with legacy "crash" kitNotes
+        // remaps those notes to the new snake_case key instead of dropping them!
+        let legacy_yaml = r#"---
+mnx: { version: 1 }
+global:
+  measures:
+    - time: { count: 4, unit: 4 }
+parts:
+  - name: Clap
+    kit:
+      crash:
+        name: Hand Clap
+        sound: 39
+        _x:
+          line: 1
+          shortName: CL
+          defaultSymbol: x
+    measures:
+      - sequences:
+          - content:
+              - duration: { base: whole }
+                kitNotes:
+                  - kitComponent: crash
+"#;
+        let mut app = MnxEditorApp::default();
+        app.update_yaml(legacy_yaml.trim().to_string());
+        app.process_and_render();
+
+        line1.name = "Djembe Bass".to_string();
+        app.apply_percussion_setup_to_part(0, "Djembe".to_string(), vec![line1]);
+
+        let doc = app.parsed_mnx.as_ref().unwrap();
+        let part = &doc.parts[0];
+        let new_kit = part.kit.as_ref().unwrap();
+        assert!(new_kit.contains_key("djembe_bass"));
+        assert!(!new_kit.contains_key("crash"));
+        assert_eq!(new_kit["djembe_bass"].name.as_deref(), Some("Djembe Bass"));
+
+        let ev0 = part.measures[0].sequences[0].events().next().unwrap();
+        assert_eq!(ev0.kit_notes.len(), 1, "Existing hit must be preserved via ID remapping");
+        assert_eq!(ev0.kit_notes[0].kit_component, "djembe_bass");
         assert!(crate::validate::validate_mnx(doc).is_empty());
     }
 }
