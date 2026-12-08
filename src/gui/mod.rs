@@ -169,6 +169,18 @@ pub struct MnxEditorApp {
     pub(crate) use_external_midi: bool,
     pub(crate) synth_engine: Option<crate::synth::SynthEngine>,
     pub(crate) synth_lab: crate::synth::SynthTestLabState,
+    pub(crate) last_wav_export_options: crate::wav_export::WavExportOptions,
+    pub(crate) wav_export_task: Option<WavExportTask>,
+}
+
+pub(crate) struct WavExportTask {
+    pub target_path: std::path::PathBuf,
+    pub progress_permille: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    pub cancel_flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub result: std::sync::Arc<
+        std::sync::Mutex<Option<Result<crate::wav_export::WavExportSummary, String>>>,
+    >,
+    pub handle: Option<std::thread::JoinHandle<()>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -383,6 +395,12 @@ pub enum ActiveDialog {
         font_size: f32,
         has_existing: bool,
     },
+    ExportWav {
+        sample_rate: u32,
+        bit_depth: crate::wav_export::WavBitDepth,
+        normalize_peak: bool,
+        max_tail_seconds: f32,
+    },
 }
 
 impl Default for MnxEditorApp {
@@ -555,6 +573,8 @@ impl MnxEditorApp {
             use_external_midi: true,
             synth_engine: None,
             synth_lab: crate::synth::SynthTestLabState::default(),
+            last_wav_export_options: crate::wav_export::WavExportOptions::default(),
+            wav_export_task: None,
         };
 
         let conn_arc = app.midi_player.connections_arc();
@@ -3310,6 +3330,152 @@ impl MnxEditorApp {
         }
     }
 
+    pub(crate) fn open_wav_export_dialog(&mut self) {
+        if self.wav_export_task.is_some() {
+            return;
+        }
+        let opts = &self.last_wav_export_options;
+        self.active_dialog = ActiveDialog::ExportWav {
+            sample_rate: opts.sample_rate,
+            bit_depth: opts.bit_depth,
+            normalize_peak: opts.normalize_peak_db.is_some(),
+            max_tail_seconds: opts.max_tail_seconds,
+        };
+    }
+
+    pub(crate) fn start_wav_export_with_options(
+        &mut self,
+        opts: crate::wav_export::WavExportOptions,
+    ) -> bool {
+        self.last_wav_export_options = opts.clone();
+        if self.wav_export_task.is_some() {
+            return false;
+        }
+        let Some(doc) = self.parsed_mnx.clone() else {
+            self.validation_errors = vec!["No valid document loaded to export as WAV.".to_string()];
+            return false;
+        };
+        if doc.parts.is_empty() {
+            self.validation_errors = vec!["No instrument parts available to export.".to_string()];
+            return false;
+        }
+
+        let default_name = self
+            .current_file_path
+            .as_ref()
+            .and_then(|p| p.file_stem())
+            .and_then(|s| s.to_str())
+            .map(|stem| format!("{}.wav", stem))
+            .unwrap_or_else(|| "score.wav".to_string());
+
+        let Some(mut path) = rfd::FileDialog::new()
+            .add_filter("WAV Audio", &["wav"])
+            .set_file_name(&default_name)
+            .save_file()
+        else {
+            return false;
+        };
+
+        if path.extension().and_then(|e| e.to_str()) != Some("wav") {
+            path.set_extension("wav");
+        }
+
+        let part_presets: Vec<crate::synth::SynthPreset> = (0..doc.parts.len())
+            .map(|i| self.get_part_synth_preset(i))
+            .collect();
+
+        self.launch_wav_export_task(doc, part_presets, path, opts);
+        true
+    }
+
+    pub(crate) fn launch_wav_export_task(
+        &mut self,
+        doc: MnxDocument,
+        part_presets: Vec<crate::synth::SynthPreset>,
+        path: std::path::PathBuf,
+        opts: crate::wav_export::WavExportOptions,
+    ) {
+        let progress_permille = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let cancel_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let result_arc = std::sync::Arc::new(std::sync::Mutex::new(None));
+
+        let prog_bg = std::sync::Arc::clone(&progress_permille);
+        let cancel_bg = std::sync::Arc::clone(&cancel_flag);
+        let res_bg = std::sync::Arc::clone(&result_arc);
+        let path_bg = path.clone();
+
+        let handle = std::thread::spawn(move || {
+            let res = crate::wav_export::export_score_to_wav(
+                &doc,
+                &part_presets,
+                &path_bg,
+                &opts,
+                Some(&prog_bg),
+                Some(&cancel_bg),
+            );
+            if let Ok(mut guard) = res_bg.lock() {
+                *guard = Some(res);
+            }
+        });
+
+        self.wav_export_task = Some(WavExportTask {
+            target_path: path,
+            progress_permille,
+            cancel_flag,
+            result: result_arc,
+            handle: Some(handle),
+        });
+    }
+
+    pub(crate) fn poll_wav_export_task(&mut self, ctx: &egui::Context) {
+        let finished_res = if let Some(task) = &self.wav_export_task {
+            let maybe = task
+                .result
+                .lock()
+                .ok()
+                .and_then(|mut guard| guard.take());
+            if maybe.is_none() {
+                ctx.request_repaint_after(std::time::Duration::from_millis(33));
+            }
+            maybe
+        } else {
+            None
+        };
+
+        if let Some(res) = finished_res {
+            if let Some(mut task) = self.wav_export_task.take() {
+                if let Some(h) = task.handle.take() {
+                    let _ = h.join();
+                }
+            }
+            match res {
+                Ok(summary) => {
+                    let fname = summary
+                        .path
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("score.wav");
+                    let sr_khz = (summary.sample_rate as f64) / 1000.0;
+                    self.midi_status_msg = Some(format!(
+                        "Exported {} ({:.1} kHz, {}, {:.1}s)",
+                        fname,
+                        sr_khz,
+                        summary.bit_depth.short_label(),
+                        summary.duration_secs
+                    ));
+                }
+                Err(e) => {
+                    if e == "WAV export cancelled." {
+                        self.midi_status_msg = Some("WAV export cancelled.".to_string());
+                    } else {
+                        self.validation_errors = vec![format!("Failed to export WAV file: {}", e)];
+                        self.midi_status_msg = Some(format!("WAV export error: {}", e));
+                    }
+                }
+            }
+        }
+    }
+
     pub(crate) fn open_text_marking_dialog(&mut self, event_idx: usize) {
         let mut text_buf = String::new();
         let mut bold = false;
@@ -3445,6 +3611,8 @@ impl eframe::App for MnxEditorApp {
         } else if was_grid_mode && !self.grid_input.is_grid_input_mode && self.interactive_gesture_active {
             self.end_interactive_gesture();
         }
+
+        self.poll_wav_export_task(ui.ctx());
 
         let event_ranges = std::sync::Arc::clone(&self.cached_event_ranges);
         let total_events = self.active_part_event_count();

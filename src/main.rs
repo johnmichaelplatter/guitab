@@ -15,6 +15,7 @@ mod render;
 pub mod synth;
 pub mod tuning_table;
 mod validate;
+pub mod wav_export;
 pub mod yaml_editor;
 
 use eframe::egui;

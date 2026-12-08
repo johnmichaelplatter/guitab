@@ -92,6 +92,10 @@ impl MnxEditorApp {
                             self.export_mnx_file();
                             ui.close();
                         }
+                        if ui.button("WAV...").clicked() {
+                            self.open_wav_export_dialog();
+                            ui.close();
+                        }
                     });
                 });
 

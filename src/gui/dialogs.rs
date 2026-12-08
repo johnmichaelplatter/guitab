@@ -209,6 +209,7 @@ impl MnxEditorApp {
                 event_idx: usize,
                 marking: Option<crate::mnx::TextMarking>,
             },
+            StartWavExport(crate::wav_export::WavExportOptions),
         }
 
         let mut close_dialog = false;
@@ -2351,6 +2352,109 @@ impl MnxEditorApp {
                         });
                     });
             }
+            ActiveDialog::ExportWav {
+                sample_rate,
+                bit_depth,
+                normalize_peak,
+                max_tail_seconds,
+            } => {
+                let part_count = self
+                    .parsed_mnx
+                    .as_ref()
+                    .map(|d| d.parts.len())
+                    .unwrap_or(1)
+                    .max(1);
+                let enter_pressed = ctx.input(|i| i.key_pressed(egui::Key::Enter));
+                let esc_pressed = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+
+                egui::Window::new("Export WAV Audio")
+                    .collapsible(false)
+                    .resizable(false)
+                    .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                    .default_width(360.0)
+                    .show(ctx, |ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Renders all {} instrument {} through the internal synthesizer with natural end-of-piece ring-out.",
+                                part_count,
+                                if part_count == 1 { "part" } else { "parts" }
+                            ))
+                            .weak(),
+                        );
+                        ui.separator();
+
+                        egui::Grid::new("wav_export_settings_grid")
+                            .num_columns(2)
+                            .spacing([12.0, 8.0])
+                            .show(ui, |ui| {
+                                ui.label("Sample Rate:");
+                                egui::ComboBox::from_id_salt("wav_export_sample_rate")
+                                    .selected_text(format!("{:.1} kHz", *sample_rate as f64 / 1000.0))
+                                    .width(190.0)
+                                    .show_ui(ui, |ui| {
+                                        for &sr in &crate::wav_export::SUPPORTED_SAMPLE_RATES {
+                                            ui.selectable_value(
+                                                sample_rate,
+                                                sr,
+                                                format!("{:.1} kHz ({} Hz)", sr as f64 / 1000.0, sr),
+                                            );
+                                        }
+                                    });
+                                ui.end_row();
+
+                                ui.label("Bit Depth:");
+                                egui::ComboBox::from_id_salt("wav_export_bit_depth")
+                                    .selected_text(bit_depth.label())
+                                    .width(190.0)
+                                    .show_ui(ui, |ui| {
+                                        for &bd in &crate::wav_export::WavBitDepth::ALL {
+                                            ui.selectable_value(bit_depth, bd, bd.label());
+                                        }
+                                    });
+                                ui.end_row();
+
+                                ui.label("Max Ring-Out Tail:");
+                                ui.add(
+                                    egui::DragValue::new(max_tail_seconds)
+                                        .range(1.0..=20.0)
+                                        .speed(0.2)
+                                        .suffix(" s"),
+                                )
+                                .on_hover_text(
+                                    "Stops automatically as soon as all ringing strings, drums, and cymbals decay to silence.",
+                                );
+                                ui.end_row();
+                            });
+
+                        ui.checkbox(
+                            normalize_peak,
+                            "Peak normalize output to -1.0 dBFS",
+                        );
+
+                        ui.separator();
+                        ui.horizontal(|ui| {
+                            if ui.button("Export WAV...").clicked() || enter_pressed {
+                                let opts = crate::wav_export::WavExportOptions {
+                                    sample_rate: *sample_rate,
+                                    bit_depth: *bit_depth,
+                                    normalize_peak_db: if *normalize_peak {
+                                        Some(-1.0)
+                                    } else {
+                                        None
+                                    },
+                                    max_tail_seconds: *max_tail_seconds,
+                                    ..Default::default()
+                                };
+                                apply_action = Some(DialogAction::StartWavExport(opts));
+                                close_dialog = true;
+                            }
+                            if ui.button("Cancel").clicked() || esc_pressed {
+                                close_dialog = true;
+                            }
+                        });
+                    });
+            }
         }
 
         if let Some((ev, line, text, l_type, ext)) = lyric_action {
@@ -3164,7 +3268,51 @@ impl MnxEditorApp {
                         }
                     });
                 }
+                DialogAction::StartWavExport(opts) => {
+                    self.start_wav_export_with_options(opts);
+                }
             }
+        }
+
+        if let Some(task) = &self.wav_export_task {
+            let frac = (task
+                .progress_permille
+                .load(std::sync::atomic::Ordering::Relaxed) as f32)
+                / 1000.0;
+            let file_label = task
+                .target_path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("score.wav")
+                .to_string();
+            let cancel_flag = std::sync::Arc::clone(&task.cancel_flag);
+            let is_cancelling = cancel_flag.load(std::sync::atomic::Ordering::Relaxed);
+
+            egui::Window::new("Exporting WAV Audio")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                .default_width(320.0)
+                .show(ctx, |ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+                    ui.label(format!("Rendering {}...", file_label));
+                    ui.add(
+                        egui::ProgressBar::new(frac.clamp(0.0, 1.0))
+                            .show_percentage()
+                            .animate(true),
+                    );
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(!is_cancelling, egui::Button::new("Cancel"))
+                            .clicked()
+                        {
+                            cancel_flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                        }
+                        if is_cancelling {
+                            ui.label("Cancelling...");
+                        }
+                    });
+                });
         }
 
         self.render_synth_lab_window(ctx);

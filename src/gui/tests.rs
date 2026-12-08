@@ -8146,5 +8146,79 @@ parts:
         drop(mixer);
         assert!(app.synth_engine.as_ref().unwrap().is_disconnected());
     }
+
+    #[test]
+    fn test_wav_export_settings_dialog_and_background_task_flow() {
+        let mut app = MnxEditorApp::default();
+        app.open_wav_export_dialog();
+        assert!(matches!(
+            app.active_dialog,
+            ActiveDialog::ExportWav {
+                sample_rate: 48_000,
+                bit_depth: crate::wav_export::WavBitDepth::Pcm16,
+                normalize_peak: false,
+                ..
+            }
+        ));
+
+        // Render settings modal headlessly
+        let ctx = egui::Context::default();
+        crate::setup_custom_fonts(&ctx);
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.render_dialogs(ui.ctx());
+        });
+        out.textures_delta.clear();
+
+        // Launch background WAV export task to a temporary file
+        let tmp_path = std::env::temp_dir().join(format!(
+            "guitab_wav_export_test_{}.wav",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&tmp_path);
+
+        let doc = app.parsed_mnx.clone().unwrap();
+        let presets: Vec<_> = (0..doc.parts.len())
+            .map(|i| app.get_part_synth_preset(i))
+            .collect();
+        let opts = crate::wav_export::WavExportOptions {
+            sample_rate: 44_100,
+            bit_depth: crate::wav_export::WavBitDepth::Pcm24,
+            default_bpm: 240.0,
+            max_tail_seconds: 1.0,
+            lead_in_ms: 5,
+            normalize_peak_db: Some(-1.0),
+        };
+        app.active_dialog = ActiveDialog::None;
+        app.launch_wav_export_task(doc, presets, tmp_path.clone(), opts);
+        assert!(app.wav_export_task.is_some());
+
+        // Render progress modal and poll until completion
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while app.wav_export_task.is_some() && std::time::Instant::now() < deadline {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                app.poll_wav_export_task(ui.ctx());
+                app.render_dialogs(ui.ctx());
+            });
+            out.textures_delta.clear();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+
+        assert!(app.wav_export_task.is_none(), "Background WAV export should finish");
+        let bytes = std::fs::read(&tmp_path).expect("Exported WAV file must exist on disk");
+        let _ = std::fs::remove_file(&tmp_path);
+
+        assert!(bytes.len() > 44);
+        assert_eq!(&bytes[0..4], b"RIFF");
+        assert_eq!(&bytes[8..12], b"WAVE");
+        assert_eq!(u32::from_le_bytes(bytes[24..28].try_into().unwrap()), 44_100);
+        assert_eq!(u16::from_le_bytes([bytes[34], bytes[35]]), 24);
+        assert!(
+            app.midi_status_msg
+                .as_deref()
+                .is_some_and(|m| m.starts_with("Exported ")),
+            "Expected export status message, got {:?}",
+            app.midi_status_msg
+        );
+    }
 }
 
