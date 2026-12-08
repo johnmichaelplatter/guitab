@@ -5,6 +5,7 @@ pub mod dialogs;
 pub mod input;
 pub mod panels;
 pub mod synth_editor;
+pub mod theme;
 #[cfg(test)]
 mod tests;
 
@@ -172,6 +173,7 @@ pub struct MnxEditorApp {
     pub(crate) sync_test_target: Option<(usize, usize)>,
     pub(crate) synth_engine: Option<crate::synth::SynthEngine>,
     pub(crate) synth_lab: crate::synth::SynthTestLabState,
+    pub(crate) theme: theme::ThemeManager,
     pub(crate) last_wav_export_options: crate::wav_export::WavExportOptions,
     pub(crate) wav_export_task: Option<WavExportTask>,
 }
@@ -577,6 +579,7 @@ impl MnxEditorApp {
             sync_test_target: None,
             synth_engine: None,
             synth_lab: crate::synth::SynthTestLabState::default(),
+            theme: theme::ThemeManager::new(),
             last_wav_export_options: crate::wav_export::WavExportOptions::default(),
             wav_export_task: None,
         };
@@ -3850,6 +3853,12 @@ impl eframe::App for MnxEditorApp {
             self.duration_textures = Some(DurationTextures::load(ui.ctx()));
         }
 
+        if ui.input(|i| i.key_pressed(egui::Key::F12)) {
+            self.theme.studio_open = !self.theme.studio_open;
+        }
+        self.theme.poll_hot_reload(ui.ctx());
+        self.theme.apply_if_needed(ui.ctx());
+
         // Synchronize MIDI playback progress with the score selection bar
         let is_midi_playing = self.midi_player.is_playing();
         if is_midi_playing {
@@ -3960,5 +3969,8 @@ impl eframe::App for MnxEditorApp {
 
         // 5. Modal Dialogs (Create Tuplet, Confirm Remove Tuplet)
         self.render_dialogs(ui.ctx());
+
+        // 6. Floating F12 UI Theme Studio
+        self.theme.render_theme_studio(ui.ctx());
     }
 }

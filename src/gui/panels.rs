@@ -258,14 +258,38 @@ impl MnxEditorApp {
 
                     ui.separator();
 
-                    let is_dark = ui.visuals().dark_mode;
+                    let active_preset = self.theme.preset;
                     ui.menu_button("Theme", |ui| {
-                        if ui.selectable_label(is_dark, "Dark Mode").clicked() {
-                            ui.ctx().set_visuals(egui::Visuals::dark());
+                        if ui
+                            .selectable_label(
+                                active_preset == crate::gui::theme::UiThemePreset::ObsidianViolet,
+                                "Obsidian Violet (Dark)",
+                            )
+                            .clicked()
+                        {
+                            self.theme
+                                .set_preset(crate::gui::theme::UiThemePreset::ObsidianViolet);
+                            self.theme.apply_if_needed(ui.ctx());
                             ui.close();
                         }
-                        if ui.selectable_label(!is_dark, "Light Mode").clicked() {
-                            ui.ctx().set_visuals(egui::Visuals::light());
+                        if ui
+                            .selectable_label(
+                                active_preset == crate::gui::theme::UiThemePreset::EditorialViolet,
+                                "Editorial Violet (Light)",
+                            )
+                            .clicked()
+                        {
+                            self.theme
+                                .set_preset(crate::gui::theme::UiThemePreset::EditorialViolet);
+                            self.theme.apply_if_needed(ui.ctx());
+                            ui.close();
+                        }
+                        ui.separator();
+                        if ui
+                            .selectable_label(self.theme.studio_open, "Theme Studio (F12)")
+                            .clicked()
+                        {
+                            self.theme.studio_open = !self.theme.studio_open;
                             ui.close();
                         }
                     });
