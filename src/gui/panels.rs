@@ -1518,6 +1518,7 @@ impl MnxEditorApp {
                 ui.separator();
 
                 // 5. String-to-Channel Mappings button with Popup (Per-Instrument MIDI/String Channels)
+                let mut sc_closed_this_frame = false;
                 let sc_btn = egui::Button::new("MIDI/String Channels  ")
                     .selected(self.show_string_channels_popup);
                 let sc_btn_resp = ui.add(sc_btn);
@@ -1527,6 +1528,9 @@ impl MnxEditorApp {
                     if self.show_string_channels_popup {
                         self.show_grid_controllers_popup = false;
                         self.string_channel_dialog_part_idx = self.selected_part_idx;
+                    } else {
+                        self.stop_sync_test();
+                        sc_closed_this_frame = true;
                     }
                 }
 
@@ -1540,7 +1544,7 @@ impl MnxEditorApp {
                         .fixed_pos(sc_popup_pos)
                         .show(ui.ctx(), |ui| {
                             egui::Frame::popup(ui.style()).show(ui, |ui| {
-                                ui.set_min_width(320.0);
+                                ui.set_min_width(340.0);
                                 let mut dialog_p_idx = self
                                     .string_channel_dialog_part_idx
                                     .min(num_parts.saturating_sub(1));
@@ -1577,6 +1581,9 @@ impl MnxEditorApp {
                                                 }
                                             });
                                         if let Some(new_p) = newly_selected_p {
+                                            if new_p != dialog_p_idx {
+                                                self.stop_sync_test();
+                                            }
                                             self.string_channel_dialog_part_idx = new_p;
                                             self.select_part(new_p);
                                             dialog_p_idx = new_p;
@@ -1591,29 +1598,34 @@ impl MnxEditorApp {
                                 }
 
                                 ui.add_space(2.0);
-                                ui.horizontal(|ui| {
-                                    ui.label(egui::RichText::new("Audio Routing:").strong());
-                                    if ui
-                                        .checkbox(&mut self.use_internal_synth, "Internal Synth")
-                                        .on_hover_text("Play through built-in microtonal physical-modeling synth")
-                                        .clicked()
-                                    {
-                                        if self.use_internal_synth {
-                                            let _ = self.ensure_synth_engine();
-                                        }
-                                        self.sync_live_play_config();
-                                    }
-                                    if ui
-                                        .checkbox(&mut self.use_external_midi, "External MIDI")
-                                        .on_hover_text("Send MIDI to external device")
-                                        .clicked()
-                                    {
-                                        self.sync_live_play_config();
-                                    }
-                                });
-                                ui.separator();
-
                                 ui.push_id(dialog_p_idx, |ui| {
+                                    let mut part_internal =
+                                        self.is_part_internal_synth_enabled(dialog_p_idx);
+                                    let mut part_external =
+                                        self.is_part_external_midi_enabled(dialog_p_idx);
+                                    ui.horizontal(|ui| {
+                                        ui.label(egui::RichText::new("Audio Routing:").strong());
+                                        if ui
+                                            .checkbox(&mut part_internal, "Internal Synth")
+                                            .on_hover_text(
+                                                "Play this instrument through the built-in microtonal synthesizer (saved per-instrument)",
+                                            )
+                                            .changed()
+                                        {
+                                            self.set_part_internal_synth(dialog_p_idx, part_internal);
+                                        }
+                                        if ui
+                                            .checkbox(&mut part_external, "External MIDI")
+                                            .on_hover_text(
+                                                "Send this instrument to the selected external MIDI port (saved per-instrument)",
+                                            )
+                                            .changed()
+                                        {
+                                            self.set_part_external_midi(dialog_p_idx, part_external);
+                                        }
+                                    });
+                                    ui.separator();
+
                                     let current_port_id = self.get_part_midi_port(dialog_p_idx);
 
                                 // 1. Per-instrument MIDI Out Device selector + refresh button
@@ -1664,6 +1676,74 @@ impl MnxEditorApp {
                                         }
                                     }
                                 });
+
+                                // 1b. Per-MIDI-port Latency Sync Offset + Live Sync Test pulse
+                                if let Some(port_id) = current_port_id {
+                                    let mut offset_ms = self.get_midi_port_sync_offset_ms(port_id);
+                                    let is_testing = self.midi_player.is_sync_testing()
+                                        && self.sync_test_target == Some((dialog_p_idx, port_id));
+                                    ui.horizontal(|ui| {
+                                        ui.label("MIDI Sync:");
+                                        if ui
+                                            .add(
+                                                egui::DragValue::new(&mut offset_ms)
+                                                    .range(
+                                                        crate::midi::MIN_MIDI_SYNC_OFFSET_MS
+                                                            ..=crate::midi::MAX_MIDI_SYNC_OFFSET_MS,
+                                                    )
+                                                    .speed(0.5)
+                                                    .custom_formatter(|v, _| {
+                                                        let iv = v.round() as i32;
+                                                        if iv > 0 {
+                                                            format!("+{} ms", iv)
+                                                        } else {
+                                                            format!("{} ms", iv)
+                                                        }
+                                                    }),
+                                            )
+                                            .on_hover_text(
+                                                "Per-MIDI-port latency compensation (saved on this computer).\n\
+                                                 +ms: External MIDI sounds late (e.g. IAC -> softsynth) — fires MIDI earlier.\n\
+                                                 -ms: External MIDI sounds early (e.g. hardware synth) — delays MIDI.",
+                                            )
+                                            .changed()
+                                        {
+                                            self.set_midi_port_sync_offset_ms(port_id, offset_ms);
+                                        }
+                                        if offset_ms != 0
+                                            && ui
+                                                .small_button("0")
+                                                .on_hover_text("Reset sync offset to 0 ms")
+                                                .clicked()
+                                        {
+                                            self.set_midi_port_sync_offset_ms(port_id, 0);
+                                        }
+                                        let test_btn = if is_testing {
+                                            egui::Button::new(
+                                                egui::RichText::new("■ Stop Test")
+                                                    .color(Color32::BLACK)
+                                                    .strong(),
+                                            )
+                                            .fill(Color32::from_rgb(240, 190, 90))
+                                        } else {
+                                            egui::Button::new("♪ Sync Test")
+                                        };
+                                        if ui
+                                            .add(test_btn)
+                                            .on_hover_text(
+                                                "Loop a 120 BPM pulse to both Internal Synth and this MIDI port.\n\
+                                                 Adjust the ms offset by ear until the two attacks lock into one hit.",
+                                            )
+                                            .clicked()
+                                        {
+                                            if is_testing {
+                                                self.stop_sync_test();
+                                            } else {
+                                                self.start_sync_test_for_part(dialog_p_idx);
+                                            }
+                                        }
+                                    });
+                                }
 
                                 let is_perc_part = self
                                     .parsed_mnx
@@ -1979,6 +2059,8 @@ impl MnxEditorApp {
 
                     if close_sc_dropdown {
                         self.show_string_channels_popup = false;
+                        self.stop_sync_test();
+                        sc_closed_this_frame = true;
                     }
                 }
 
@@ -1993,6 +2075,7 @@ impl MnxEditorApp {
                     self.show_grid_controllers_popup = !self.show_grid_controllers_popup;
                     if self.show_grid_controllers_popup {
                         self.show_string_channels_popup = false;
+                        self.stop_sync_test();
                     }
                 }
 
@@ -2282,24 +2365,31 @@ impl MnxEditorApp {
 
                     ui.separator();
                     ui.label(egui::RichText::new("Audio:").size(11.5).strong());
+                    let routing_summary = self.active_part_audio_routing_summary();
+                    let is_muted = routing_summary == "Muted";
+                    let summary_text = if is_muted {
+                        egui::RichText::new(routing_summary)
+                            .size(11.5)
+                            .color(Color32::from_rgb(230, 120, 120))
+                    } else {
+                        egui::RichText::new(routing_summary).size(11.5)
+                    };
                     if ui
-                        .selectable_label(self.use_internal_synth, "Internal Synth")
-                        .on_hover_text("Play via built-in microtonal physical-modeling synthesizer")
+                        .selectable_label(self.show_string_channels_popup, summary_text)
+                        .on_hover_text(
+                            "Active instrument audio routing (click to configure per-instrument routing & MIDI latency sync)",
+                        )
                         .clicked()
                     {
-                        self.use_internal_synth = !self.use_internal_synth;
-                        if self.use_internal_synth {
-                            let _ = self.ensure_synth_engine();
+                        if !sc_closed_this_frame {
+                            self.show_string_channels_popup = !self.show_string_channels_popup;
+                            if self.show_string_channels_popup {
+                                self.show_grid_controllers_popup = false;
+                                self.string_channel_dialog_part_idx = self.selected_part_idx;
+                            } else {
+                                self.stop_sync_test();
+                            }
                         }
-                        self.sync_live_play_config();
-                    }
-                    if ui
-                        .selectable_label(self.use_external_midi, "External MIDI")
-                        .on_hover_text("Send MIDI to connected external hardware or virtual MIDI devices")
-                        .clicked()
-                    {
-                        self.use_external_midi = !self.use_external_midi;
-                        self.sync_live_play_config();
                     }
 
                     ui.separator();

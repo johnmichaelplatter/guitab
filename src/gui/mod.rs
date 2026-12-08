@@ -92,6 +92,8 @@ pub struct PartRuntimeState {
     pub string_channel_map: std::collections::HashMap<u8, u8>,
     pub mpe_mode: Option<bool>,
     pub pitch_bend_range: Option<u8>,
+    pub internal_synth: Option<bool>,
+    pub external_midi: Option<bool>,
     pub synth_preset: Option<crate::synth::SynthPreset>,
 }
 
@@ -165,8 +167,9 @@ pub struct MnxEditorApp {
     pub(crate) active_grid_synth_notes:
         std::collections::HashMap<u8, Vec<(i32, f64, f32)>>,
     pub(crate) last_synced_part_idx: Option<usize>,
-    pub(crate) use_internal_synth: bool,
-    pub(crate) use_external_midi: bool,
+    pub(crate) audio_sync_config: crate::midi::AudioSyncConfig,
+    pub(crate) sync_test_live_offset_ms: std::sync::Arc<std::sync::atomic::AtomicI32>,
+    pub(crate) sync_test_target: Option<(usize, usize)>,
     pub(crate) synth_engine: Option<crate::synth::SynthEngine>,
     pub(crate) synth_lab: crate::synth::SynthTestLabState,
     pub(crate) last_wav_export_options: crate::wav_export::WavExportOptions,
@@ -569,8 +572,9 @@ impl MnxEditorApp {
             active_grid_live_notes: std::collections::HashMap::new(),
             active_grid_synth_notes: std::collections::HashMap::new(),
             last_synced_part_idx: None,
-            use_internal_synth: true,
-            use_external_midi: true,
+            audio_sync_config: crate::midi::AudioSyncConfig::load_default(),
+            sync_test_live_offset_ms: std::sync::Arc::new(std::sync::atomic::AtomicI32::new(0)),
+            sync_test_target: None,
             synth_engine: None,
             synth_lab: crate::synth::SynthTestLabState::default(),
             last_wav_export_options: crate::wav_export::WavExportOptions::default(),
@@ -1129,56 +1133,50 @@ impl MnxEditorApp {
         start_from_selected: bool,
         current_part_only: bool,
     ) {
-        if !self.use_internal_synth && (!self.use_external_midi || self.midi_ports.is_empty()) {
-            self.midi_status_msg = Some("No audio output enabled. Enable Internal Synth or connect a MIDI output device.".to_string());
+        self.sync_test_target = None;
+
+        let Some(doc) = self.parsed_mnx.clone() else {
+            self.midi_status_msg = Some("No valid document parsed to play.".to_string());
             return;
-        }
-
-        if self.use_internal_synth {
-            let _ = self.ensure_synth_engine();
-            self.sync_all_parts_to_synth_engine();
-        }
-        let synth_tx = if self.use_internal_synth {
-            self.synth_engine.as_ref().map(|e| e.sender())
-        } else {
-            None
         };
-        self.midi_player.set_synth_routing(
-            synth_tx,
-            self.use_external_midi && !self.midi_ports.is_empty(),
-        );
 
-        if let Some(doc) = &self.parsed_mnx {
+        let has_midi_ports = !self.midi_ports.is_empty();
+        let mut part_configs = Vec::with_capacity(doc.parts.len());
+        let mut port_channel_cursor: std::collections::HashMap<usize, u8> =
+            std::collections::HashMap::new();
 
-            let mut part_configs = Vec::with_capacity(doc.parts.len());
-            let mut port_channel_cursor: std::collections::HashMap<usize, u8> =
-                std::collections::HashMap::new();
+        for (p_idx, part) in doc.parts.iter().enumerate() {
+            let port_idx = self.get_part_midi_port(p_idx).unwrap_or(0);
+            let use_internal = self.is_part_internal_synth_enabled(p_idx);
+            let use_external = self.is_part_external_midi_enabled(p_idx) && has_midi_ports;
+            let sync_offset_ms = self.get_midi_port_sync_offset_ms(port_idx);
 
-            for (p_idx, part) in doc.parts.iter().enumerate() {
-                let port_idx = self.get_part_midi_port(p_idx).unwrap_or(0);
-
-                if part.is_percussion() {
-                    if current_part_only && p_idx != self.selected_part_idx {
-                        continue;
-                    }
-                    let perc_ch = part.percussion_midi_channel().saturating_sub(1).min(15);
-                    part_configs.push(crate::midi::PartMidiConfig {
-                        part_idx: p_idx,
-                        port_index: port_idx,
-                        pitch_bend_range: 2,
-                        string_to_channel: std::collections::HashMap::new(),
-                        is_mpe: false,
-                        is_percussion: true,
-                        percussion_channel: midly::num::u4::from(perc_ch),
-                    });
+            if part.is_percussion() {
+                if current_part_only && p_idx != self.selected_part_idx {
                     continue;
                 }
+                let perc_ch = part.percussion_midi_channel().saturating_sub(1).min(15);
+                part_configs.push(crate::midi::PartMidiConfig {
+                    part_idx: p_idx,
+                    port_index: port_idx,
+                    pitch_bend_range: 2,
+                    string_to_channel: std::collections::HashMap::new(),
+                    is_mpe: false,
+                    is_percussion: true,
+                    percussion_channel: midly::num::u4::from(perc_ch),
+                    use_internal_synth: use_internal,
+                    use_external_midi: use_external,
+                    midi_sync_offset_ms: sync_offset_ms,
+                });
+                continue;
+            }
 
-                let num_strings = part.num_strings() as u8;
-                let base_offset = *port_channel_cursor.entry(port_idx).or_insert(0);
-                let mut string_to_channel = std::collections::HashMap::new();
+            let num_strings = part.num_strings() as u8;
+            let base_offset = *port_channel_cursor.entry(port_idx).or_insert(0);
+            let mut string_to_channel = std::collections::HashMap::new();
 
-                let custom_map = if p_idx == self.selected_part_idx && !self.string_channel_map.is_empty() {
+            let custom_map =
+                if p_idx == self.selected_part_idx && !self.string_channel_map.is_empty() {
                     Some(&self.string_channel_map)
                 } else {
                     self.part_runtime(p_idx)
@@ -1186,114 +1184,145 @@ impl MnxEditorApp {
                         .filter(|m| !m.is_empty())
                 };
 
-                let is_mpe = self.is_part_mpe_mode(p_idx);
-                let pb_range = self.get_part_pitch_bend_range(p_idx);
+            let is_mpe = self.is_part_mpe_mode(p_idx);
+            let pb_range = self.get_part_pitch_bend_range(p_idx);
 
-                for s in 1..=num_strings {
-                    let default_ch = if is_mpe {
-                        ((base_offset + s - 1) % 15) + 2
-                    } else {
-                        ((base_offset + s - 1) % 16) + 1
-                    };
-                    let ch_1_based = custom_map
-                        .and_then(|m| m.get(&s).copied())
-                        .unwrap_or(default_ch);
-                    let ch_0_based = (ch_1_based.saturating_sub(1)) % 16;
-                    string_to_channel.insert(s, midly::num::u4::from(ch_0_based));
-                }
-
-                if let Some(cursor) = port_channel_cursor.get_mut(&port_idx) {
-                    *cursor = cursor.saturating_add(num_strings);
-                }
-
-                if current_part_only && p_idx != self.selected_part_idx {
-                    continue;
-                }
-
-                part_configs.push(crate::midi::PartMidiConfig {
-                    part_idx: p_idx,
-                    port_index: port_idx,
-                    pitch_bend_range: pb_range,
-                    string_to_channel,
-                    is_mpe,
-                    is_percussion: false,
-                    percussion_channel: midly::num::u4::from(9),
-                });
+            for s in 1..=num_strings {
+                let default_ch = if is_mpe {
+                    ((base_offset + s - 1) % 15) + 2
+                } else {
+                    ((base_offset + s - 1) % 16) + 1
+                };
+                let ch_1_based = custom_map
+                    .and_then(|m| m.get(&s).copied())
+                    .unwrap_or(default_ch);
+                let ch_0_based = (ch_1_based.saturating_sub(1)) % 16;
+                string_to_channel.insert(s, midly::num::u4::from(ch_0_based));
             }
 
-            if part_configs.is_empty() {
-                self.midi_status_msg = Some("No instrument parts available for playback.".to_string());
-                return;
+            if let Some(cursor) = port_channel_cursor.get_mut(&port_idx) {
+                *cursor = cursor.saturating_add(num_strings);
             }
 
-            let start_event = if start_from_selected {
-                self.selected_event_idx
-            } else {
-                Some(0)
-            };
-
-            let primary_port = part_configs.first().map(|c| c.port_index).unwrap_or(0);
-            let solo_prefix = if current_part_only {
-                let pname = doc
-                    .parts
-                    .get(self.selected_part_idx)
-                    .map(|p| p.display_name(self.selected_part_idx))
-                    .unwrap_or_else(|| format!("Part {}", self.selected_part_idx + 1));
-                format!(" ({} only)", pname)
-            } else {
-                String::new()
-            };
-            let port_name = if self.use_external_midi && !self.midi_ports.is_empty() {
-                self.midi_ports
-                    .iter()
-                    .find(|p| p.id == primary_port)
-                    .map(|p| p.name.as_str())
-                    .unwrap_or("MIDI device")
-            } else {
-                ""
-            };
-            let out_desc = match (self.use_internal_synth, self.use_external_midi && !self.midi_ports.is_empty()) {
-                (true, true) => format!("Internal Synth + {}", port_name),
-                (true, false) => "Internal Synth".to_string(),
-                (false, true) => port_name.to_string(),
-                (false, false) => "Silent".to_string(),
-            };
-            match self.midi_player.play_multi_part(
-                doc,
-                part_configs,
-                120.0,
-                midly::num::u15::from(480),
-                self.selected_part_idx,
-                start_event,
-            ) {
-                Ok(_) => {
-                    let mode_str = if self.is_part_mpe_mode(self.selected_part_idx) { " (MPE)" } else { "" };
-                    if let Some(start_idx) = start_event {
-                        if start_idx > 0 {
-                            self.midi_status_msg = Some(format!(
-                                "Playing{} from note {}{} via {}",
-                                solo_prefix,
-                                start_idx + 1,
-                                mode_str,
-                                out_desc
-                            ));
-                        } else {
-                            self.midi_status_msg = Some(format!(
-                                "Playing{} from start{} via {}",
-                                solo_prefix, mode_str, out_desc
-                            ));
-                        }
-                    } else {
-                        self.midi_status_msg =
-                            Some(format!("Playing{}{} via {}", solo_prefix, mode_str, out_desc));
-                    }
-                }
-                Err(e) => {
-                    self.midi_status_msg = Some(format!("Playback error: {}", e));
-                }
+            if current_part_only && p_idx != self.selected_part_idx {
+                continue;
             }
+
+            part_configs.push(crate::midi::PartMidiConfig {
+                part_idx: p_idx,
+                port_index: port_idx,
+                pitch_bend_range: pb_range,
+                string_to_channel,
+                is_mpe,
+                is_percussion: false,
+                percussion_channel: midly::num::u4::from(9),
+                use_internal_synth: use_internal,
+                use_external_midi: use_external,
+                midi_sync_offset_ms: sync_offset_ms,
+            });
+        }
+
+        if part_configs.is_empty() {
+            self.midi_status_msg = Some("No instrument parts available for playback.".to_string());
+            return;
+        }
+
+        let any_internal = part_configs.iter().any(|c| c.use_internal_synth);
+        let any_external = part_configs.iter().any(|c| c.use_external_midi);
+        if !any_internal && !any_external {
+            self.midi_status_msg = Some(
+                "No audio output enabled for playback. Enable Internal Synth or External MIDI in MIDI/String Channels."
+                    .to_string(),
+            );
+            return;
+        }
+
+        if any_internal {
+            let _ = self.ensure_synth_engine();
+            self.sync_all_parts_to_synth_engine();
+        }
+        let synth_tx = if any_internal {
+            self.synth_engine.as_ref().map(|e| e.sender())
         } else {
-            self.midi_status_msg = Some("No valid document parsed to play.".to_string());
+            None
+        };
+        self.midi_player.set_synth_routing(synth_tx, any_external);
+
+        let start_event = if start_from_selected {
+            self.selected_event_idx
+        } else {
+            Some(0)
+        };
+
+        let primary_port = part_configs
+            .iter()
+            .find(|c| c.use_external_midi)
+            .map(|c| c.port_index)
+            .unwrap_or(0);
+        let solo_prefix = if current_part_only {
+            let pname = doc
+                .parts
+                .get(self.selected_part_idx)
+                .map(|p| p.display_name(self.selected_part_idx))
+                .unwrap_or_else(|| format!("Part {}", self.selected_part_idx + 1));
+            format!(" ({} only)", pname)
+        } else {
+            String::new()
+        };
+        let port_name = if any_external {
+            self.midi_ports
+                .iter()
+                .find(|p| p.id == primary_port)
+                .map(|p| p.name.as_str())
+                .unwrap_or("MIDI device")
+        } else {
+            ""
+        };
+        let out_desc = match (any_internal, any_external) {
+            (true, true) => format!("Internal Synth + {}", port_name),
+            (true, false) => "Internal Synth".to_string(),
+            (false, true) => port_name.to_string(),
+            (false, false) => "Silent".to_string(),
+        };
+        match self.midi_player.play_multi_part(
+            &doc,
+            part_configs,
+            120.0,
+            midly::num::u15::from(480),
+            self.selected_part_idx,
+            start_event,
+        ) {
+            Ok(_) => {
+                let mode_str = if self.is_part_mpe_mode(self.selected_part_idx) {
+                    " (MPE)"
+                } else {
+                    ""
+                };
+                if let Some(start_idx) = start_event {
+                    if start_idx > 0 {
+                        self.midi_status_msg = Some(format!(
+                            "Playing{} from note {}{} via {}",
+                            solo_prefix,
+                            start_idx + 1,
+                            mode_str,
+                            out_desc
+                        ));
+                    } else {
+                        self.midi_status_msg = Some(format!(
+                            "Playing{} from start{} via {}",
+                            solo_prefix, mode_str, out_desc
+                        ));
+                    }
+                } else {
+                    self.midi_status_msg = Some(format!(
+                        "Playing{}{} via {}",
+                        solo_prefix, mode_str, out_desc
+                    ));
+                }
+            }
+            Err(e) => {
+                self.midi_status_msg = Some(format!("Playback error: {}", e));
+            }
         }
     }
 
@@ -1685,10 +1714,9 @@ impl MnxEditorApp {
                     let tx = eng.sender();
                     self.synth_engine = Some(eng);
                     self.sync_all_parts_to_synth_engine();
-                    self.midi_player.set_synth_routing(
-                        if self.use_internal_synth { Some(tx) } else { None },
-                        self.use_external_midi && !self.midi_ports.is_empty(),
-                    );
+                    let any_external =
+                        self.any_part_external_midi_enabled() && !self.midi_ports.is_empty();
+                    self.midi_player.set_synth_routing(Some(tx), any_external);
                     self.live_play_dirty = true;
                 }
                 Err(e) => {
@@ -1700,12 +1728,18 @@ impl MnxEditorApp {
     }
 
     pub fn preview_selected_sound(&mut self) {
-        if self.use_internal_synth || self.synth_lab.route_score_preview {
+        let part_internal = self.is_part_internal_synth_enabled(self.selected_part_idx)
+            || self.synth_lab.route_score_preview;
+        let part_external = self.is_part_external_midi_enabled(self.selected_part_idx)
+            && !self.midi_ports.is_empty();
+
+        if part_internal {
             let _ = self.ensure_synth_engine();
         }
-        // If full-score playback is currently running, stop and join its thread BEFORE
+        // If full-score playback or Sync Test is currently running, stop and join its thread BEFORE
         // triggering the new preview note so its shutdown AllNotesOff cannot cancel our preview.
-        if self.midi_player.is_playing() {
+        if self.midi_player.is_playing() || self.midi_player.is_sync_testing() {
+            self.sync_test_target = None;
             self.midi_player.stop();
         }
 
@@ -1753,7 +1787,8 @@ impl MnxEditorApp {
                     event.kit_notes.iter().collect()
                 };
             let mut notes_to_play = Vec::new();
-            let mut synth_drums = Vec::new();
+            let mut synth_cmds = Vec::new();
+            let active_p = self.selected_part_idx as u8;
             for kn in target_kns {
                 let comp = part.kit.as_ref().and_then(|k| k.get(&kn.kit_component));
                 let midi_note = kn
@@ -1769,7 +1804,13 @@ impl MnxEditorApp {
                 } else {
                     100
                 };
-                synth_drums.push((midi_note, (vel as f32 / 127.0).clamp(0.05, 1.0)));
+                if synth_cmds.is_empty() {
+                    synth_cmds.push(crate::synth::SynthCommand::SetActivePart(active_p));
+                }
+                synth_cmds.push(crate::synth::SynthCommand::TriggerDrum {
+                    gm_drum_note: midi_note,
+                    velocity: (vel as f32 / 127.0).clamp(0.05, 1.0),
+                });
                 notes_to_play.push(crate::midi::NotePreview {
                     channel: perc_ch,
                     key: midly::num::u7::from(midi_note),
@@ -1777,32 +1818,18 @@ impl MnxEditorApp {
                     velocity: midly::num::u7::from(vel),
                 });
             }
-            if self.use_internal_synth || self.synth_lab.route_score_preview {
-                let active_p = self.selected_part_idx as u8;
-                if let Some(eng) = self.ensure_synth_engine() {
-                    eng.send(crate::synth::SynthCommand::SetActivePart(active_p));
-                    for (gm_drum_note, velocity) in synth_drums {
-                        eng.send(crate::synth::SynthCommand::TriggerDrum {
-                            gm_drum_note,
-                            velocity,
-                        });
-                    }
-                }
-            }
-            if self.use_external_midi {
-                if let Some(port_idx) = port_idx_opt {
-                    if !notes_to_play.is_empty() {
-                        let _ = self.midi_player.play_preview(
-                            notes_to_play,
-                            port_idx,
-                            250,
-                            false,
-                            1,
-                            2,
-                        );
-                    }
-                }
-            }
+
+            self.dispatch_preview_pair(
+                part_internal,
+                part_external,
+                port_idx_opt,
+                synth_cmds,
+                notes_to_play,
+                250,
+                false,
+                1,
+                2,
+            );
             return;
         }
 
@@ -1875,40 +1902,112 @@ impl MnxEditorApp {
             }
         }
 
-        if self.use_internal_synth || self.synth_lab.route_score_preview {
+        let num_strings = part.num_strings() as u8;
+        let mut synth_cmds = Vec::new();
+        if part_internal && !synth_notes.is_empty() {
             let active_p = self.selected_part_idx as u8;
             let part_preset = self.get_part_synth_preset(self.selected_part_idx);
             let pluck_pos = part_preset.string_params.pluck_pos;
             let palm_mute = self.synth_lab.palm_mute;
             let velocity = self.synth_lab.velocity;
-            if let Some(eng) = self.synth_engine.as_mut() {
-                eng.send(crate::synth::SynthCommand::SetActivePart(active_p));
-                for (string_idx, freq_hz) in synth_notes {
-                    eng.send(crate::synth::SynthCommand::TriggerString {
-                        string_idx,
-                        freq_hz,
-                        velocity,
-                        pluck_pos,
-                        palm_mute,
-                        harmonic_node: None,
-                    });
-                }
+            synth_cmds.push(crate::synth::SynthCommand::SetActivePart(active_p));
+            for (string_idx, freq_hz) in synth_notes {
+                synth_cmds.push(crate::synth::SynthCommand::TriggerString {
+                    string_idx,
+                    freq_hz,
+                    velocity,
+                    pluck_pos,
+                    palm_mute,
+                    harmonic_node: None,
+                });
             }
         }
 
-        if self.use_external_midi {
-            if let Some(port_idx) = port_idx_opt {
-                if !notes_to_play.is_empty() {
-                    let num_strings = part.num_strings() as u8;
-                    let _ = self.midi_player.play_preview(
-                        notes_to_play,
-                        port_idx,
-                        400,
-                        is_mpe,
-                        num_strings,
-                        pb_range,
-                    );
+        self.dispatch_preview_pair(
+            part_internal,
+            part_external,
+            port_idx_opt,
+            synth_cmds,
+            notes_to_play,
+            400,
+            is_mpe,
+            num_strings,
+            pb_range,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_preview_pair(
+        &mut self,
+        part_internal: bool,
+        part_external: bool,
+        port_idx_opt: Option<usize>,
+        synth_cmds: Vec<crate::synth::SynthCommand>,
+        notes_to_play: Vec<crate::midi::NotePreview>,
+        duration_ms: u64,
+        is_mpe: bool,
+        member_channels: u8,
+        pb_range: u8,
+    ) {
+        let external_ready = part_external && port_idx_opt.is_some() && !notes_to_play.is_empty();
+        let internal_ready = part_internal && !synth_cmds.is_empty();
+
+        if internal_ready && external_ready {
+            let port_idx = port_idx_opt.unwrap();
+            let offset_ms = self.get_midi_port_sync_offset_ms(port_idx);
+            let synth_tx = self.synth_engine.as_ref().map(|e| e.sender());
+            self.midi_player.set_synth_routing(synth_tx, true);
+
+            if offset_ms > 0 {
+                // External MIDI lags behind Internal Synth: fire MIDI now and delay Synth by offset_ms.
+                let _ = self.midi_player.play_preview_with_sync(
+                    notes_to_play,
+                    port_idx,
+                    duration_ms,
+                    is_mpe,
+                    member_channels,
+                    pb_range,
+                    offset_ms,
+                    synth_cmds,
+                );
+            } else {
+                // Internal Synth fires immediately; MIDI fires immediately (0) or after |offset_ms| (< 0).
+                if let Some(eng) = self.synth_engine.as_mut() {
+                    for cmd in synth_cmds {
+                        eng.send(cmd);
+                    }
                 }
+                let _ = self.midi_player.play_preview_with_sync(
+                    notes_to_play,
+                    port_idx,
+                    duration_ms,
+                    is_mpe,
+                    member_channels,
+                    pb_range,
+                    offset_ms,
+                    Vec::new(),
+                );
+            }
+            return;
+        }
+
+        if internal_ready {
+            if let Some(eng) = self.synth_engine.as_mut() {
+                for cmd in synth_cmds {
+                    eng.send(cmd);
+                }
+            }
+        }
+        if external_ready {
+            if let Some(port_idx) = port_idx_opt {
+                let _ = self.midi_player.play_preview(
+                    notes_to_play,
+                    port_idx,
+                    duration_ms,
+                    is_mpe,
+                    member_channels,
+                    pb_range,
+                );
             }
         }
     }
@@ -1916,7 +2015,13 @@ impl MnxEditorApp {
     /// Synchronizes the active instrument's tuning, frequency table, MIDI port, and percussion line mappings
     /// to the background `GridLivePlayState` for immediate, low-latency background grid controller playback.
     pub fn sync_live_play_config(&mut self) {
-        let port_idx = self.get_part_midi_port(self.selected_part_idx);
+        let part_internal = self.is_part_internal_synth_enabled(self.selected_part_idx);
+        let part_external = self.is_part_external_midi_enabled(self.selected_part_idx);
+        let port_idx = if part_external {
+            self.get_part_midi_port(self.selected_part_idx)
+        } else {
+            None
+        };
         let is_mpe = self.is_part_mpe_mode(self.selected_part_idx);
         let pb_range = self.get_part_pitch_bend_range(self.selected_part_idx);
         let part_opt = self.active_part().cloned();
@@ -1945,7 +2050,7 @@ impl MnxEditorApp {
             None
         };
 
-        let synth_tx = if self.use_internal_synth {
+        let synth_tx = if part_internal {
             self.ensure_synth_engine().map(|e| e.sender())
         } else {
             None
@@ -1993,7 +2098,9 @@ impl MnxEditorApp {
         &mut self,
         events: Vec<crate::grid_input::GridLivePlayEvent>,
     ) {
-        if self.use_internal_synth {
+        let part_internal = self.is_part_internal_synth_enabled(self.selected_part_idx);
+        let part_external = self.is_part_external_midi_enabled(self.selected_part_idx);
+        if part_internal {
             let _ = self.ensure_synth_engine();
         }
 
@@ -2033,7 +2140,7 @@ impl MnxEditorApp {
                     if let Some(midi_note) = midi_note_opt {
                         let key = midly::num::u7::from(midi_note);
                         let vel = midly::num::u7::from(ev.velocity.clamp(1, 127));
-                        if self.use_internal_synth {
+                        if part_internal {
                             if let Some(eng) = self.synth_engine.as_mut() {
                                 eng.send(crate::synth::SynthCommand::TriggerDrum {
                                     gm_drum_note: midi_note,
@@ -2041,7 +2148,7 @@ impl MnxEditorApp {
                                 });
                             }
                         }
-                        if self.use_external_midi {
+                        if part_external {
                             if let Some(port_idx) = port_idx_opt {
                                 let _ = self.midi_player.send_live_note_on(
                                     port_idx,
@@ -2061,14 +2168,14 @@ impl MnxEditorApp {
                 } else if let Some((ch, key)) =
                     self.active_grid_live_notes.remove(&(ev.string, ev.fret))
                 {
-                    if self.use_external_midi {
+                    if part_external {
                         if let Some(port_idx) = port_idx_opt {
                             let _ = self.midi_player.send_live_note_off(port_idx, ch, key);
                         }
                     }
                 } else if let Some(midi_note) = midi_note_opt {
                     let key = midly::num::u7::from(midi_note);
-                    if self.use_external_midi {
+                    if part_external {
                         if let Some(port_idx) = port_idx_opt {
                             let _ = self.midi_player.send_live_note_off(port_idx, channel, key);
                         }
@@ -2096,7 +2203,7 @@ impl MnxEditorApp {
             let channel = midly::num::u4::from(ch_0_based);
 
             if ev.is_note_on {
-                if self.use_internal_synth {
+                if part_internal {
                     if let Some(hz) = freq_table.string_fret_to_frequency_hz(part, ev.string, ev.fret) {
                         let vel_f32 = (ev.velocity as f32 / 127.0).clamp(0.05, 1.0);
                         let stack = self.active_grid_synth_notes.entry(ev.string).or_default();
@@ -2115,7 +2222,7 @@ impl MnxEditorApp {
                         }
                     }
                 }
-                if self.use_external_midi {
+                if part_external {
                     if let Some(midi_note_frac) =
                         freq_table.string_fret_to_midi_note_number(part, ev.string, ev.fret)
                     {
@@ -2145,7 +2252,7 @@ impl MnxEditorApp {
                     }
                 }
             } else {
-                if self.use_internal_synth {
+                if part_internal {
                     let mut should_mute = true;
                     let mut fallback_note = None;
 
@@ -2186,7 +2293,7 @@ impl MnxEditorApp {
                         }
                     }
                 }
-                if self.use_external_midi {
+                if part_external {
                     if let Some((ch, key)) = self.active_grid_live_notes.remove(&(ev.string, ev.fret)) {
                         if let Some(port_idx) = port_idx_opt {
                             let _ = self.midi_player.send_live_note_off(port_idx, ch, key);
@@ -2449,6 +2556,224 @@ impl MnxEditorApp {
         if part_idx == self.selected_part_idx {
             self.selected_midi_port = Some(port_id);
             self.live_play_dirty = true;
+        }
+        if let Some((test_part, test_port)) = self.sync_test_target {
+            if test_part == part_idx && test_port != port_id {
+                self.start_sync_test_for_part(part_idx);
+            }
+        }
+    }
+
+    pub fn is_part_internal_synth_enabled(&self, part_idx: usize) -> bool {
+        if let Some(part) = self.parsed_mnx.as_ref().and_then(|d| d.parts.get(part_idx)) {
+            return part.use_internal_synth();
+        }
+        self.part_runtime(part_idx)
+            .and_then(|rt| rt.internal_synth)
+            .unwrap_or(true)
+    }
+
+    pub fn is_part_external_midi_enabled(&self, part_idx: usize) -> bool {
+        if let Some(part) = self.parsed_mnx.as_ref().and_then(|d| d.parts.get(part_idx)) {
+            return part.use_external_midi();
+        }
+        self.part_runtime(part_idx)
+            .and_then(|rt| rt.external_midi)
+            .unwrap_or(false)
+    }
+
+    pub fn set_part_internal_synth(&mut self, part_idx: usize, enabled: bool) {
+        self.part_runtime_mut(part_idx).internal_synth = Some(enabled);
+        self.mutate_doc(|doc| {
+            let part = doc.parts.get_mut(part_idx)?;
+            part.ext.internal_synth = if enabled { None } else { Some(false) };
+            Some(())
+        });
+        if enabled {
+            let _ = self.ensure_synth_engine();
+        }
+        self.live_play_dirty = true;
+        self.sync_live_play_config();
+    }
+
+    pub fn set_part_external_midi(&mut self, part_idx: usize, enabled: bool) {
+        self.part_runtime_mut(part_idx).external_midi = Some(enabled);
+        self.mutate_doc(|doc| {
+            let part = doc.parts.get_mut(part_idx)?;
+            part.ext.external_midi = if enabled { Some(true) } else { None };
+            Some(())
+        });
+        self.live_play_dirty = true;
+        self.sync_live_play_config();
+    }
+
+    pub fn any_part_external_midi_enabled(&self) -> bool {
+        let count = self
+            .parsed_mnx
+            .as_ref()
+            .map(|d| d.parts.len())
+            .unwrap_or(self.parts_runtime.len())
+            .max(1);
+        (0..count).any(|i| self.is_part_external_midi_enabled(i))
+    }
+
+    pub fn midi_port_name_by_id(&self, port_id: usize) -> Option<&str> {
+        self.midi_ports
+            .iter()
+            .find(|p| p.id == port_id)
+            .map(|p| p.name.as_str())
+    }
+
+    pub fn get_midi_port_sync_offset_ms(&self, port_id: usize) -> i32 {
+        self.midi_port_name_by_id(port_id)
+            .map(|name| self.audio_sync_config.offset_ms_for_port(name))
+            .unwrap_or(0)
+    }
+
+    pub fn set_midi_port_sync_offset_ms(&mut self, port_id: usize, offset_ms: i32) {
+        let clamped = offset_ms.clamp(
+            crate::midi::MIN_MIDI_SYNC_OFFSET_MS,
+            crate::midi::MAX_MIDI_SYNC_OFFSET_MS,
+        );
+        if let Some(name) = self.midi_port_name_by_id(port_id).map(|s| s.to_string()) {
+            self.audio_sync_config
+                .set_offset_ms_for_port(&name, clamped);
+            let _ = self.audio_sync_config.save_default();
+        }
+        if let Some((_, test_port)) = self.sync_test_target {
+            if test_port == port_id {
+                self.sync_test_live_offset_ms
+                    .store(clamped, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// Formats a concise bottom-bar summary of the active instrument's audio routing.
+    pub fn active_part_audio_routing_summary(&self) -> String {
+        let p_idx = self.selected_part_idx;
+        let internal = self.is_part_internal_synth_enabled(p_idx);
+        let external = self.is_part_external_midi_enabled(p_idx);
+        let port_label = self
+            .get_part_midi_port(p_idx)
+            .and_then(|pid| self.midi_port_name_by_id(pid))
+            .unwrap_or("No MIDI");
+
+        match (internal, external) {
+            (true, false) => "Internal".to_string(),
+            (false, true) => {
+                let offset = self
+                    .get_part_midi_port(p_idx)
+                    .map(|pid| self.get_midi_port_sync_offset_ms(pid))
+                    .unwrap_or(0);
+                if offset != 0 {
+                    format!("MIDI: {} ({:+}ms)", port_label, offset)
+                } else {
+                    format!("MIDI: {}", port_label)
+                }
+            }
+            (true, true) => {
+                let offset = self
+                    .get_part_midi_port(p_idx)
+                    .map(|pid| self.get_midi_port_sync_offset_ms(pid))
+                    .unwrap_or(0);
+                if offset != 0 {
+                    format!("Internal + MIDI ({:+}ms)", offset)
+                } else {
+                    "Internal + MIDI".to_string()
+                }
+            }
+            (false, false) => "Muted".to_string(),
+        }
+    }
+
+    pub fn start_sync_test_for_part(&mut self, part_idx: usize) {
+        let Some(port_id) = self.get_part_midi_port(part_idx) else {
+            self.midi_status_msg =
+                Some("Connect a MIDI output device to run Sync Test.".to_string());
+            return;
+        };
+        let _ = self.ensure_synth_engine();
+        self.sync_all_parts_to_synth_engine();
+        let synth_tx = self.synth_engine.as_ref().map(|e| e.sender());
+        self.midi_player.set_synth_routing(synth_tx, true);
+
+        let offset_ms = self.get_midi_port_sync_offset_ms(port_id);
+        self.sync_test_live_offset_ms
+            .store(offset_ms, std::sync::atomic::Ordering::Relaxed);
+
+        let part_opt = self
+            .parsed_mnx
+            .as_ref()
+            .and_then(|d| d.parts.get(part_idx));
+        let is_percussion = part_opt.map(|p| p.is_percussion()).unwrap_or(false);
+
+        let cfg = if is_percussion {
+            let part = part_opt.unwrap();
+            let perc_ch = midly::num::u4::from(part.percussion_midi_channel().saturating_sub(1).min(15));
+            let gm_note = part
+                .ordered_kit_lines()
+                .first()
+                .and_then(|(_, _, c)| c.sound)
+                .unwrap_or(37)
+                .min(127);
+            crate::midi::SyncTestConfig {
+                port_index: port_id,
+                part_idx,
+                is_percussion: true,
+                midi_channel: perc_ch,
+                midi_note: midly::num::u7::from(gm_note),
+                freq_hz: 440.0,
+                gm_drum_note: gm_note,
+                is_mpe: false,
+                member_channels: 1,
+                pb_range: 2,
+            }
+        } else {
+            let is_mpe = self.is_part_mpe_mode(part_idx);
+            let pb_range = self.get_part_pitch_bend_range(part_idx);
+            let num_strings = part_opt.map(|p| p.num_strings() as u8).unwrap_or(6);
+            let default_ch = if is_mpe { 2u8 } else { 1u8 };
+            let custom_map = if part_idx == self.selected_part_idx && !self.string_channel_map.is_empty() {
+                Some(&self.string_channel_map)
+            } else {
+                self.part_runtime(part_idx)
+                    .map(|rt| &rt.string_channel_map)
+                    .filter(|m| !m.is_empty())
+            };
+            let ch_1_based = custom_map.and_then(|m| m.get(&1).copied()).unwrap_or(default_ch);
+            let ch_0_based = (ch_1_based.saturating_sub(1)) % 16;
+            crate::midi::SyncTestConfig {
+                port_index: port_id,
+                part_idx,
+                is_percussion: false,
+                midi_channel: midly::num::u4::from(ch_0_based),
+                midi_note: midly::num::u7::from(69), // A4 (440 Hz)
+                freq_hz: 440.0,
+                gm_drum_note: 37,
+                is_mpe,
+                member_channels: num_strings,
+                pb_range,
+            }
+        };
+
+        match self
+            .midi_player
+            .start_sync_test(cfg, self.sync_test_live_offset_ms.clone())
+        {
+            Ok(_) => {
+                self.sync_test_target = Some((part_idx, port_id));
+            }
+            Err(e) => {
+                self.sync_test_target = None;
+                self.midi_status_msg = Some(format!("Sync Test error: {}", e));
+            }
+        }
+    }
+
+    pub fn stop_sync_test(&mut self) {
+        if self.midi_player.is_sync_testing() || self.sync_test_target.is_some() {
+            self.midi_player.stop();
+            self.sync_test_target = None;
         }
     }
 

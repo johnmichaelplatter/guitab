@@ -159,6 +159,9 @@ fn build_all_part_configs(doc: &MnxDocument) -> Vec<PartMidiConfig> {
             is_mpe: false,
             is_percussion: part.is_percussion(),
             percussion_channel: u4::from(part.percussion_midi_channel().saturating_sub(1).min(15)),
+            use_internal_synth: true,
+            use_external_midi: false,
+            midi_sync_offset_ms: 0,
         })
         .collect()
 }

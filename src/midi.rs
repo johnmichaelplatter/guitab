@@ -90,6 +90,106 @@ pub enum PlaybackEventKind {
     EndOfTrack,
 }
 
+/// Minimum and maximum signed MIDI-vs-Internal-Synth latency compensation offset (ms).
+pub const MIN_MIDI_SYNC_OFFSET_MS: i32 = -150;
+pub const MAX_MIDI_SYNC_OFFSET_MS: i32 = 150;
+
+/// Machine-local audio/MIDI sync calibration stored per MIDI output port name
+/// (`~/.config/guitab/audio_sync.yaml` or `%APPDATA%/guitab/audio_sync.yaml`).
+///
+/// Sign convention:
+/// - Positive `+N ms`: External MIDI sounds `N ms` *late* relative to Internal Synth
+///   (e.g., IAC -> DAW softsynth buffer), so playback leads MIDI by `N ms` (delays Internal Synth).
+/// - Negative `-N ms`: External MIDI sounds `N ms` *early* relative to Internal Synth
+///   (e.g., low-latency hardware synth vs. large audio buffer), so playback delays MIDI by `N ms`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AudioSyncConfig {
+    #[serde(default)]
+    pub midi_port_offsets_ms: std::collections::BTreeMap<String, i32>,
+}
+
+impl AudioSyncConfig {
+    pub fn offset_ms_for_port(&self, port_name: &str) -> i32 {
+        self.midi_port_offsets_ms
+            .get(port_name)
+            .copied()
+            .unwrap_or(0)
+            .clamp(MIN_MIDI_SYNC_OFFSET_MS, MAX_MIDI_SYNC_OFFSET_MS)
+    }
+
+    pub fn set_offset_ms_for_port(&mut self, port_name: &str, offset_ms: i32) {
+        let clamped = offset_ms.clamp(MIN_MIDI_SYNC_OFFSET_MS, MAX_MIDI_SYNC_OFFSET_MS);
+        if clamped == 0 {
+            self.midi_port_offsets_ms.remove(port_name);
+        } else {
+            self.midi_port_offsets_ms
+                .insert(port_name.to_string(), clamped);
+        }
+    }
+
+    pub fn default_config_path() -> Option<std::path::PathBuf> {
+        #[cfg(not(target_os = "windows"))]
+        if let Ok(home) = std::env::var("HOME") {
+            return Some(
+                std::path::Path::new(&home)
+                    .join(".config")
+                    .join("guitab")
+                    .join("audio_sync.yaml"),
+            );
+        }
+        #[cfg(target_os = "windows")]
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            return Some(
+                std::path::Path::new(&appdata)
+                    .join("guitab")
+                    .join("audio_sync.yaml"),
+            );
+        }
+        None
+    }
+
+    pub fn load_from_path(path: &std::path::Path) -> Self {
+        let Ok(contents) = std::fs::read_to_string(path) else {
+            return Self::default();
+        };
+        let mut cfg: Self = serde_saphyr::from_str(&contents).unwrap_or_default();
+        for val in cfg.midi_port_offsets_ms.values_mut() {
+            *val = (*val).clamp(MIN_MIDI_SYNC_OFFSET_MS, MAX_MIDI_SYNC_OFFSET_MS);
+        }
+        cfg.midi_port_offsets_ms.retain(|_, v| *v != 0);
+        cfg
+    }
+
+    pub fn save_to_path(&self, path: &std::path::Path) -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create config directory: {}", e))?;
+        }
+        let yaml = serde_saphyr::to_string(self)
+            .map_err(|e| format!("Failed to serialize audio sync config: {}", e))?;
+        crate::rebar::atomic_write_file(path, yaml.as_bytes())
+    }
+
+    pub fn load_default() -> Self {
+        if cfg!(test) {
+            return Self::default();
+        }
+        Self::default_config_path()
+            .map(|p| Self::load_from_path(&p))
+            .unwrap_or_default()
+    }
+
+    pub fn save_default(&self) -> Result<(), String> {
+        if cfg!(test) {
+            return Ok(());
+        }
+        let Some(path) = Self::default_config_path() else {
+            return Err("Could not resolve config directory".to_string());
+        };
+        self.save_to_path(&path)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct PartMidiConfig {
     pub part_idx: usize,
@@ -99,6 +199,30 @@ pub struct PartMidiConfig {
     pub is_mpe: bool,
     pub is_percussion: bool,
     pub percussion_channel: u4,
+    pub use_internal_synth: bool,
+    pub use_external_midi: bool,
+    pub midi_sync_offset_ms: i32,
+}
+
+#[derive(Debug, Clone)]
+pub struct TimedMultiPartEvent {
+    pub time_us: u64,
+    pub kind: MultiPartPlaybackEventKind,
+}
+
+/// Configuration for the live 120 BPM Sync Test pulse comparing Internal Synth vs. External MIDI.
+#[derive(Debug, Clone)]
+pub struct SyncTestConfig {
+    pub port_index: usize,
+    pub part_idx: usize,
+    pub is_percussion: bool,
+    pub midi_channel: u4,
+    pub midi_note: u7,
+    pub freq_hz: f64,
+    pub gm_drum_note: u8,
+    pub is_mpe: bool,
+    pub member_channels: u8,
+    pub pb_range: u8,
 }
 
 #[derive(Debug, Clone)]
@@ -1471,33 +1595,39 @@ pub fn generate_multi_part_playback_track(
                     }
                 }
                 InternalEventKind::Midi { channel, message } => {
-                    combined_abs.push(TaggedAbsEvent {
-                        time_ticks: ev.time_ticks,
-                        part_idx: cfg.part_idx,
-                        kind: MultiPartPlaybackEventKind::Midi {
-                            port_index: cfg.port_index,
-                            channel,
-                            message,
-                        },
-                    });
+                    if cfg.use_external_midi {
+                        combined_abs.push(TaggedAbsEvent {
+                            time_ticks: ev.time_ticks,
+                            part_idx: cfg.part_idx,
+                            kind: MultiPartPlaybackEventKind::Midi {
+                                port_index: cfg.port_index,
+                                channel,
+                                message,
+                            },
+                        });
+                    }
                 }
                 InternalEventKind::DeferredNoteOff { channel, key } => {
-                    combined_abs.push(TaggedAbsEvent {
-                        time_ticks: ev.time_ticks,
-                        part_idx: cfg.part_idx,
-                        kind: MultiPartPlaybackEventKind::DeferredNoteOff {
-                            port_index: cfg.port_index,
-                            channel,
-                            key,
-                        },
-                    });
+                    if cfg.use_external_midi {
+                        combined_abs.push(TaggedAbsEvent {
+                            time_ticks: ev.time_ticks,
+                            part_idx: cfg.part_idx,
+                            kind: MultiPartPlaybackEventKind::DeferredNoteOff {
+                                port_index: cfg.port_index,
+                                channel,
+                                key,
+                            },
+                        });
+                    }
                 }
                 InternalEventKind::Synth(cmd) => {
-                    combined_abs.push(TaggedAbsEvent {
-                        time_ticks: ev.time_ticks,
-                        part_idx: cfg.part_idx,
-                        kind: MultiPartPlaybackEventKind::Synth(cmd),
-                    });
+                    if cfg.use_internal_synth {
+                        combined_abs.push(TaggedAbsEvent {
+                            time_ticks: ev.time_ticks,
+                            part_idx: cfg.part_idx,
+                            kind: MultiPartPlaybackEventKind::Synth(cmd),
+                        });
+                    }
                 }
                 InternalEventKind::EventMarker(idx) => {
                     combined_abs.push(TaggedAbsEvent {
@@ -1551,6 +1681,107 @@ pub fn generate_multi_part_playback_track(
     }
 
     (playback_events, ppq_f64)
+}
+
+/// Converts a delta-tick `MultiPartPlaybackEvent` stream into a wall-clock microsecond schedule
+/// aligned across Internal Synth (`0 ms`) and each active MIDI output port's signed latency offset.
+///
+/// Sign convention in `port_offsets_ms`:
+/// - Positive `+N ms` means external MIDI on that port sounds `N ms` late relative to Internal Synth,
+///   so MIDI events fire earlier (Internal Synth events are shifted later by `N ms`).
+/// - Negative `-N ms` means external MIDI sounds `N ms` early relative to Internal Synth,
+///   so MIDI events on that port are shifted later by `N ms`.
+///
+/// The earliest active stream always starts at `0 us` (zero unnecessary startup delay), and
+/// relative event order within every stream (e.g. `SetActivePart` -> `TriggerString` or
+/// `PitchBend` -> `NoteOn`) is strictly preserved.
+pub fn build_latency_aligned_schedule(
+    track: Vec<MultiPartPlaybackEvent>,
+    ppq: f64,
+    port_offsets_ms: &HashMap<usize, i32>,
+) -> Vec<TimedMultiPartEvent> {
+    let mut tempo_micros_per_beat = 500_000.0_f64;
+    let mut cur_time_us_f64 = 0.0_f64;
+    let mut raw: Vec<(u64, usize, MultiPartPlaybackEventKind)> = Vec::with_capacity(track.len());
+    let mut has_synth = false;
+    let mut active_midi_ports: std::collections::HashSet<usize> = std::collections::HashSet::new();
+
+    for (seq_idx, ev) in track.into_iter().enumerate() {
+        if ev.delta_ticks > 0 {
+            cur_time_us_f64 += (ev.delta_ticks as f64) * (tempo_micros_per_beat / ppq);
+        }
+        match ev.kind {
+            MultiPartPlaybackEventKind::Tempo(t) => {
+                tempo_micros_per_beat = t as f64;
+            }
+            other => {
+                match &other {
+                    MultiPartPlaybackEventKind::Synth(_) => {
+                        has_synth = true;
+                    }
+                    MultiPartPlaybackEventKind::Midi { port_index, .. }
+                    | MultiPartPlaybackEventKind::DeferredNoteOff { port_index, .. } => {
+                        active_midi_ports.insert(*port_index);
+                    }
+                    _ => {}
+                }
+                raw.push((cur_time_us_f64.round().max(0.0) as u64, seq_idx, other));
+            }
+        }
+    }
+
+    let mut active_latencies_us: Vec<i64> = Vec::new();
+    if has_synth {
+        active_latencies_us.push(0);
+    }
+    for port in &active_midi_ports {
+        let offset_ms = port_offsets_ms
+            .get(port)
+            .copied()
+            .unwrap_or(0)
+            .clamp(MIN_MIDI_SYNC_OFFSET_MS, MAX_MIDI_SYNC_OFFSET_MS);
+        active_latencies_us.push((offset_ms as i64) * 1000);
+    }
+
+    let max_latency_us = active_latencies_us.iter().copied().max().unwrap_or(0);
+    let min_latency_us = active_latencies_us.iter().copied().min().unwrap_or(0);
+
+    // Audible playhead alignment: matches Internal Synth dispatch time when synth is active,
+    // or 0 when only a single MIDI port is active (max == min).
+    let marker_shift_us: u64 = if has_synth {
+        (max_latency_us - 0).max(0) as u64
+    } else {
+        0
+    };
+    let end_shift_us: u64 = (max_latency_us - min_latency_us).max(0) as u64;
+
+    let mut shifted: Vec<(u64, usize, MultiPartPlaybackEventKind)> = Vec::with_capacity(raw.len());
+    for (base_us, seq_idx, kind) in raw {
+        let shift_us: u64 = match &kind {
+            MultiPartPlaybackEventKind::Midi { port_index, .. }
+            | MultiPartPlaybackEventKind::DeferredNoteOff { port_index, .. } => {
+                let lat_us = (port_offsets_ms
+                    .get(port_index)
+                    .copied()
+                    .unwrap_or(0)
+                    .clamp(MIN_MIDI_SYNC_OFFSET_MS, MAX_MIDI_SYNC_OFFSET_MS)
+                    as i64)
+                    * 1000;
+                (max_latency_us - lat_us).max(0) as u64
+            }
+            MultiPartPlaybackEventKind::Synth(_) => (max_latency_us - 0).max(0) as u64,
+            MultiPartPlaybackEventKind::PartEventMarker { .. } => marker_shift_us,
+            MultiPartPlaybackEventKind::EndOfTrack => end_shift_us,
+            MultiPartPlaybackEventKind::Tempo(_) => 0,
+        };
+        shifted.push((base_us.saturating_add(shift_us), seq_idx, kind));
+    }
+
+    shifted.sort_by_key(|(time_us, seq_idx, _)| (*time_us, *seq_idx));
+    shifted
+        .into_iter()
+        .map(|(time_us, _, kind)| TimedMultiPartEvent { time_us, kind })
+        .collect()
 }
 
 /// Computes the flattened playback order of measures respecting repeats (repeatStart, repeatEnd)
@@ -1960,6 +2191,7 @@ pub struct MidiPlayer {
     last_used_ports: Vec<usize>,
     handle: Option<std::thread::JoinHandle<()>>,
     is_preview: bool,
+    is_sync_test: bool,
     synth_sender: Option<crate::synth::SynthSender>,
     use_external_midi: bool,
 }
@@ -1982,6 +2214,7 @@ impl MidiPlayer {
             last_used_ports: Vec::new(),
             handle: None,
             is_preview: false,
+            is_sync_test: false,
             synth_sender: None,
             use_external_midi: true,
         }
@@ -2006,7 +2239,7 @@ impl MidiPlayer {
     }
 
     pub fn is_playing(&self) -> bool {
-        if self.is_preview {
+        if self.is_preview || self.is_sync_test {
             return false;
         }
         if let Some(h) = &self.handle {
@@ -2023,9 +2256,21 @@ impl MidiPlayer {
         }
     }
 
+    /// Returns `true` while the live Sync Test calibration pulse is running.
+    pub fn is_sync_testing(&self) -> bool {
+        if !self.is_sync_test {
+            return false;
+        }
+        if let Some(h) = &self.handle {
+            !h.is_finished() && !self.stop_signal.load(std::sync::atomic::Ordering::Relaxed)
+        } else {
+            false
+        }
+    }
+
     /// Returns `true` while the piece has naturally ended and external MIDI is in its ring-out tail.
     pub fn is_in_tail_release(&self) -> bool {
-        if self.is_preview {
+        if self.is_preview || self.is_sync_test {
             return false;
         }
         if let Some(h) = &self.handle {
@@ -2067,6 +2312,7 @@ impl MidiPlayer {
 
     fn stop_internal(&mut self, silence_internal_synth: bool) {
         self.is_preview = false;
+        self.is_sync_test = false;
         self.stop_signal
             .store(true, std::sync::atomic::Ordering::SeqCst);
         self.in_tail_release
@@ -2084,14 +2330,14 @@ impl MidiPlayer {
             if let Some(sender) = &self.synth_sender {
                 sender.all_notes_off();
             }
-            if self.use_external_midi && !self.last_used_ports.is_empty() {
+            if !self.last_used_ports.is_empty() {
                 send_midi_hard_stop_to_ports(
                     &self.connections,
                     &self.active_midi_notes,
                     &self.last_used_ports,
                 );
             }
-        } else if self.use_external_midi {
+        } else {
             send_midi_note_offs_for_active(&self.connections, &self.active_midi_notes);
         }
     }
@@ -2255,18 +2501,21 @@ impl MidiPlayer {
     ) -> Result<(), String> {
         self.stop();
 
-        let use_midi = self.use_external_midi;
-        let mut used_ports: Vec<usize> = if use_midi {
+        let midi_allowed = self.use_external_midi;
+        let mut port_offsets_ms: HashMap<usize, i32> = HashMap::new();
+        let mut used_ports: Vec<usize> = Vec::new();
+        if midi_allowed {
             for cfg in &part_configs {
-                self.ensure_connection(cfg.port_index)?;
+                if cfg.use_external_midi {
+                    self.ensure_connection(cfg.port_index)?;
+                    used_ports.push(cfg.port_index);
+                    port_offsets_ms.insert(cfg.port_index, cfg.midi_sync_offset_ms);
+                }
             }
-            let mut ports: Vec<usize> = part_configs.iter().map(|c| c.port_index).collect();
-            ports.sort_unstable();
-            ports.dedup();
-            ports
-        } else {
-            Vec::new()
-        };
+            used_ports.sort_unstable();
+            used_ports.dedup();
+        }
+        let use_midi = midi_allowed && !used_ports.is_empty();
         self.last_used_ports = used_ports.clone();
 
         let (track, ppq_f64) = generate_multi_part_playback_track(
@@ -2277,6 +2526,7 @@ impl MidiPlayer {
             active_part_idx,
             start_event_idx,
         );
+        let schedule = build_latency_aligned_schedule(track, ppq_f64, &port_offsets_ms);
 
         let stop_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.stop_signal = stop_flag.clone();
@@ -2298,28 +2548,25 @@ impl MidiPlayer {
         used_ports.shrink_to_fit();
 
         let handle = std::thread::spawn(move || {
-            let mut tempo_micros_per_beat = 500_000.0_f64;
-            let mut next_deadline = std::time::Instant::now();
+            let playback_start = std::time::Instant::now();
 
-            for event in track {
+            for event in schedule {
                 if stop_flag.load(std::sync::atomic::Ordering::SeqCst) {
                     break;
                 }
 
-                let delta_ticks = event.delta_ticks as f64;
-                if delta_ticks > 0.0 {
-                    let micros = delta_ticks * (tempo_micros_per_beat / ppq_f64);
-                    next_deadline += std::time::Duration::from_micros(micros.round() as u64);
-
+                if event.time_us > 0 {
+                    let deadline =
+                        playback_start + std::time::Duration::from_micros(event.time_us);
                     loop {
                         if stop_flag.load(std::sync::atomic::Ordering::SeqCst) {
                             break;
                         }
                         let now = std::time::Instant::now();
-                        if now >= next_deadline {
+                        if now >= deadline {
                             break;
                         }
-                        std::thread::park_timeout(next_deadline - now);
+                        std::thread::park_timeout(deadline - now);
                     }
 
                     if stop_flag.load(std::sync::atomic::Ordering::SeqCst) {
@@ -2328,9 +2575,7 @@ impl MidiPlayer {
                 }
 
                 match event.kind {
-                    MultiPartPlaybackEventKind::Tempo(t) => {
-                        tempo_micros_per_beat = t as f64;
-                    }
+                    MultiPartPlaybackEventKind::Tempo(_) => {}
                     MultiPartPlaybackEventKind::Midi {
                         port_index,
                         channel,
@@ -2426,50 +2671,105 @@ impl MidiPlayer {
         member_channels: u8,
         pb_range: u8,
     ) -> Result<(), String> {
+        self.play_preview_with_sync(
+            notes,
+            port_index,
+            duration_ms,
+            is_mpe,
+            member_channels,
+            pb_range,
+            0,
+            Vec::new(),
+        )
+    }
+
+    /// Plays a short external MIDI preview with optional latency sync compensation against
+    /// `delayed_synth_cmds`:
+    /// - `sync_offset_ms > 0`: fires external MIDI immediately and delays `delayed_synth_cmds`
+    ///   by `sync_offset_ms` ms so both streams sound together.
+    /// - `sync_offset_ms < 0`: caller already triggered internal synth immediately; delays
+    ///   external MIDI NoteOn by `-sync_offset_ms` ms.
+    /// - `sync_offset_ms == 0`: fires external MIDI (and any `delayed_synth_cmds`) immediately.
+    pub fn play_preview_with_sync(
+        &mut self,
+        notes: Vec<NotePreview>,
+        port_index: usize,
+        duration_ms: u64,
+        is_mpe: bool,
+        member_channels: u8,
+        pb_range: u8,
+        sync_offset_ms: i32,
+        delayed_synth_cmds: Vec<crate::synth::SynthCommand>,
+    ) -> Result<(), String> {
         // Only stop any prior external MIDI preview/playback thread; never send
-        // AllNotesOff to the internal synth here because callers trigger the
-        // internal synth preview right before invoking external MIDI preview.
+        // AllNotesOff to the internal synth here because callers may have just triggered
+        // the internal synth immediately (when sync_offset_ms <= 0).
         self.stop_internal(false);
 
-        if notes.is_empty() {
+        if notes.is_empty() && delayed_synth_cmds.is_empty() {
             return Ok(());
         }
 
-        self.ensure_connection(port_index)?;
+        if !notes.is_empty() {
+            self.ensure_connection(port_index)?;
+        }
 
-        if let Ok(mut guard) = self.connections.lock() {
-            if let Some(cached) = guard.iter_mut().find(|c| c.port_index == port_index) {
-                let conn_out = &mut cached.conn;
-                if is_mpe {
-                    send_mpe_configuration(conn_out, member_channels.min(15));
-                }
+        let offset_clamped =
+            sync_offset_ms.clamp(MIN_MIDI_SYNC_OFFSET_MS, MAX_MIDI_SYNC_OFFSET_MS);
+        let send_midi_now = !notes.is_empty() && offset_clamped >= 0;
 
-                for n in &notes {
-                    let ch = n.channel.as_int();
-                    let _ = conn_out.send(&[0xB0 | ch, 101, 0]);
-                    let _ = conn_out.send(&[0xB0 | ch, 100, 0]);
-                    let _ = conn_out.send(&[0xB0 | ch, 6, pb_range.min(127)]);
-                    let _ = conn_out.send(&[0xB0 | ch, 38, 0]);
-                }
+        let send_midi_note_ons = move |conn_arc: &std::sync::Arc<std::sync::Mutex<Vec<CachedMidiConnection>>>,
+                                       active_notes_arc: &std::sync::Arc<std::sync::Mutex<Vec<(usize, u8, u8)>>>,
+                                       notes_slice: &[NotePreview]| {
+            if let Ok(mut guard) = conn_arc.lock() {
+                if let Some(cached) = guard.iter_mut().find(|c| c.port_index == port_index) {
+                    let conn_out = &mut cached.conn;
+                    if is_mpe {
+                        send_mpe_configuration(conn_out, member_channels.min(15));
+                    }
 
-                for n in &notes {
-                    if let Some(pb_val) = n.pitch_bend {
-                        let pb_msg = midly::MidiMessage::PitchBend {
-                            bend: midly::PitchBend(midly::num::u14::from(pb_val)),
+                    for n in notes_slice {
+                        let ch = n.channel.as_int();
+                        let _ = conn_out.send(&[0xB0 | ch, 101, 0]);
+                        let _ = conn_out.send(&[0xB0 | ch, 100, 0]);
+                        let _ = conn_out.send(&[0xB0 | ch, 6, pb_range.min(127)]);
+                        let _ = conn_out.send(&[0xB0 | ch, 38, 0]);
+                    }
+
+                    for n in notes_slice {
+                        if let Some(pb_val) = n.pitch_bend {
+                            let pb_msg = midly::MidiMessage::PitchBend {
+                                bend: midly::PitchBend(midly::num::u14::from(pb_val)),
+                            };
+                            let bytes = serialize_midi_message(n.channel, &pb_msg);
+                            if !bytes.is_empty() {
+                                let _ = conn_out.send(&bytes);
+                            }
+                        }
+                        let note_on = midly::MidiMessage::NoteOn {
+                            key: n.key,
+                            vel: n.velocity,
                         };
-                        let bytes = serialize_midi_message(n.channel, &pb_msg);
+                        let bytes = serialize_midi_message(n.channel, &note_on);
                         if !bytes.is_empty() {
                             let _ = conn_out.send(&bytes);
                         }
+                        track_midi_note_state(active_notes_arc, port_index, n.channel, &note_on);
                     }
-                    let note_on = midly::MidiMessage::NoteOn {
-                        key: n.key,
-                        vel: n.velocity,
-                    };
-                    let bytes = serialize_midi_message(n.channel, &note_on);
-                    if !bytes.is_empty() {
-                        let _ = conn_out.send(&bytes);
-                    }
+                }
+            }
+        };
+
+        let active_notes_arc = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        self.active_midi_notes = active_notes_arc.clone();
+
+        if send_midi_now {
+            send_midi_note_ons(&self.connections, &active_notes_arc, &notes);
+        }
+        if offset_clamped == 0 && !delayed_synth_cmds.is_empty() {
+            if let Some(tx) = &self.synth_sender {
+                for cmd in &delayed_synth_cmds {
+                    tx.send(cmd.clone());
                 }
             }
         }
@@ -2477,31 +2777,73 @@ impl MidiPlayer {
         let stop_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.stop_signal = stop_flag.clone();
         let conn_arc = self.connections.clone();
+        let synth_tx = self.synth_sender.clone();
+        let synth_cmds_for_thread = if offset_clamped > 0 {
+            delayed_synth_cmds
+        } else {
+            Vec::new()
+        };
 
         let handle = std::thread::spawn(move || {
-            let deadline =
-                std::time::Instant::now() + std::time::Duration::from_millis(duration_ms);
-            loop {
-                if stop_flag.load(std::sync::atomic::Ordering::SeqCst) {
-                    break;
+            let start = std::time::Instant::now();
+            let sleep_until = |target: std::time::Instant| -> bool {
+                loop {
+                    if stop_flag.load(std::sync::atomic::Ordering::SeqCst) {
+                        return false;
+                    }
+                    let now = std::time::Instant::now();
+                    if now >= target {
+                        return true;
+                    }
+                    std::thread::park_timeout(target - now);
                 }
-                let now = std::time::Instant::now();
-                if now >= deadline {
-                    break;
+            };
+
+            let mut midi_sent = send_midi_now;
+
+            if offset_clamped > 0 && !synth_cmds_for_thread.is_empty() {
+                let synth_fire_at =
+                    start + std::time::Duration::from_millis(offset_clamped as u64);
+                if sleep_until(synth_fire_at) {
+                    if let Some(tx) = &synth_tx {
+                        for cmd in synth_cmds_for_thread {
+                            tx.send(cmd);
+                        }
+                    }
                 }
-                std::thread::park_timeout(deadline - now);
+            } else if offset_clamped < 0 && !notes.is_empty() {
+                let midi_fire_at =
+                    start + std::time::Duration::from_millis((-offset_clamped) as u64);
+                if sleep_until(midi_fire_at) {
+                    send_midi_note_ons(&conn_arc, &active_notes_arc, &notes);
+                    midi_sent = true;
+                }
             }
 
-            if let Ok(mut guard) = conn_arc.lock() {
-                if let Some(cached) = guard.iter_mut().find(|c| c.port_index == port_index) {
-                    for n in &notes {
-                        let note_off = midly::MidiMessage::NoteOff {
-                            key: n.key,
-                            vel: midly::num::u7::from(64),
-                        };
-                        let bytes = serialize_midi_message(n.channel, &note_off);
-                        if !bytes.is_empty() {
-                            let _ = cached.conn.send(&bytes);
+            if midi_sent {
+                let note_off_at = start
+                    + std::time::Duration::from_millis(
+                        duration_ms.saturating_add(offset_clamped.unsigned_abs() as u64),
+                    );
+                let _ = sleep_until(note_off_at);
+
+                if let Ok(mut guard) = conn_arc.lock() {
+                    if let Some(cached) = guard.iter_mut().find(|c| c.port_index == port_index) {
+                        for n in &notes {
+                            let note_off = midly::MidiMessage::NoteOff {
+                                key: n.key,
+                                vel: midly::num::u7::from(64),
+                            };
+                            let bytes = serialize_midi_message(n.channel, &note_off);
+                            if !bytes.is_empty() {
+                                let _ = cached.conn.send(&bytes);
+                            }
+                            track_midi_note_state(
+                                &active_notes_arc,
+                                port_index,
+                                n.channel,
+                                &note_off,
+                            );
                         }
                     }
                 }
@@ -2509,6 +2851,198 @@ impl MidiPlayer {
         });
 
         self.is_preview = true;
+        self.handle = Some(handle);
+        Ok(())
+    }
+
+    /// Starts a live 120 BPM (500 ms period) calibration pulse firing simultaneously to the
+    /// Internal Synth and `cfg.port_index`, reading `live_offset_ms` on every beat so the user
+    /// can adjust latency compensation by ear in real time until the flam disappears.
+    pub fn start_sync_test(
+        &mut self,
+        cfg: SyncTestConfig,
+        live_offset_ms: std::sync::Arc<std::sync::atomic::AtomicI32>,
+    ) -> Result<(), String> {
+        self.stop();
+
+        self.ensure_connection(cfg.port_index)?;
+        self.last_used_ports = vec![cfg.port_index];
+
+        let stop_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.stop_signal = stop_flag.clone();
+
+        let active_notes_arc = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        self.active_midi_notes = active_notes_arc.clone();
+
+        let conn_arc = self.connections.clone();
+        let synth_tx = self.synth_sender.clone();
+
+        // Prime MPE/RPN once before pulsing
+        if !cfg.is_percussion {
+            if let Ok(mut guard) = conn_arc.lock() {
+                if let Some(cached) = guard.iter_mut().find(|c| c.port_index == cfg.port_index) {
+                    let conn_out = &mut cached.conn;
+                    if cfg.is_mpe {
+                        send_mpe_configuration(conn_out, cfg.member_channels.min(15));
+                    }
+                    let ch = cfg.midi_channel.as_int();
+                    let _ = conn_out.send(&[0xB0 | ch, 101, 0]);
+                    let _ = conn_out.send(&[0xB0 | ch, 100, 0]);
+                    let _ = conn_out.send(&[0xB0 | ch, 6, cfg.pb_range.min(127)]);
+                    let _ = conn_out.send(&[0xB0 | ch, 38, 0]);
+                    let pb_center = midly::MidiMessage::PitchBend {
+                        bend: midly::PitchBend(midly::num::u14::from(8192)),
+                    };
+                    let pb_bytes = serialize_midi_message(cfg.midi_channel, &pb_center);
+                    if !pb_bytes.is_empty() {
+                        let _ = conn_out.send(&pb_bytes);
+                    }
+                }
+            }
+        }
+
+        let handle = std::thread::spawn(move || {
+            let sleep_until = |target: std::time::Instant| -> bool {
+                loop {
+                    if stop_flag.load(std::sync::atomic::Ordering::SeqCst) {
+                        return false;
+                    }
+                    let now = std::time::Instant::now();
+                    if now >= target {
+                        return true;
+                    }
+                    std::thread::park_timeout(target - now);
+                }
+            };
+
+            let send_midi_on = || {
+                let note_on = midly::MidiMessage::NoteOn {
+                    key: cfg.midi_note,
+                    vel: midly::num::u7::from(100),
+                };
+                let bytes = serialize_midi_message(cfg.midi_channel, &note_on);
+                if !bytes.is_empty() {
+                    if let Ok(mut guard) = conn_arc.lock() {
+                        if let Some(cached) =
+                            guard.iter_mut().find(|c| c.port_index == cfg.port_index)
+                        {
+                            let _ = cached.conn.send(&bytes);
+                        }
+                    }
+                }
+                track_midi_note_state(&active_notes_arc, cfg.port_index, cfg.midi_channel, &note_on);
+            };
+
+            let send_midi_off = || {
+                let note_off = midly::MidiMessage::NoteOff {
+                    key: cfg.midi_note,
+                    vel: midly::num::u7::from(64),
+                };
+                let bytes = serialize_midi_message(cfg.midi_channel, &note_off);
+                if !bytes.is_empty() {
+                    if let Ok(mut guard) = conn_arc.lock() {
+                        if let Some(cached) =
+                            guard.iter_mut().find(|c| c.port_index == cfg.port_index)
+                        {
+                            let _ = cached.conn.send(&bytes);
+                        }
+                    }
+                }
+                track_midi_note_state(
+                    &active_notes_arc,
+                    cfg.port_index,
+                    cfg.midi_channel,
+                    &note_off,
+                );
+            };
+
+            let send_synth_on = || {
+                if let Some(tx) = &synth_tx {
+                    tx.send(crate::synth::SynthCommand::SetActivePart(
+                        cfg.part_idx as u8,
+                    ));
+                    if cfg.is_percussion {
+                        tx.send(crate::synth::SynthCommand::TriggerDrum {
+                            gm_drum_note: cfg.gm_drum_note,
+                            velocity: 0.85,
+                        });
+                    } else {
+                        tx.send(crate::synth::SynthCommand::TriggerString {
+                            string_idx: 1,
+                            freq_hz: cfg.freq_hz,
+                            velocity: 0.85,
+                            pluck_pos: 0.12,
+                            palm_mute: 0.45,
+                            harmonic_node: None,
+                        });
+                    }
+                }
+            };
+
+            let send_synth_off = || {
+                if !cfg.is_percussion {
+                    if let Some(tx) = &synth_tx {
+                        tx.send(crate::synth::SynthCommand::SetActivePart(
+                            cfg.part_idx as u8,
+                        ));
+                        tx.send(crate::synth::SynthCommand::MuteString {
+                            string_idx: 1,
+                            release_rate: 0.96,
+                        });
+                    }
+                }
+            };
+
+            let mut next_beat = std::time::Instant::now();
+            while !stop_flag.load(std::sync::atomic::Ordering::SeqCst) {
+                let offset_ms = live_offset_ms
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                    .clamp(MIN_MIDI_SYNC_OFFSET_MS, MAX_MIDI_SYNC_OFFSET_MS);
+
+                if offset_ms > 0 {
+                    send_midi_on();
+                    let synth_at = next_beat + std::time::Duration::from_millis(offset_ms as u64);
+                    if !sleep_until(synth_at) {
+                        break;
+                    }
+                    send_synth_on();
+                } else if offset_ms < 0 {
+                    send_synth_on();
+                    let midi_at = next_beat + std::time::Duration::from_millis((-offset_ms) as u64);
+                    if !sleep_until(midi_at) {
+                        break;
+                    }
+                    send_midi_on();
+                } else {
+                    send_midi_on();
+                    send_synth_on();
+                }
+
+                let release_at = next_beat
+                    + std::time::Duration::from_millis(120 + offset_ms.unsigned_abs() as u64);
+                if !sleep_until(release_at) {
+                    break;
+                }
+                send_midi_off();
+                send_synth_off();
+
+                next_beat += std::time::Duration::from_millis(500);
+                let now = std::time::Instant::now();
+                if next_beat < now {
+                    next_beat = now;
+                }
+                if !sleep_until(next_beat) {
+                    break;
+                }
+            }
+
+            send_midi_off();
+            if let Some(tx) = &synth_tx {
+                tx.all_notes_off();
+            }
+        });
+
+        self.is_sync_test = true;
         self.handle = Some(handle);
         Ok(())
     }
@@ -3499,6 +4033,9 @@ parts:
                 is_mpe: false,
                 is_percussion: false,
                 percussion_channel: midly::num::u4::from(9),
+                use_internal_synth: true,
+                use_external_midi: true,
+                midi_sync_offset_ms: 0,
             },
             PartMidiConfig {
                 part_idx: 1,
@@ -3508,6 +4045,9 @@ parts:
                 is_mpe: false,
                 is_percussion: true,
                 percussion_channel: midly::num::u4::from(9),
+                use_internal_synth: true,
+                use_external_midi: true,
+                midi_sync_offset_ms: 0,
             },
         ];
         let (multi_track, _) = generate_multi_part_playback_track(
@@ -3615,6 +4155,9 @@ parts:
             is_mpe: false,
             is_percussion: false,
             percussion_channel: u4::from(9),
+            use_internal_synth: true,
+            use_external_midi: false,
+            midi_sync_offset_ms: 0,
         };
         player
             .play_multi_part(&doc, vec![cfg], 1200.0, u15::from(480), 0, None)
@@ -3652,6 +4195,207 @@ parts:
         );
         let peak_after_stop = buf.iter().fold(0.0_f32, |acc, &s| acc.max(s.abs()));
         assert_eq!(peak_after_stop, 0.0, "Audio buffer must be completely silent after Stop");
+    }
+
+    #[test]
+    fn test_audio_sync_config_persistence_and_clamping() {
+        let tmp_path = std::env::temp_dir().join(format!(
+            "guitab_audio_sync_test_{}.yaml",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&tmp_path);
+
+        let mut cfg = AudioSyncConfig::default();
+        cfg.set_offset_ms_for_port("IAC Driver Bus 1", 25);
+        cfg.set_offset_ms_for_port("Hardware Synth", -12);
+        cfg.set_offset_ms_for_port("Clamped High", 999);
+        cfg.set_offset_ms_for_port("Clamped Low", -999);
+        cfg.set_offset_ms_for_port("Zero Port", 0);
+
+        assert_eq!(cfg.offset_ms_for_port("IAC Driver Bus 1"), 25);
+        assert_eq!(cfg.offset_ms_for_port("Hardware Synth"), -12);
+        assert_eq!(cfg.offset_ms_for_port("Clamped High"), MAX_MIDI_SYNC_OFFSET_MS);
+        assert_eq!(cfg.offset_ms_for_port("Clamped Low"), MIN_MIDI_SYNC_OFFSET_MS);
+        assert!(!cfg.midi_port_offsets_ms.contains_key("Zero Port"));
+
+        cfg.save_to_path(&tmp_path).expect("save audio sync config");
+        let loaded = AudioSyncConfig::load_from_path(&tmp_path);
+        let _ = std::fs::remove_file(&tmp_path);
+
+        assert_eq!(loaded, cfg);
+        assert_eq!(loaded.offset_ms_for_port("IAC Driver Bus 1"), 25);
+        assert_eq!(loaded.offset_ms_for_port("Hardware Synth"), -12);
+        assert_eq!(loaded.offset_ms_for_port("Unknown Port"), 0);
+    }
+
+    #[test]
+    fn test_per_part_routing_and_latency_aligned_schedule() {
+        let yaml = r#"---
+mnx: { version: 1 }
+global:
+  measures:
+    - time: { count: 1, unit: 4 }
+      tempos:
+        - bpm: 120
+          value: { base: quarter }
+parts:
+  - name: Synth Guitar
+    _x:
+      tuning:
+        - string: 1
+          pitch: { step: E, octave: 4 }
+    measures:
+      - sequences:
+          - content:
+              - duration: { base: quarter }
+                notes:
+                  - id: n1
+                    pitch: { step: E, octave: 4 }
+                    _x: { string: 1, fret: 0 }
+  - name: IAC Lead
+    _x:
+      tuning:
+        - string: 1
+          pitch: { step: E, octave: 4 }
+    measures:
+      - sequences:
+          - content:
+              - duration: { base: quarter }
+                notes:
+                  - id: n2
+                    pitch: { step: E, octave: 4 }
+                    _x: { string: 1, fret: 5 }
+  - name: Hardware Pad
+    _x:
+      tuning:
+        - string: 1
+          pitch: { step: E, octave: 4 }
+    measures:
+      - sequences:
+          - content:
+              - duration: { base: quarter }
+                notes:
+                  - id: n3
+                    pitch: { step: E, octave: 4 }
+                    _x: { string: 1, fret: 7 }
+"#;
+        let doc: MnxDocument = serde_saphyr::from_str(yaml).unwrap();
+
+        // Part 0: Internal Synth only; Part 1: External MIDI on port 0 (+30ms); Part 2: External MIDI on port 1 (+10ms)
+        let configs = vec![
+            PartMidiConfig {
+                part_idx: 0,
+                port_index: 0,
+                pitch_bend_range: 2,
+                string_to_channel: HashMap::new(),
+                is_mpe: false,
+                is_percussion: false,
+                percussion_channel: u4::from(9),
+                use_internal_synth: true,
+                use_external_midi: false,
+                midi_sync_offset_ms: 0,
+            },
+            PartMidiConfig {
+                part_idx: 1,
+                port_index: 0,
+                pitch_bend_range: 2,
+                string_to_channel: HashMap::new(),
+                is_mpe: false,
+                is_percussion: false,
+                percussion_channel: u4::from(9),
+                use_internal_synth: false,
+                use_external_midi: true,
+                midi_sync_offset_ms: 30,
+            },
+            PartMidiConfig {
+                part_idx: 2,
+                port_index: 1,
+                pitch_bend_range: 2,
+                string_to_channel: HashMap::new(),
+                is_mpe: false,
+                is_percussion: false,
+                percussion_channel: u4::from(9),
+                use_internal_synth: false,
+                use_external_midi: true,
+                midi_sync_offset_ms: 10,
+            },
+        ];
+
+        let (track, ppq) = generate_multi_part_playback_track(
+            &doc,
+            &configs,
+            120.0,
+            u15::from(480),
+            0,
+            None,
+        );
+
+        let synth_triggers: Vec<_> = track
+            .iter()
+            .filter(|e| matches!(e.kind, MultiPartPlaybackEventKind::Synth(crate::synth::SynthCommand::TriggerString { .. })))
+            .collect();
+        assert_eq!(synth_triggers.len(), 1, "Only Part 0 should emit Synth TriggerString");
+
+        let mut offsets = HashMap::new();
+        offsets.insert(0usize, 30i32);
+        offsets.insert(1usize, 10i32);
+        let schedule = build_latency_aligned_schedule(track, ppq, &offsets);
+
+        let first_port0_note_on = schedule
+            .iter()
+            .find(|e| matches!(e.kind, MultiPartPlaybackEventKind::Midi { port_index: 0, message: MidiMessage::NoteOn { .. }, .. }))
+            .expect("Port 0 NoteOn");
+        let first_port1_note_on = schedule
+            .iter()
+            .find(|e| matches!(e.kind, MultiPartPlaybackEventKind::Midi { port_index: 1, message: MidiMessage::NoteOn { .. }, .. }))
+            .expect("Port 1 NoteOn");
+        let first_synth_trigger = schedule
+            .iter()
+            .find(|e| matches!(e.kind, MultiPartPlaybackEventKind::Synth(crate::synth::SynthCommand::TriggerString { .. })))
+            .expect("Synth TriggerString");
+
+        // Max latency is +30ms (Port 0):
+        // - Port 0 fires at 0 us (arrives at +30ms)
+        // - Port 1 (+10ms) fires at +20_000 us (arrives at +30ms)
+        // - Internal Synth (0ms) fires at +30_000 us (arrives at +30ms)
+        assert_eq!(first_port0_note_on.time_us, 0);
+        assert_eq!(first_port1_note_on.time_us, 20_000);
+        assert_eq!(first_synth_trigger.time_us, 30_000);
+
+        // Negative offset (-15ms: external MIDI is 15ms earlier than internal synth)
+        let neg_configs = vec![PartMidiConfig {
+            part_idx: 0,
+            port_index: 0,
+            pitch_bend_range: 2,
+            string_to_channel: HashMap::new(),
+            is_mpe: false,
+            is_percussion: false,
+            percussion_channel: u4::from(9),
+            use_internal_synth: true,
+            use_external_midi: true,
+            midi_sync_offset_ms: -15,
+        }];
+        let (neg_track, neg_ppq) = generate_multi_part_playback_track(
+            &doc,
+            &neg_configs,
+            120.0,
+            u15::from(480),
+            0,
+            None,
+        );
+        let mut neg_offsets = HashMap::new();
+        neg_offsets.insert(0usize, -15i32);
+        let neg_sched = build_latency_aligned_schedule(neg_track, neg_ppq, &neg_offsets);
+        let neg_synth = neg_sched
+            .iter()
+            .find(|e| matches!(e.kind, MultiPartPlaybackEventKind::Synth(crate::synth::SynthCommand::TriggerString { .. })))
+            .unwrap();
+        let neg_midi = neg_sched
+            .iter()
+            .find(|e| matches!(e.kind, MultiPartPlaybackEventKind::Midi { port_index: 0, message: MidiMessage::NoteOn { .. }, .. }))
+            .unwrap();
+        assert_eq!(neg_synth.time_us, 0, "Internal synth fires immediately when external MIDI is ahead");
+        assert_eq!(neg_midi.time_us, 15_000, "External MIDI is delayed by 15ms to align with internal synth");
     }
 }
 

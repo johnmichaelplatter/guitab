@@ -1275,6 +1275,18 @@ pub struct PartExt {
     )]
     pub midi_channel: Option<u8>,
     #[serde(
+        rename = "internalSynth",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub internal_synth: Option<bool>,
+    #[serde(
+        rename = "externalMidi",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub external_midi: Option<bool>,
+    #[serde(
         rename = "synthPreset",
         alias = "synth_preset",
         default,
@@ -1327,6 +1339,12 @@ impl Serialize for PartExt {
         if let Some(v) = &self.midi_channel {
             map.serialize_entry("midiChannel", v)?;
         }
+        if self.internal_synth == Some(false) {
+            map.serialize_entry("internalSynth", &false)?;
+        }
+        if self.external_midi == Some(true) {
+            map.serialize_entry("externalMidi", &true)?;
+        }
         if let Some(preset) = &self.synth_preset {
             let compact =
                 crate::synth::patch::compact_yaml::CompactSynthPreset::from_preset(preset, is_perc);
@@ -1354,6 +1372,8 @@ impl PartExt {
             && self.custom_frets.is_none()
             && self.mpe.is_none()
             && self.midi_channel.is_none()
+            && self.internal_synth.unwrap_or(true)
+            && !self.external_midi.unwrap_or(false)
             && self.synth_preset.is_none()
     }
 
@@ -2311,6 +2331,16 @@ impl Part {
 
     pub fn percussion_midi_channel(&self) -> u8 {
         self.ext.midi_channel.unwrap_or(10).clamp(1, 16)
+    }
+
+    /// Whether this instrument part routes playback/previews to the internal synthesizer (default: `true`).
+    pub fn use_internal_synth(&self) -> bool {
+        self.ext.internal_synth.unwrap_or(true)
+    }
+
+    /// Whether this instrument part routes playback/previews to external MIDI (default: `false`).
+    pub fn use_external_midi(&self) -> bool {
+        self.ext.external_midi.unwrap_or(false)
     }
 
     /// Returns `(line_1_based, component_id, &KitComponent)` sorted by line index `1..=num_strings`.

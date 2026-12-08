@@ -3500,7 +3500,7 @@ parts:
             crate::mnx::StringTuning { string: 6, pitch: crate::mnx::Pitch { step: "E".to_string(), alter: None, octave: 2, ext: Default::default() } },
         ];
         app.start_new_tab(6, 12, 1, tunings);
-        app.use_internal_synth = true;
+        app.set_part_internal_synth(0, true);
 
         let (engine, mut mixer) = SynthEngine::new_headless(48_000.0, 2);
         app.synth_engine = Some(engine);
@@ -4678,6 +4678,9 @@ parts:
                 is_mpe: true,
                 is_percussion: false,
                 percussion_channel: midly::num::u4::from(9),
+                use_internal_synth: true,
+                use_external_midi: true,
+                midi_sync_offset_ms: 0,
             },
             crate::midi::PartMidiConfig {
                 part_idx: 1,
@@ -4687,6 +4690,9 @@ parts:
                 is_mpe: true,
                 is_percussion: false,
                 percussion_channel: midly::num::u4::from(9),
+                use_internal_synth: true,
+                use_external_midi: true,
+                midi_sync_offset_ms: 0,
             },
         ];
 
@@ -8083,8 +8089,8 @@ parts:
         assert!(!engine.is_disconnected());
 
         app.synth_engine = Some(engine);
-        app.use_internal_synth = true;
-        app.use_external_midi = true;
+        app.set_part_internal_synth(0, true);
+        app.set_part_external_midi(0, true);
         app.selected_midi_port = Some(0);
         app.sync_all_parts_to_synth_engine();
 
@@ -8219,6 +8225,117 @@ parts:
             "Expected export status message, got {:?}",
             app.midi_status_msg
         );
+    }
+
+    #[test]
+    fn test_per_instrument_audio_routing_yaml_persistence_and_port_sync_offsets() {
+        let mut app = MnxEditorApp::default();
+        app.midi_ports = vec![
+            crate::midi::MidiPortInfo {
+                id: 0,
+                name: "IAC Driver Bus 1".to_string(),
+            },
+            crate::midi::MidiPortInfo {
+                id: 1,
+                name: "Hardware USB Synth".to_string(),
+            },
+        ];
+
+        // Add a second instrument so we have Part 0 (Guitar) and Part 1 (Bass)
+        let bass_tunings: Vec<crate::mnx::StringTuning> =
+            crate::mnx::STANDARD_15_STRING_TUNING[0..4]
+                .iter()
+                .enumerate()
+                .map(|(i, &(step, octave))| crate::mnx::StringTuning {
+                    string: (i + 1) as u8,
+                    pitch: crate::mnx::Pitch {
+                        step: step.to_string(),
+                        alter: None,
+                        octave,
+                        ext: Default::default(),
+                    },
+                })
+                .collect();
+        app.add_new_instrument_part("Bass".to_string(), 4, 12, 1, bass_tunings, None);
+        assert_eq!(app.parsed_mnx.as_ref().unwrap().parts.len(), 2);
+
+        // 1. Defaults: Internal Synth ON, External MIDI OFF on both parts; omitted from YAML
+        assert!(app.is_part_internal_synth_enabled(0));
+        assert!(!app.is_part_external_midi_enabled(0));
+        assert!(app.is_part_internal_synth_enabled(1));
+        assert!(!app.is_part_external_midi_enabled(1));
+        app.ensure_yaml_synced();
+        assert!(
+            !app.yaml_text.contains("internalSynth") && !app.yaml_text.contains("externalMidi"),
+            "Default routing flags should be omitted from YAML:\n{}",
+            app.yaml_text
+        );
+
+        // 2. Toggle Part 1 ONLY: disable Internal Synth, enable External MIDI -> Part 0 must remain untouched!
+        app.set_part_internal_synth(1, false);
+        app.set_part_external_midi(1, true);
+        assert!(
+            app.is_part_internal_synth_enabled(0) && !app.is_part_external_midi_enabled(0),
+            "Part 0 routing must not change when editing Part 1"
+        );
+        assert!(
+            !app.is_part_internal_synth_enabled(1) && app.is_part_external_midi_enabled(1),
+            "Part 1 routing must reflect its own settings"
+        );
+
+        // 3. YAML round-trip preserves per-part routing
+        app.ensure_yaml_synced();
+        assert!(app.yaml_text.contains("internalSynth: false"));
+        assert!(app.yaml_text.contains("externalMidi: true"));
+        let reparsed: crate::mnx::MnxDocument =
+            serde_saphyr::from_str(&app.yaml_text).expect("reparse YAML");
+        assert!(reparsed.parts[0].use_internal_synth());
+        assert!(!reparsed.parts[0].use_external_midi());
+        assert!(!reparsed.parts[1].use_internal_synth());
+        assert!(reparsed.parts[1].use_external_midi());
+
+        // 4. Per-MIDI-port sync offsets & live atomic propagation + bottom-bar summary
+        app.set_part_midi_port(0, 0);
+        app.set_part_midi_port(1, 1);
+        app.set_midi_port_sync_offset_ms(0, 25);
+        app.set_midi_port_sync_offset_ms(1, -8);
+        assert_eq!(app.get_midi_port_sync_offset_ms(0), 25);
+        assert_eq!(app.get_midi_port_sync_offset_ms(1), -8);
+
+        // Simulate active Sync Test on port 0 and verify live atomic update
+        app.sync_test_target = Some((0, 0));
+        app.set_midi_port_sync_offset_ms(0, 32);
+        assert_eq!(
+            app.sync_test_live_offset_ms
+                .load(std::sync::atomic::Ordering::Relaxed),
+            32
+        );
+        app.sync_test_target = None;
+
+        app.select_part(0);
+        assert_eq!(app.active_part_audio_routing_summary(), "Internal");
+        app.set_part_external_midi(0, true);
+        assert_eq!(
+            app.active_part_audio_routing_summary(),
+            "Internal + MIDI (+32ms)"
+        );
+        app.select_part(1);
+        assert_eq!(
+            app.active_part_audio_routing_summary(),
+            "MIDI: Hardware USB Synth (-8ms)"
+        );
+        app.set_part_external_midi(1, false);
+        assert_eq!(app.active_part_audio_routing_summary(), "Muted");
+
+        // 5. Render MIDI/String Channels popup + toolbar headlessly without panics
+        app.show_string_channels_popup = true;
+        app.string_channel_dialog_part_idx = 0;
+        let ctx = egui::Context::default();
+        crate::setup_custom_fonts(&ctx);
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.render_top_panel(ui, &[], 0);
+        });
+        out.textures_delta.clear();
     }
 }
 
