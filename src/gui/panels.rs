@@ -556,14 +556,12 @@ impl MnxEditorApp {
                     ui.spacing_mut().button_padding = egui::vec2(10.0, 6.0);
                     ui.visuals_mut().widgets.hovered.weak_bg_fill = menu_hover_fill;
                     ui.visuals_mut().widgets.hovered.bg_fill = menu_hover_fill;
-                    ui.visuals_mut().widgets.hovered.bg_stroke =
-                        egui::Stroke::new(1.0, theme.accent_neon.to_color32());
+                    ui.visuals_mut().widgets.hovered.bg_stroke = egui::Stroke::NONE;
                     ui.visuals_mut().widgets.hovered.fg_stroke =
                         egui::Stroke::new(1.2, theme.text_primary.to_color32());
                     ui.visuals_mut().widgets.open.weak_bg_fill = menu_open_fill;
                     ui.visuals_mut().widgets.open.bg_fill = menu_open_fill;
-                    ui.visuals_mut().widgets.open.bg_stroke =
-                        egui::Stroke::new(1.0, theme.accent_neon.to_color32());
+                    ui.visuals_mut().widgets.open.bg_stroke = egui::Stroke::NONE;
 
                     // 1. File Menu
                     ui.menu_button("File", |ui| {
@@ -1025,22 +1023,40 @@ impl MnxEditorApp {
 
                 // Right-aligned Studio toggles: Synth Lab | Inspector
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let inspector_btn = if self.show_yaml_panel {
-                        egui::Button::new(
-                            egui::RichText::new("Inspector")
-                                .color(theme.icon_active.to_color32())
-                                .strong(),
-                        )
-                        .fill(theme.accent_royal.to_color32())
-                        .stroke(egui::Stroke::new(1.0, theme.accent_neon.to_color32()))
+                    let active_hover_fill = if theme.dark_mode {
+                        theme.accent_royal.to_color32()
                     } else {
-                        egui::Button::new("Inspector")
+                        theme.accent_play.to_color32()
                     };
-                    if ui
-                        .add(inspector_btn)
-                        .on_hover_text("Toggle right Inspector drawer (YAML Source, MIDI Routing & Sync, Grid Controllers)")
-                        .clicked()
-                    {
+                    let active_border = egui::Stroke::new(1.0, theme.accent_neon.to_color32());
+
+                    let inspector_clicked = if self.show_yaml_panel {
+                        let fill = theme.accent_royal.to_color32();
+                        let fg = theme.icon_active.to_color32();
+                        crate::gui::widgets::accent_button_scoped(
+                            ui,
+                            fill,
+                            active_hover_fill,
+                            fg,
+                            active_border,
+                            |ui| {
+                                ui.add(
+                                    egui::Button::new(
+                                        egui::RichText::new("Inspector").color(fg).strong(),
+                                    )
+                                    .fill(fill)
+                                    .stroke(active_border),
+                                )
+                                .on_hover_text("Toggle right Inspector drawer (YAML Source, MIDI Routing & Sync, Grid Controllers)")
+                                .clicked()
+                            },
+                        )
+                    } else {
+                        ui.add(egui::Button::new("Inspector"))
+                            .on_hover_text("Toggle right Inspector drawer (YAML Source, MIDI Routing & Sync, Grid Controllers)")
+                            .clicked()
+                    };
+                    if inspector_clicked {
                         self.show_yaml_panel = !self.show_yaml_panel;
                         if self.show_yaml_panel {
                             self.ensure_yaml_synced();
@@ -1050,22 +1066,33 @@ impl MnxEditorApp {
                         }
                     }
 
-                    let synth_btn = if self.synth_lab.open {
-                        egui::Button::new(
-                            egui::RichText::new("Synth Lab")
-                                .color(theme.icon_active.to_color32())
-                                .strong(),
+                    let synth_clicked = if self.synth_lab.open {
+                        let fill = theme.accent_royal.to_color32();
+                        let fg = theme.icon_active.to_color32();
+                        crate::gui::widgets::accent_button_scoped(
+                            ui,
+                            fill,
+                            active_hover_fill,
+                            fg,
+                            active_border,
+                            |ui| {
+                                ui.add(
+                                    egui::Button::new(
+                                        egui::RichText::new("Synth Lab").color(fg).strong(),
+                                    )
+                                    .fill(fill)
+                                    .stroke(active_border),
+                                )
+                                .on_hover_text("Open the Internal Synth Lab test bench")
+                                .clicked()
+                            },
                         )
-                        .fill(theme.accent_royal.to_color32())
-                        .stroke(egui::Stroke::new(1.0, theme.accent_neon.to_color32()))
                     } else {
-                        egui::Button::new("Synth Lab")
+                        ui.add(egui::Button::new("Synth Lab"))
+                            .on_hover_text("Open the Internal Synth Lab test bench")
+                            .clicked()
                     };
-                    if ui
-                        .add(synth_btn)
-                        .on_hover_text("Open the Internal Synth Lab test bench")
-                        .clicked()
-                    {
+                    if synth_clicked {
                         self.synth_lab.open = !self.synth_lab.open;
                         if self.synth_lab.open {
                             self.synth_lab.target_part_idx = self.selected_part_idx;
@@ -1277,14 +1304,17 @@ impl MnxEditorApp {
 
                                 let is_editing_now = self.is_editing_fret;
                                 let is_grid_mode_now = self.grid_input.is_grid_input_mode;
+                                let hl_alpha = if theme.dark_mode { 140 } else { 52 };
                                 let yaml_hl_color = if is_editing_now {
-                                    theme.accent_edit.with_alpha(140).to_color32()
+                                    theme.accent_edit.with_alpha(hl_alpha).to_color32()
                                 } else if is_grid_mode_now {
-                                    theme.accent_grid.with_alpha(140).to_color32()
+                                    theme.accent_grid.with_alpha(hl_alpha).to_color32()
                                 } else {
-                                    theme.accent_royal.with_alpha(140).to_color32()
+                                    theme.accent_royal.with_alpha(hl_alpha).to_color32()
                                 };
-                                let yaml_hl_fg = if is_editing_now {
+                                let yaml_hl_fg = if !theme.dark_mode {
+                                    theme.text_primary.to_color32()
+                                } else if is_editing_now {
                                     theme.accent_edit.contrasting_text(
                                         theme.icon_active.to_color32(),
                                         Color32::from_rgb(18, 16, 26),

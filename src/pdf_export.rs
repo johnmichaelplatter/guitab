@@ -410,18 +410,9 @@ pub fn populate_page_display_list_for_parts(
             });
         }
 
-        let edo_sub = if first_part.is_percussion() {
-            Some("Percussion".to_string())
-        } else if first_part.has_custom_frets() {
-            Some("Custom Fretboard".to_string())
-        } else {
-            first_part.micro_fret_divisions
-                .map(|divs| format!("{} EDO", divs))
-        };
         let subtitle_text = doc
             .score_subtitle()
-            .or_else(|| doc.layout.as_ref().and_then(|l| l.subtitle.as_deref()))
-            .or_else(|| edo_sub.as_deref());
+            .or_else(|| doc.layout.as_ref().and_then(|l| l.subtitle.as_deref()));
 
         if let Some(sub) = subtitle_text {
             if !sub.is_empty() {

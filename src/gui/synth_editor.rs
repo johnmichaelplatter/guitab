@@ -153,10 +153,11 @@ pub fn render_synth_editor_window(app: &mut MnxEditorApp, ctx: &egui::Context) {
                     ));
                 }
 
+                let synth_theme = crate::gui::theme::UiThemeTokens::from_ui(ui);
                 if let Some((_sr, _ch, _, _buf_label, err_count)) = &engine_info {
                     if *err_count > 0 {
                         ui.colored_label(
-                            Color32::from_rgb(255, 175, 70),
+                            synth_theme.status_warn.to_color32(),
                             format!("⚠ {} err", err_count),
                         )
                         .on_hover_text(
@@ -165,7 +166,7 @@ pub fn render_synth_editor_window(app: &mut MnxEditorApp, ctx: &egui::Context) {
                     }
                 } else {
                     ui.colored_label(
-                        Color32::from_rgb(255, 190, 90),
+                        synth_theme.status_warn.to_color32(),
                         "Inactive",
                     );
                 }
@@ -189,7 +190,13 @@ pub fn render_synth_editor_window(app: &mut MnxEditorApp, ctx: &egui::Context) {
             });
 
             if let Some(msg) = &app.synth_lab.status_msg {
-                ui.label(egui::RichText::new(msg).size(11.0).italics().color(Color32::from_rgb(200, 200, 100)));
+                let synth_theme = crate::gui::theme::UiThemeTokens::from_ui(ui);
+                let msg_color = if synth_theme.dark_mode {
+                    Color32::from_rgb(200, 200, 100)
+                } else {
+                    synth_theme.status_warn.to_color32()
+                };
+                ui.label(egui::RichText::new(msg).size(11.0).italics().color(msg_color));
             }
 
             ui.add_space(2.0);
@@ -1929,11 +1936,17 @@ fn render_drum_kit_tab(ui: &mut egui::Ui, app: &mut MnxEditorApp, commands: &mut
                         }
 
                         ui.add_space(3.0);
+                        let synth_theme = crate::gui::theme::UiThemeTokens::from_ui(ui);
+                        let fam_color = if synth_theme.dark_mode {
+                            Color32::from_rgb(135, 165, 200)
+                        } else {
+                            synth_theme.accent_royal.to_color32()
+                        };
                         ui.label(
                             egui::RichText::new(family.label())
                                 .size(10.5)
                                 .strong()
-                                .color(Color32::from_rgb(135, 165, 200)),
+                                .color(fam_color),
                         );
 
                         for (idx, entry) in family_items {
@@ -1993,7 +2006,8 @@ fn render_drum_kit_tab(ui: &mut egui::Ui, app: &mut MnxEditorApp, commands: &mut
                                 let row_text = format!("{}{}", prefix, entry.role.short_name());
                                 let mut rich = egui::RichText::new(row_text);
                                 if is_muted {
-                                    rich = rich.color(Color32::from_rgb(230, 110, 110));
+                                    let synth_theme = crate::gui::theme::UiThemeTokens::from_ui(ui);
+                                    rich = rich.color(synth_theme.status_error.to_color32());
                                 } else if app.synth_lab.drum_show_all_gm && !in_kit && mapped_role_count > 0 {
                                     rich = rich.weak();
                                 }

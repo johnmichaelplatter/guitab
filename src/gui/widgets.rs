@@ -111,6 +111,35 @@ pub fn icon_toggle_btn(
     })
 }
 
+/// Scopes egui button hover/active visuals for filled accent buttons so hovering does not
+/// replace their accent fill with a bright panel background underneath contrasting text.
+pub fn accent_button_scoped<R>(
+    ui: &mut egui::Ui,
+    fill: Color32,
+    hover_fill: Color32,
+    fg: Color32,
+    border: Stroke,
+    add_btn: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    ui.scope(|ui| {
+        let w = &mut ui.visuals_mut().widgets;
+        w.inactive.bg_fill = fill;
+        w.inactive.weak_bg_fill = fill;
+        w.inactive.bg_stroke = border;
+        w.inactive.fg_stroke = Stroke::new(1.2, fg);
+        w.hovered.bg_fill = hover_fill;
+        w.hovered.weak_bg_fill = hover_fill;
+        w.hovered.bg_stroke = border;
+        w.hovered.fg_stroke = Stroke::new(1.2, fg);
+        w.active.bg_fill = fill;
+        w.active.weak_bg_fill = fill;
+        w.active.bg_stroke = border;
+        w.active.fg_stroke = Stroke::new(1.2, fg);
+        add_btn(ui)
+    })
+    .inner
+}
+
 /// Compact pill segmented control; returns `true` when the active selection changed.
 #[allow(dead_code)]
 pub fn segmented_switch<T: Copy + PartialEq>(
@@ -143,26 +172,37 @@ pub fn segmented_switch_sized<T: Copy + PartialEq>(
             let text_color = if is_active {
                 theme.icon_active.to_color32()
             } else {
-                theme.text_secondary.to_color32()
+                theme.text_primary.to_color32()
             };
             let mut rich = egui::RichText::new(label).color(text_color).size(font_sz);
             if is_active {
                 rich = rich.strong();
             }
-            let btn = egui::Button::new(rich)
-                .fill(if is_active {
+            let clicked = if is_active {
+                let fill = theme.accent_royal.to_color32();
+                let hover_fill = if theme.dark_mode {
                     theme.accent_royal.to_color32()
                 } else {
-                    Color32::TRANSPARENT
+                    theme.accent_play.to_color32()
+                };
+                let border = Stroke::new(1.0, theme.accent_neon.to_color32());
+                accent_button_scoped(ui, fill, hover_fill, text_color, border, |ui| {
+                    let btn = egui::Button::new(rich)
+                        .fill(fill)
+                        .stroke(border)
+                        .corner_radius(r_sm)
+                        .min_size(Vec2::new(min_w, btn_h));
+                    ui.add(btn).clicked()
                 })
-                .stroke(if is_active {
-                    Stroke::new(1.0, theme.accent_neon.to_color32())
-                } else {
-                    Stroke::NONE
-                })
-                .corner_radius(r_sm)
-                .min_size(Vec2::new(min_w, btn_h));
-            if ui.add(btn).clicked() && !is_active {
+            } else {
+                let btn = egui::Button::new(rich)
+                    .fill(Color32::TRANSPARENT)
+                    .stroke(Stroke::NONE)
+                    .corner_radius(r_sm)
+                    .min_size(Vec2::new(min_w, btn_h));
+                ui.add(btn).clicked()
+            };
+            if clicked && !is_active {
                 *current = val;
                 changed = true;
             }

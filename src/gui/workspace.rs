@@ -467,26 +467,43 @@ impl MnxEditorApp {
                             {
                                 self.set_midi_port_sync_offset_ms(port_id, 0);
                             }
-                            let test_btn = if is_testing {
+                            let clicked_test = if is_testing {
+                                let fill = theme.accent_edit.to_color32();
                                 let stop_fg = theme.accent_edit.contrasting_text(
                                     theme.icon_active.to_color32(),
                                     Color32::from_rgb(18, 16, 26),
                                 );
-                                egui::Button::new(
-                                    egui::RichText::new("■ Stop Test").color(stop_fg).strong(),
+                                crate::gui::widgets::accent_button_scoped(
+                                    ui,
+                                    fill,
+                                    fill,
+                                    stop_fg,
+                                    egui::Stroke::NONE,
+                                    |ui| {
+                                        ui.add(
+                                            egui::Button::new(
+                                                egui::RichText::new("■ Stop Test")
+                                                    .color(stop_fg)
+                                                    .strong(),
+                                            )
+                                            .fill(fill),
+                                        )
+                                        .on_hover_text(
+                                            "Loop a 120 BPM pulse to both Internal Synth and this MIDI port.\n\
+                                             Adjust the ms offset by ear until the two attacks lock into one hit.",
+                                        )
+                                        .clicked()
+                                    },
                                 )
-                                .fill(theme.accent_edit.to_color32())
                             } else {
-                                egui::Button::new("♪ Sync Test")
+                                ui.add(egui::Button::new("♪ Sync Test"))
+                                    .on_hover_text(
+                                        "Loop a 120 BPM pulse to both Internal Synth and this MIDI port.\n\
+                                         Adjust the ms offset by ear until the two attacks lock into one hit.",
+                                    )
+                                    .clicked()
                             };
-                            if ui
-                                .add(test_btn)
-                                .on_hover_text(
-                                    "Loop a 120 BPM pulse to both Internal Synth and this MIDI port.\n\
-                                     Adjust the ms offset by ear until the two attacks lock into one hit.",
-                                )
-                                .clicked()
-                            {
+                            if clicked_test {
                                 if is_testing {
                                     self.stop_sync_test();
                                 } else {
@@ -952,17 +969,29 @@ impl MnxEditorApp {
                 theme.icon_active.to_color32(),
                 Color32::from_rgb(18, 16, 26),
             );
-            let just_play_btn = if self.grid_input.just_play_mode {
-                egui::Button::new(
-                    egui::RichText::new("Just Play")
-                        .color(just_play_fg)
-                        .strong(),
+            let resp = if self.grid_input.just_play_mode {
+                let fill = theme.accent_edit.to_color32();
+                crate::gui::widgets::accent_button_scoped(
+                    ui,
+                    fill,
+                    fill,
+                    just_play_fg,
+                    egui::Stroke::NONE,
+                    |ui| {
+                        ui.add_enabled(
+                            can_just_play,
+                            egui::Button::new(
+                                egui::RichText::new("Just Play")
+                                    .color(just_play_fg)
+                                    .strong(),
+                            )
+                            .fill(fill),
+                        )
+                    },
                 )
-                .fill(theme.accent_edit.to_color32())
             } else {
-                egui::Button::new("Just Play")
+                ui.add_enabled(can_just_play, egui::Button::new("Just Play"))
             };
-            let resp = ui.add_enabled(can_just_play, just_play_btn);
             if can_just_play {
                 if resp
                     .on_hover_text(
@@ -2504,7 +2533,11 @@ impl MnxEditorApp {
                                                     ui.label(
                                                         egui::RichText::new(name).strong().color(
                                                             if is_sel {
-                                                                theme.accent_neon.to_color32()
+                                                                if theme.dark_mode {
+                                                                    theme.accent_neon.to_color32()
+                                                                } else {
+                                                                    theme.accent_royal.to_color32()
+                                                                }
                                                             } else {
                                                                 theme.text_primary.to_color32()
                                                             },
@@ -2622,17 +2655,37 @@ impl MnxEditorApp {
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
-                                            let add_btn = egui::Button::new(
-                                                egui::RichText::new("+ Add Instrument")
-                                                    .color(theme.icon_active.to_color32())
-                                                    .strong(),
-                                            )
-                                            .fill(theme.accent_royal.to_color32())
-                                            .stroke(egui::Stroke::new(
+                                            let fill = theme.accent_royal.to_color32();
+                                            let hover_fill = if theme.dark_mode {
+                                                theme.accent_royal.to_color32()
+                                            } else {
+                                                theme.accent_play.to_color32()
+                                            };
+                                            let fg = theme.icon_active.to_color32();
+                                            let border = egui::Stroke::new(
                                                 1.0,
                                                 theme.accent_neon.to_color32(),
-                                            ));
-                                            if ui.add(add_btn).clicked() {
+                                            );
+                                            let add_clicked = crate::gui::widgets::accent_button_scoped(
+                                                ui,
+                                                fill,
+                                                hover_fill,
+                                                fg,
+                                                border,
+                                                |ui| {
+                                                    ui.add(
+                                                        egui::Button::new(
+                                                            egui::RichText::new("+ Add Instrument")
+                                                                .color(fg)
+                                                                .strong(),
+                                                        )
+                                                        .fill(fill)
+                                                        .stroke(border),
+                                                    )
+                                                    .clicked()
+                                                },
+                                            );
+                                            if add_clicked {
                                                 self.open_add_instrument_dialog();
                                             }
                                         },
@@ -2678,7 +2731,7 @@ impl MnxEditorApp {
 
             // Right column: Embedded Instrument Setup
             ui.allocate_ui_with_layout(
-                egui::vec2(right_w, if expand_setup_card { body_h } else { 0.0 }),
+                egui::vec2(right_w, body_h),
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;

@@ -450,7 +450,7 @@ fn render_instrument_setup_contents(
             ui.label(
                 egui::RichText::new(status)
                     .size(11.5)
-                    .color(egui::Color32::from_rgb(120, 210, 140)),
+                    .color(theme.status_ok.to_color32()),
             );
         }
 
@@ -904,7 +904,7 @@ fn render_instrument_setup_contents(
         ui.label(
             egui::RichText::new(status)
                 .size(11.5)
-                .color(egui::Color32::from_rgb(120, 210, 140)),
+                .color(theme.status_ok.to_color32()),
         );
     }
 
@@ -953,8 +953,8 @@ fn render_instrument_setup_contents(
     });
 
     let expand_vert = embedded && *show_custom_fretboard;
-    let scroll_h = if expand_vert {
-        (ui.available_height() - 42.0).max(160.0)
+    let scroll_h = if embedded {
+        (ui.available_height() - 48.0).max(260.0)
     } else {
         body_scroll_max_h
     };
@@ -1589,7 +1589,7 @@ impl MnxEditorApp {
                             ui.heading(egui::RichText::new("guitab").size(22.0).strong());
                             ui.label(
                                 egui::RichText::new("Microtonal Tablature & Notation Editor")
-                                    .color(egui::Color32::from_rgb(160, 160, 160)),
+                                    .color(self.theme.tokens.text_secondary.to_color32()),
                             );
                             ui.add_space(8.0);
                             ui.label("No tab file is currently loaded. What would you like to do?");
@@ -2153,7 +2153,10 @@ impl MnxEditorApp {
                         ui.add_space(8.0);
                         
                         if let Some(w) = warning {
-                            ui.label(egui::RichText::new(w.as_str()).color(egui::Color32::from_rgb(255, 100, 100)));
+                            ui.label(
+                                egui::RichText::new(w.as_str())
+                                    .color(self.theme.tokens.status_error.to_color32()),
+                            );
                             ui.add_space(8.0);
                             ui.horizontal(|ui| {
                                 if ui.button("Re-bar all following measures").clicked() {
@@ -2680,7 +2683,7 @@ impl MnxEditorApp {
                                     "Harmonic: {}th Harmonic ({}/{} node)",
                                     node.harmonic_number, node.node_index, node.harmonic_number
                                 ))
-                                .color(egui::Color32::from_rgb(0, 180, 80)),
+                                .color(self.theme.tokens.status_ok.to_color32()),
                             );
                             ui.label(
                                 egui::RichText::new(format!(

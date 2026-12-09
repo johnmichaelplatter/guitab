@@ -9133,5 +9133,112 @@ parts:
             orig_edo
         );
     }
+
+    #[test]
+    fn test_layout_default_header_subtitle_is_blank() {
+        let mut app = MnxEditorApp::default();
+        app.mutate_doc(|doc| {
+            doc.global.title = Some("My Piece".to_string());
+            doc.global.subtitle = None;
+            if let Some(l) = doc.layout.as_mut() {
+                l.subtitle = None;
+            }
+            Some(())
+        });
+
+        let doc = app.parsed_mnx.as_ref().unwrap();
+        let pages = crate::layout::compute_score_layout(doc, 0.0);
+        let mut dl = crate::layout::display_list::DisplayList::new();
+        crate::pdf_export::populate_page_display_list(doc, &pages[0], &mut dl);
+
+        assert!(
+            dl.items
+                .iter()
+                .any(|item| item.id.as_deref() == Some("header_title")),
+            "header_title should still be present"
+        );
+        assert!(
+            !dl.items
+                .iter()
+                .any(|item| item.id.as_deref() == Some("header_subtitle")),
+            "Default layout header_subtitle should be blank when no subtitle is set"
+        );
+    }
+
+    #[test]
+    fn test_editorial_light_theme_visuals_and_setup_card_height() {
+        let ctx = egui::Context::default();
+        crate::setup_custom_fonts(&ctx);
+        egui_extras::install_image_loaders(&ctx);
+
+        let mut app = MnxEditorApp::default();
+        app.theme
+            .set_preset(crate::gui::theme::UiThemePreset::EditorialViolet);
+        app.theme.apply_if_needed(&ctx);
+
+        let light_tokens = crate::gui::theme::UiThemeTokens::editorial_violet();
+        let style = ctx.style_of(egui::Theme::Light);
+        assert!(
+            style.visuals.override_text_color.is_none(),
+            "Light theme should not override all widget text colors globally"
+        );
+        assert_ne!(
+            style.visuals.widgets.hovered.bg_fill,
+            egui::Color32::WHITE,
+            "Light theme hovered widget background must not wash out to pure white"
+        );
+        assert_eq!(
+            style.visuals.selection.stroke.color,
+            light_tokens.accent_royal.to_color32()
+        );
+        assert_eq!(
+            style.visuals.strong_text_color(),
+            light_tokens.text_primary.to_color32()
+        );
+        assert_eq!(
+            style.visuals.text_color(),
+            light_tokens.text_primary.to_color32()
+        );
+        assert_eq!(
+            style.visuals.weak_text_color(),
+            light_tokens.text_muted.to_color32()
+        );
+        assert_ne!(style.visuals.strong_text_color(), egui::Color32::WHITE);
+
+        app.view_mode = ViewMode::Setup;
+        app.synth_lab.open = true;
+        app.show_yaml_panel = true;
+
+        let raw_input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1360.0, 860.0),
+            )),
+            ..Default::default()
+        };
+        let mut embedded_height = 0.0_f32;
+        let mut out = ctx.run_ui(raw_input, |ui| {
+            let ranges = std::sync::Arc::clone(&app.cached_event_ranges);
+            let total = app.active_part_event_count();
+            app.render_top_panel(ui, &ranges, total);
+            app.render_central_panel(ui);
+            crate::gui::synth_editor::render_synth_editor_window(&mut app, ui.ctx());
+
+            egui::Window::new("probe_embedded_height")
+                .fixed_size(egui::vec2(560.0, 740.0))
+                .show(ui.ctx(), |ui| {
+                    let start_y = ui.cursor().top();
+                    app.render_embedded_instrument_setup(ui, 740.0);
+                    embedded_height = ui.min_rect().bottom() - start_y;
+                });
+        });
+        out.textures_delta.clear();
+
+        assert!(
+            embedded_height >= 280.0,
+            "Guitar embedded Instrument Setup should show all 6 string rows unclipped (got {} px)",
+            embedded_height
+        );
+    }
 }
 

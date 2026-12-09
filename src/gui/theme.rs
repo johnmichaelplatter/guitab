@@ -425,8 +425,13 @@ impl UiThemeTokens {
         visuals.extreme_bg_color = self.bg_input.to_color32();
         visuals.faint_bg_color = self.bg_highlight.to_color32();
         visuals.code_bg_color = self.bg_input.to_color32();
-        visuals.override_text_color = Some(self.text_primary.to_color32());
-        visuals.hyperlink_color = self.accent_neon.to_color32();
+        visuals.override_text_color = None;
+        visuals.weak_text_color = Some(self.text_muted.to_color32());
+        visuals.hyperlink_color = if self.dark_mode {
+            self.accent_neon.to_color32()
+        } else {
+            self.accent_royal.to_color32()
+        };
         visuals.warn_fg_color = self.status_warn.to_color32();
         visuals.error_fg_color = self.status_error.to_color32();
 
@@ -441,14 +446,21 @@ impl UiThemeTokens {
 
         visuals.selection.bg_fill = self
             .accent_royal
-            .with_alpha(if self.dark_mode { 115 } else { 70 })
+            .with_alpha(if self.dark_mode { 115 } else { 44 })
             .to_color32();
-        visuals.selection.stroke = Stroke::new(1.5, self.accent_neon.to_color32());
+        visuals.selection.stroke = Stroke::new(
+            1.5,
+            if self.dark_mode {
+                self.accent_neon.to_color32()
+            } else {
+                self.accent_royal.to_color32()
+            },
+        );
 
         visuals.widgets.noninteractive.bg_fill = self.bg_panel.to_color32();
         visuals.widgets.noninteractive.weak_bg_fill = self.bg_app.to_color32();
         visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, self.border_subtle.to_color32());
-        visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, self.text_secondary.to_color32());
+        visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, self.text_primary.to_color32());
         visuals.widgets.noninteractive.corner_radius = r_md;
 
         visuals.widgets.inactive.bg_fill = self.bg_toolbar_group.to_color32();
@@ -466,21 +478,60 @@ impl UiThemeTokens {
             .with_alpha(if self.dark_mode { 150 } else { 70 })
             .to_color32();
 
-        visuals.widgets.hovered.bg_fill = self.bg_elevated.to_color32();
+        visuals.widgets.hovered.bg_fill = if self.dark_mode {
+            self.bg_elevated.to_color32()
+        } else {
+            self.bg_toolbar_group.to_color32()
+        };
         visuals.widgets.hovered.weak_bg_fill = menu_hover_fill;
-        visuals.widgets.hovered.bg_stroke = Stroke::new(1.25, self.accent_neon.to_color32());
+        visuals.widgets.hovered.bg_stroke = Stroke::new(
+            1.25,
+            if self.dark_mode {
+                self.accent_neon.to_color32()
+            } else {
+                self.accent_royal.to_color32()
+            },
+        );
         visuals.widgets.hovered.fg_stroke = Stroke::new(1.25, self.text_primary.to_color32());
         visuals.widgets.hovered.corner_radius = r_md;
 
-        visuals.widgets.active.bg_fill = self.accent_royal.to_color32();
-        visuals.widgets.active.weak_bg_fill = self.accent_royal.to_color32();
-        visuals.widgets.active.bg_stroke = Stroke::new(1.5, self.accent_neon.to_color32());
-        visuals.widgets.active.fg_stroke = Stroke::new(1.5, self.icon_active.to_color32());
+        let active_bg = if self.dark_mode {
+            self.accent_royal.to_color32()
+        } else {
+            self.border_strong.to_color32()
+        };
+        let active_fg = if self.dark_mode {
+            self.icon_active.to_color32()
+        } else {
+            self.text_primary.to_color32()
+        };
+        visuals.widgets.active.bg_fill = active_bg;
+        visuals.widgets.active.weak_bg_fill = active_bg;
+        visuals.widgets.active.bg_stroke = Stroke::new(
+            1.5,
+            if self.dark_mode {
+                self.accent_neon.to_color32()
+            } else {
+                self.accent_royal.to_color32()
+            },
+        );
+        visuals.widgets.active.fg_stroke = Stroke::new(1.5, active_fg);
         visuals.widgets.active.corner_radius = r_md;
 
-        visuals.widgets.open.bg_fill = self.bg_elevated.to_color32();
+        visuals.widgets.open.bg_fill = if self.dark_mode {
+            self.bg_elevated.to_color32()
+        } else {
+            self.bg_toolbar_group.to_color32()
+        };
         visuals.widgets.open.weak_bg_fill = menu_open_fill;
-        visuals.widgets.open.bg_stroke = Stroke::new(1.25, self.accent_neon.to_color32());
+        visuals.widgets.open.bg_stroke = Stroke::new(
+            1.25,
+            if self.dark_mode {
+                self.accent_neon.to_color32()
+            } else {
+                self.accent_royal.to_color32()
+            },
+        );
         visuals.widgets.open.fg_stroke = Stroke::new(1.25, self.text_primary.to_color32());
         visuals.widgets.open.corner_radius = r_md;
 

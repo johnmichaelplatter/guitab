@@ -990,7 +990,12 @@ impl FretboardEditorState {
                 self.add_all_guide_frets();
             }
             if let Some(err) = &self.guide_error {
-                ui.colored_label(Color32::from_rgb(255, 110, 110), err);
+                let err_col = if ui.visuals().dark_mode {
+                    Color32::from_rgb(255, 110, 110)
+                } else {
+                    Color32::from_rgb(195, 30, 30)
+                };
+                ui.colored_label(err_col, err);
             }
         });
 
@@ -1306,10 +1311,15 @@ impl FretboardEditorState {
                                     egui::Frame::popup(ui.style()).show(ui, |ui| {
                                         ui.horizontal(|ui| {
                                             ui.label("Note:");
+                                            let note_col = if is_dark {
+                                                Color32::from_rgb(255, 215, 100)
+                                            } else {
+                                                Color32::from_rgb(145, 70, 0)
+                                            };
                                             ui.label(
                                                 egui::RichText::new(&fret.note_name)
                                                     .strong()
-                                                    .color(Color32::from_rgb(255, 215, 100)),
+                                                    .color(note_col),
                                             );
                                         });
                                     });
