@@ -539,8 +539,12 @@ impl GridLivePlayState {
     }
 
     pub fn silence_all_held_notes(&mut self) {
-        if let Some(tx) = &self.synth_sender {
-            tx.all_notes_off();
+        let had_synth_notes =
+            !self.active_synth_strings.is_empty() || !self.string_held_notes.is_empty();
+        if had_synth_notes {
+            if let Some(tx) = &self.synth_sender {
+                tx.all_notes_off();
+            }
         }
         self.active_synth_strings.clear();
         self.string_held_notes.clear();

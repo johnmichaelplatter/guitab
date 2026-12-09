@@ -790,7 +790,7 @@ impl MnxEditorApp {
                         for (mode, label) in [
                             (ViewMode::Setup, "Setup"),
                             (ViewMode::Continuous, "Write"),
-                            (ViewMode::Layout, "Engrave"),
+                            (ViewMode::Layout, "Layout"),
                         ] {
                             if ui.selectable_label(self.view_mode == mode, label).clicked() {
                                 if self.view_mode != mode {
@@ -928,7 +928,7 @@ impl MnxEditorApp {
 
                 ui.separator();
 
-                // Dorico-style Mode Tabs (~1.5x): Setup | Write | Engrave
+                // Dorico-style Mode Tabs (~1.5x): Setup | Write | Layout
                 let prev_mode = self.view_mode;
                 if crate::gui::widgets::segmented_switch_sized(
                     ui,
@@ -936,7 +936,7 @@ impl MnxEditorApp {
                     &[
                         (ViewMode::Setup, "Setup"),
                         (ViewMode::Continuous, "Write"),
-                        (ViewMode::Layout, "Engrave"),
+                        (ViewMode::Layout, "Layout"),
                     ],
                     1.5,
                 ) && prev_mode != self.view_mode
@@ -985,7 +985,7 @@ impl MnxEditorApp {
                     }
                 }
 
-                // Tab Zoom Control (- / % / +) in Write & Engrave modes
+                // Tab Zoom Control (- / % / +) in Write & Layout modes
                 if self.view_mode != ViewMode::Setup {
                     ui.separator();
                     let min_z = self.tab_min_zoom.clamp(0.25, 1.0);
@@ -1807,7 +1807,7 @@ impl MnxEditorApp {
                             .take(part_names.len())
                             .filter(|&&v| v)
                             .count();
-                        egui::ComboBox::from_id_salt("engrave_include_parts_combo")
+                        egui::ComboBox::from_id_salt("layout_include_parts_combo")
                             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                             .selected_text(format!("Include ({}/{})", visible_count, part_names.len()))
                             .show_ui(ui, |ui| {

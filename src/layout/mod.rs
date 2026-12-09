@@ -131,7 +131,60 @@ pub fn compute_score_layout_for_parts(
 
     let effective_base_spacing = if base_spacing > 0.0 { base_spacing } else { DEFAULT_LAYOUT_BASE_SPACING };
     let metrics = compute_measure_metrics_for_parts(doc, effective_base_spacing, &effective_parts);
-    let content_w = (page_w - margins.left - margins.right).max(200.0);
+
+    // Reserve left space inside the page margin for open-string / drum-line prefixes and
+    // multi-part instrument names (which are rendered right-aligned to the left of the opening barline).
+    let mut max_prefix_chars = 0usize;
+    let mut max_name_chars = 0usize;
+    for &p_idx in &effective_parts {
+        let Some(part) = doc.parts.get(p_idx) else {
+            continue;
+        };
+        if part.is_percussion() {
+            for pfx in crate::render::get_part_line_prefixes(part) {
+                max_prefix_chars = max_prefix_chars.max(pfx.chars().count());
+            }
+        } else {
+            let edo = part.edo();
+            let num_s = part.num_strings();
+            for s in 1..=num_s {
+                let lbl = if let Some(pitch) = part.get_string_tuning(s as u8) {
+                    crate::render::format_pitch(&pitch, edo)
+                } else {
+                    match s {
+                        1 => "E",
+                        2 => "B",
+                        3 => "G",
+                        4 => "D",
+                        5 => "A",
+                        6 => "E",
+                        7 => "B",
+                        8 => "F#",
+                        _ => "",
+                    }
+                    .to_string()
+                };
+                max_prefix_chars = max_prefix_chars.max(lbl.chars().count());
+            }
+        }
+        if effective_parts.len() > 1 {
+            max_name_chars = max_name_chars.max(part.display_name(p_idx).chars().count());
+        }
+    }
+    let prefix_w = if max_prefix_chars > 0 {
+        (max_prefix_chars as f32) * 6.5 + 8.0
+    } else {
+        0.0
+    };
+    let name_w = if effective_parts.len() > 1 && max_name_chars > 0 {
+        ((max_name_chars as f32) * 6.4 + 10.0).min(150.0)
+    } else {
+        0.0
+    };
+    let max_indent = (page_w - margins.left - margins.right - 220.0).max(0.0);
+    let system_left_indent = prefix_w.max(name_w).min(max_indent);
+
+    let content_w = (page_w - margins.left - system_left_indent - margins.right).max(200.0);
     let locked_systems = doc.layout.as_ref().map(|l| l.locked_systems.as_slice()).unwrap_or(&[]);
     let system_breaks = break_measures_into_systems(&metrics, content_w, locked_systems);
     let mut pages = pack_systems_into_pages(
@@ -143,6 +196,9 @@ pub fn compute_score_layout_for_parts(
         system_gap,
         first_page_header_height,
     );
+    for page in &mut pages {
+        page.left_indent = system_left_indent;
+    }
     justify_systems(&mut pages, &metrics, justify_last);
 
     pages

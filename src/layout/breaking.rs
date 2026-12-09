@@ -24,6 +24,7 @@ pub struct PageLayout {
     pub width: f32,
     pub height: f32,
     pub margins: PageMargins,
+    pub left_indent: f32,
 }
 
 /// Breaks a sequence of measures into systems based on content width, automatic wrapping,
@@ -138,6 +139,7 @@ pub fn pack_systems_into_pages(
                 width: page_width,
                 height: page_height,
                 margins: margins.clone(),
+                left_indent: 0.0,
             });
             page_number += 1;
             current_page_systems = Vec::new();
@@ -163,6 +165,7 @@ pub fn pack_systems_into_pages(
                 width: page_width,
                 height: page_height,
                 margins: margins.clone(),
+                left_indent: 0.0,
             });
             page_number += 1;
             current_page_systems = Vec::new();
@@ -177,6 +180,7 @@ pub fn pack_systems_into_pages(
             width: page_width,
             height: page_height,
             margins: margins.clone(),
+            left_indent: 0.0,
         });
     }
 

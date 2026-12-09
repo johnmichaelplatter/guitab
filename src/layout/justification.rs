@@ -12,7 +12,7 @@ pub fn justify_systems(
     let mut current_global_system = 0;
 
     for page in pages.iter_mut() {
-        let content_width = page.width - page.margins.left - page.margins.right;
+        let content_width = (page.width - page.margins.left - page.left_indent - page.margins.right).max(120.0);
 
         for system in &mut page.systems {
             current_global_system += 1;
@@ -58,7 +58,7 @@ pub fn justify_systems(
                 }
             }
 
-            let mut current_x = page.margins.left;
+            let mut current_x = page.margins.left + page.left_indent;
             for &w in &widths {
                 x_positions.push(current_x);
                 current_x += w;

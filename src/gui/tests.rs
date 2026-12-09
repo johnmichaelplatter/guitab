@@ -8757,7 +8757,7 @@ parts:
             frame_out.textures_delta.clear();
         }
 
-        // Engrave / Layout mode Ensemble with Include dropdown
+        // Layout mode Ensemble with Include dropdown
         app.active_dialog = ActiveDialog::None;
         app.view_mode = ViewMode::Layout;
         app.layout_view_tab = LayoutViewTab::Ensemble;
@@ -8884,7 +8884,7 @@ parts:
             assert_eq!(app.setup_embedded_is_percussion, part_idx == 1);
         }
 
-        // Test Left Notation Palette (reordered 3-column Modifiers/Technique/Barlines) in Write & Engrave
+        // Test Left Notation Palette (reordered 3-column Modifiers/Technique/Barlines) in Write & Layout
         app.select_part(0);
         app.show_notation_palette = true;
         for mode in [ViewMode::Continuous, ViewMode::Layout] {
@@ -9000,6 +9000,138 @@ parts:
         assert_eq!(app.inspector_tab, InspectorTab::Midi);
         assert_eq!(app.string_channel_dialog_part_idx, 0);
         assert_eq!(app.selected_part_idx, 0);
+    }
+
+    #[test]
+    fn test_cross_part_preview_not_silenced_by_live_play_sync() {
+        let mut app = MnxEditorApp::default();
+        let perc_lines = crate::presets::standard_6_line_kit_configs();
+        app.add_new_percussion_part("Drums".to_string(), perc_lines);
+
+        let (engine, mut mixer) = crate::synth::SynthEngine::new_headless(48_000.0, 2);
+        let tx = engine.sender();
+        app.synth_engine = Some(engine);
+        app.sync_all_parts_to_synth_engine();
+        app.midi_player.set_synth_routing(Some(tx), false);
+
+        // Start on a rest/empty part 1 (with no grid notes held), simulating having synced part 1
+        app.select_part(1);
+        app.sync_live_play_config();
+        assert_eq!(app.last_synced_part_idx, Some(1));
+
+        let mut buf = [0.0_f32; 512];
+        mixer.process_f32(&mut buf, 2);
+
+        // Now click a Guitar note on part 0 and preview it on frame N
+        app.select_part(0);
+        app.selected_event_idx = Some(0);
+        app.selected_note_idx_in_event = Some(0);
+        app.preview_selected_sound();
+
+        // Simulate frame N+1 calling sync_live_play_config() when live_play_dirty is true
+        assert!(app.live_play_dirty);
+        app.sync_live_play_config();
+
+        // The guitar preview note must NOT have been killed by tx.all_notes_off()
+        let mut peak = 0.0_f32;
+        for _ in 0..10 {
+            mixer.process_f32(&mut buf, 2);
+            for &s in &buf {
+                peak = peak.max(s.abs());
+            }
+        }
+        assert!(
+            peak > 0.01,
+            "Cross-part note preview should ring instead of popping/muting (peak={})",
+            peak
+        );
+    }
+
+    #[test]
+    fn test_pdf_layout_instrument_names_respect_left_margin() {
+        let mut app = MnxEditorApp::default();
+        app.add_new_percussion_part(
+            "Drum Kit".to_string(),
+            crate::presets::standard_6_line_kit_configs(),
+        );
+        app.mutate_doc(|doc| {
+            doc.parts[0].name = Some("Acoustic Guitar".to_string());
+            Some(())
+        });
+
+        let doc = app.parsed_mnx.as_ref().unwrap().clone();
+        let pages = crate::layout::compute_score_layout_for_parts(&doc, 30.0, &[0, 1]);
+        assert!(!pages.is_empty());
+        assert!(pages[0].left_indent > 0.0);
+
+        let sys0 = &pages[0].systems[0];
+        let min_x = pages[0].margins.left + pages[0].left_indent - 0.1;
+        assert!(
+            sys0.measure_x_positions[0] >= min_x,
+            "System start x ({}) must reserve space for instrument names inside left margin ({})",
+            sys0.measure_x_positions[0],
+            min_x
+        );
+
+        let mut dl = crate::layout::display_list::DisplayList::new();
+        crate::pdf_export::populate_page_display_list_for_parts(&doc, &pages[0], &mut dl, &[0, 1]);
+        let has_guitar_label = dl.items.iter().any(|item| {
+            item.id.as_deref() == Some("part_label_0_0")
+        });
+        assert!(has_guitar_label);
+
+        let pdf_bytes = crate::pdf_export::generate_score_pdf_bytes_for_parts(&doc, &pages, &[0, 1])
+            .expect("PDF export with multi-part instrument names");
+        assert!(pdf_bytes.starts_with(b"%PDF-"));
+    }
+
+    #[test]
+    fn test_embedded_setup_live_apply_and_reset() {
+        let ctx = egui::Context::default();
+        crate::setup_custom_fonts(&ctx);
+        egui_extras::install_image_loaders(&ctx);
+
+        let mut app = MnxEditorApp::default();
+        app.view_mode = ViewMode::Setup;
+        app.select_part(0);
+
+        let orig_edo = app.parsed_mnx.as_ref().unwrap().parts[0].edo();
+        app.sync_embedded_setup_if_needed(false);
+
+        // Live apply guitar name + EDO without clicking any Accept button
+        app.setup_embedded_name_buf = "Classical Nylon".to_string();
+        if let Some(form) = app.setup_embedded_form.as_mut() {
+            form.edo = 19;
+        }
+        // Trigger live apply directly through helper path
+        let raw_input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1360.0, 860.0),
+            )),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw_input.clone(), |ui| {
+            app.render_central_panel(ui);
+        });
+        out.textures_delta.clear();
+
+        // Simulate an interactive edit inside the setup state followed by calling live apply
+        app.setup_embedded_name_buf = "Baritone 19".to_string();
+        if let Some(form) = app.setup_embedded_form.as_mut() {
+            form.edo = 19;
+        }
+        app.apply_embedded_setup_changes_for_test();
+
+        let doc = app.parsed_mnx.as_ref().unwrap();
+        assert_eq!(doc.parts[0].name.as_deref(), Some("Baritone 19"));
+        assert_eq!(doc.parts[0].edo(), 19);
+
+        // Verify initial snapshot was preserved for Reset
+        assert_eq!(
+            app.setup_embedded_initial_part.as_ref().unwrap().edo(),
+            orig_edo
+        );
     }
 }
 

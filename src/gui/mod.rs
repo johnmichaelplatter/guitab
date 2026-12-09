@@ -151,6 +151,8 @@ pub struct MnxEditorApp {
     pub(crate) setup_embedded_is_percussion: bool,
     pub(crate) setup_embedded_name_buf: String,
     pub(crate) setup_embedded_percussion_lines: Vec<crate::presets::PercussionLineConfig>,
+    pub(crate) setup_embedded_initial_part: Option<crate::mnx::Part>,
+    pub(crate) setup_embedded_initial_global_tuning: Option<Option<crate::mnx::GlobalTuningExt>>,
     pub(crate) preset_dialog_return_to_embedded: bool,
     pub(crate) show_string_channels_popup: bool, // Toggle state for String Channels dropdown panel
     pub(crate) show_grid_controllers_popup: bool, // Toggle state for Grid Controllers dropdown panel
@@ -590,6 +592,8 @@ impl MnxEditorApp {
             setup_embedded_is_percussion: false,
             setup_embedded_name_buf: String::from("Guitar"),
             setup_embedded_percussion_lines: crate::presets::standard_6_line_kit_configs(),
+            setup_embedded_initial_part: None,
+            setup_embedded_initial_global_tuning: None,
             preset_dialog_return_to_embedded: false,
             show_string_channels_popup: false,
             show_grid_controllers_popup: false,
@@ -3086,6 +3090,18 @@ impl MnxEditorApp {
             || self.setup_embedded_is_percussion != part_perc;
 
         if needs_rebuild {
+            if !same_part || self.setup_embedded_initial_part.is_none() {
+                self.setup_embedded_initial_part = self
+                    .parsed_mnx
+                    .as_ref()
+                    .and_then(|d| d.parts.get(p_idx).or_else(|| d.parts.first()))
+                    .cloned();
+                self.setup_embedded_initial_global_tuning = Some(
+                    self.parsed_mnx
+                        .as_ref()
+                        .and_then(|d| d.global.ext.tuning.clone()),
+                );
+            }
             let preserve_fb = same_part
                 && self
                     .setup_embedded_form
@@ -4169,7 +4185,7 @@ impl eframe::App for MnxEditorApp {
         self.render_status_bar(ui, &event_ranges, total_events);
         self.render_error_panel(ui);
 
-        // 3. Collapsible Left Vertical Notation Palette (Write / Engrave modes)
+        // 3. Collapsible Left Vertical Notation Palette (Write / Layout modes)
         self.render_left_notation_palette(ui);
 
         // 4. Right Tabbed Inspector Drawer (YAML | MIDI | Grid)
@@ -4177,7 +4193,7 @@ impl eframe::App for MnxEditorApp {
             self.render_yaml_panel(ui, text_edit_id, &event_ranges);
         }
 
-        // 5. Central Workspace (Setup | Write | Engrave)
+        // 5. Central Workspace (Setup | Write | Layout)
         self.render_central_panel(ui);
 
         // 6. Modal Dialogs & Keyboard Shortcuts Window

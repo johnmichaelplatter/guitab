@@ -526,6 +526,13 @@ fn render_instrument_setup_contents(
                                                 .color(theme.text_primary.to_color32()),
                                         );
                                     });
+                                ui.label("Name:");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut line.name)
+                                        .desired_width(110.0)
+                                        .hint_text("Component Name"),
+                                );
+
                                 ui.label("Label:");
                                 ui.add(
                                     egui::TextEdit::singleline(&mut line.short_name)
@@ -534,13 +541,6 @@ fn render_instrument_setup_contents(
                                 )
                                 .on_hover_text(
                                     "2-4 character label displayed at the left of the staff line",
-                                );
-
-                                ui.label("Name:");
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut line.name)
-                                        .desired_width(110.0)
-                                        .hint_text("Component Name"),
                                 );
 
                                 ui.label("Main Symbol:");
@@ -602,19 +602,73 @@ fn render_instrument_setup_contents(
                                     {
                                         ui.horizontal(|ui| {
                                             let prev_sym = sym_str.clone();
-                                            let resp = ui
-                                                .add(
-                                                    egui::TextEdit::singleline(sym_str)
-                                                        .desired_width(24.0),
-                                                )
-                                                .on_hover_text(
+                                            let sym_font = egui::FontId::new(
+                                                13.5,
+                                                theme.font_fret.family.to_egui_family(),
+                                            );
+                                            let mut edit_hovered_or_focused = false;
+                                            let mut resp_opt = None;
+                                            let frame_resp = egui::Frame::new()
+                                                .fill(theme.bg_highlight.to_color32())
+                                                .stroke(egui::Stroke::new(
+                                                    1.0,
+                                                    theme.border_subtle.to_color32(),
+                                                ))
+                                                .corner_radius(egui::CornerRadius::same(4))
+                                                .inner_margin(egui::Margin::symmetric(6, 1))
+                                                .show(ui, |ui| {
+                                                    ui.allocate_ui_with_layout(
+                                                        egui::vec2(16.0, 18.0),
+                                                        egui::Layout::centered_and_justified(
+                                                            egui::Direction::LeftToRight,
+                                                        ),
+                                                        |ui| {
+                                                            let resp = ui.add(
+                                                                egui::TextEdit::singleline(sym_str)
+                                                                    .frame(egui::Frame::NONE)
+                                                                    .background_color(
+                                                                        egui::Color32::TRANSPARENT,
+                                                                    )
+                                                                    .font(sym_font)
+                                                                    .text_color(
+                                                                        theme
+                                                                            .text_primary
+                                                                            .to_color32(),
+                                                                    )
+                                                                    .horizontal_align(
+                                                                        egui::Align::Center,
+                                                                    )
+                                                                    .desired_width(16.0),
+                                                            );
+                                                            edit_hovered_or_focused =
+                                                                resp.hovered() || resp.has_focus();
+                                                            resp_opt = Some(resp);
+                                                        },
+                                                    );
+                                                })
+                                                .response;
+                                            if frame_resp.hovered() || edit_hovered_or_focused {
+                                                ui.painter().rect_stroke(
+                                                    frame_resp.rect,
+                                                    egui::CornerRadius::same(4),
+                                                    egui::Stroke::new(
+                                                        1.5,
+                                                        theme.accent_neon.to_color32(),
+                                                    ),
+                                                    egui::StrokeKind::Inside,
+                                                );
+                                            }
+                                            if let Some(resp) = resp_opt {
+                                                let changed = resp.changed();
+                                                resp.on_hover_text(
                                                     "Single lowercase letter symbol (a-z) typed on this line (e.g. b, r, o, x, p)",
                                                 );
-                                            if resp.changed() {
-                                                *sym_str = sanitize_tab_letter_mapping_input(
-                                                    sym_str,
-                                                    &prev_sym,
-                                                );
+                                                if changed {
+                                                    *sym_str = sanitize_tab_letter_mapping_input(
+                                                        sym_str,
+                                                        &prev_sym,
+                                                    );
+                                                }
                                             }
                                             ui.label("->");
                                             egui::ComboBox::from_id_salt(format!(
@@ -702,13 +756,11 @@ fn render_instrument_setup_contents(
 
         ui.separator();
         ui.horizontal(|ui| {
-            if ui.button("Accept").clicked() {
+            if !embedded && ui.button("Accept").clicked() {
                 apply_action = Some(DialogAction::ApplyPercussionSetup {
                     is_new_tab: *is_new_tab,
                 });
-                if !embedded {
-                    close_dialog = true;
-                }
+                close_dialog = true;
             }
             if embedded {
                 if ui.button("Reset").clicked() {
@@ -900,7 +952,8 @@ fn render_instrument_setup_contents(
         }
     });
 
-    let scroll_h = if embedded {
+    let expand_vert = embedded && *show_custom_fretboard;
+    let scroll_h = if expand_vert {
         (ui.available_height() - 42.0).max(160.0)
     } else {
         body_scroll_max_h
@@ -912,14 +965,16 @@ fn render_instrument_setup_contents(
             "instrument_setup_stringed_body_scroll"
         })
         .max_height(scroll_h)
-        .auto_shrink([false, !embedded])
+        .auto_shrink([false, !expand_vert])
         .show(ui, |ui| {
             if *tuning_mode == InstrumentTuningMode::Edo {
                 ui.horizontal(|ui| {
                     ui.label("Equal Divisions of the Octave:");
                     ui.add(egui::DragValue::new(edo).range(1..=100));
-                    ui.label("EDO steps per fret:");
-                    ui.add(egui::DragValue::new(step_multiplier).range(1..=10));
+                    if fretboard_editor.frets.is_empty() {
+                        ui.label("EDO steps per fret:");
+                        ui.add(egui::DragValue::new(step_multiplier).range(1..=10));
+                    }
                 });
             } else {
                 egui::Frame::new()
@@ -1118,7 +1173,7 @@ fn render_instrument_setup_contents(
 
     ui.separator();
     ui.horizontal_wrapped(|ui| {
-        if ui.button("Accept").clicked() {
+        if !embedded && ui.button("Accept").clicked() {
             apply_action = Some(DialogAction::ApplyInstrumentSetup(Box::new(snapshot_form(
                 *num_strings,
                 *edo,
@@ -1131,9 +1186,7 @@ fn render_instrument_setup_contents(
                 fretboard_editor,
                 *is_new_tab,
             ))));
-            if !embedded {
-                close_dialog = true;
-            }
+            close_dialog = true;
         }
         let toggle_label = if *show_custom_fretboard {
             "Hide Custom Fretboard Editor    "
@@ -1193,6 +1246,20 @@ impl MnxEditorApp {
         let mut perc_lines = self.setup_embedded_percussion_lines.clone();
         let body_scroll_max_h = (body_height - 230.0).max(200.0);
 
+        let before_name = name_buf.clone();
+        let before_perc_lines = perc_lines.clone();
+        let before_num_strings = form.num_strings;
+        let before_edo = form.edo;
+        let before_step = form.step_multiplier;
+        let before_tuning_mode = form.tuning_mode;
+        let before_tunings_text = form.tunings_text.clone();
+        let before_tunings_name = form.tunings_name.clone();
+        let before_tunings_octave = form.tunings_octave.clone();
+        let before_frets = form.fretboard_editor.frets.clone();
+        let before_ref_step = form.fretboard_editor.reference_note_step.clone();
+        let before_ref_oct = form.fretboard_editor.reference_note_octave;
+        let before_ref_freq = form.fretboard_editor.reference_frequency_hz;
+
         let (action_opt, _close_ignored, reset_embedded) = render_instrument_setup_contents(
             ui,
             &theme,
@@ -1209,12 +1276,41 @@ impl MnxEditorApp {
             body_scroll_max_h,
         );
 
+        let live_changed = name_buf != before_name
+            || perc_lines != before_perc_lines
+            || form.num_strings != before_num_strings
+            || form.edo != before_edo
+            || form.step_multiplier != before_step
+            || form.tuning_mode != before_tuning_mode
+            || form.tunings_text != before_tunings_text
+            || form.tunings_name != before_tunings_name
+            || form.tunings_octave != before_tunings_octave
+            || form.fretboard_editor.frets != before_frets
+            || form.fretboard_editor.reference_note_step != before_ref_step
+            || form.fretboard_editor.reference_note_octave != before_ref_oct
+            || (form.fretboard_editor.reference_frequency_hz - before_ref_freq).abs() > 1e-6;
+
         self.setup_embedded_is_percussion = is_perc;
         self.setup_embedded_name_buf = name_buf;
         self.setup_embedded_percussion_lines = perc_lines;
         self.setup_embedded_form = Some(form);
 
         if reset_embedded {
+            self.end_interactive_gesture();
+            let p_idx = self.selected_part_idx;
+            if let Some(orig_part) = self.setup_embedded_initial_part.clone() {
+                let orig_global_tuning = self
+                    .setup_embedded_initial_global_tuning
+                    .clone()
+                    .unwrap_or(None);
+                self.mutate_doc(|doc| {
+                    if let Some(slot) = doc.parts.get_mut(p_idx) {
+                        *slot = orig_part.clone();
+                    }
+                    doc.global.ext.tuning = orig_global_tuning.clone();
+                    Some(())
+                });
+            }
             self.sync_embedded_setup_if_needed(true);
             return;
         }
@@ -1233,6 +1329,242 @@ impl MnxEditorApp {
                 _ => {}
             }
             self.execute_dialog_action(action);
+        } else if live_changed {
+            let p_idx = self.selected_part_idx;
+            if is_perc {
+                self.apply_embedded_percussion_live(p_idx);
+            } else {
+                self.apply_embedded_stringed_live(p_idx);
+            }
+        }
+    }
+
+    fn apply_embedded_percussion_live(&mut self, part_idx: usize) {
+        let name = self.setup_embedded_name_buf.trim().to_string();
+        let lines = self.setup_embedded_percussion_lines.clone();
+        let (kit, id_remap) = crate::presets::line_configs_to_kit_with_id_map(&lines);
+        if self.mutate_doc_interactive(|doc| {
+            let Some(part) = doc.parts.get_mut(part_idx) else {
+                return false;
+            };
+            if !name.is_empty() {
+                part.name = Some(name);
+            }
+            part.kit = Some(kit.clone());
+            part.ext.tuning = None;
+            part.ext.micro_fret_divisions = None;
+            part.ext.fret_step_multiplier = None;
+            part.ext.custom_frets = None;
+            if part.ext.midi_channel.is_none() {
+                part.ext.midi_channel = Some(10);
+            }
+            for ev in part.events_mut() {
+                ev.notes.clear();
+                for kn in &mut ev.kit_notes {
+                    if let Some(new_id) = id_remap.get(&kn.kit_component) {
+                        kn.kit_component = new_id.clone();
+                    }
+                }
+                let mut seen = std::collections::HashSet::new();
+                ev.kit_notes.retain(|kn| {
+                    kit.contains_key(&kn.kit_component) && seen.insert(kn.kit_component.clone())
+                });
+            }
+            true
+        }) && (self.show_yaml_panel || cfg!(test))
+        {
+            self.ensure_yaml_synced();
+            self.refresh_cached_event_ranges();
+        }
+    }
+
+    fn apply_embedded_stringed_live(&mut self, part_idx: usize) {
+        let Some(form) = self.setup_embedded_form.as_ref().cloned() else {
+            return;
+        };
+        let num_strings = form.num_strings;
+        let edo = form.edo;
+        let step_multiplier = form.step_multiplier;
+        let tuning_mode = form.tuning_mode;
+        let name = self.setup_embedded_name_buf.trim().to_string();
+        let tuning_calc = crate::edo::EdoTuning::new(edo as u32);
+        let mut tunings = Vec::with_capacity(num_strings as usize);
+
+        if tuning_mode == InstrumentTuningMode::RatioCents {
+            if !crate::fretboard_editor::is_valid_ups_downs_name(
+                &form.fretboard_editor.reference_note_step,
+            ) {
+                return;
+            }
+            for s in 0..num_strings as usize {
+                let Some((norm_step, _)) =
+                    crate::fretboard_editor::parse_ratio_or_cents_to_cents(&form.tunings_text[s])
+                else {
+                    return;
+                };
+                if !crate::fretboard_editor::is_valid_ups_downs_name(&form.tunings_name[s]) {
+                    return;
+                }
+                tunings.push(crate::mnx::StringTuning {
+                    string: (s + 1) as u8,
+                    pitch: crate::mnx::Pitch {
+                        step: norm_step,
+                        alter: None,
+                        octave: form.tunings_octave[s],
+                        ext: crate::mnx::PitchExt {
+                            name: Some(form.tunings_name[s].trim().to_string()),
+                        },
+                    },
+                });
+            }
+        } else {
+            for s in 0..num_strings as usize {
+                let Some(pitch) =
+                    tuning_calc.parse_pitch_string(&form.tunings_text[s], form.tunings_octave[s])
+                else {
+                    return;
+                };
+                tunings.push(crate::mnx::StringTuning {
+                    string: (s + 1) as u8,
+                    pitch,
+                });
+            }
+        }
+
+        let mut fb_state = form.fretboard_editor;
+        fb_state.sync_num_strings(num_strings);
+
+        if let Some(s) = self.editing_string {
+            if s > num_strings {
+                self.editing_string = Some(num_strings.max(1));
+            }
+        }
+
+        let changed = self.mutate_doc_interactive(|doc| {
+            let Some(p) = doc.parts.get_mut(part_idx) else {
+                return false;
+            };
+            if !name.is_empty() {
+                p.name = Some(name);
+            }
+            p.ext.tuning = Some(tunings);
+
+            if !fb_state.frets.is_empty() {
+                let alter_mode = crate::fretboard_editor::classify_fretboard_alter_mode(
+                    &fb_state.frets,
+                    fb_state.reference_frequency_hz,
+                );
+                p.ext.custom_frets = Some(fb_state.frets.clone());
+                if tuning_mode == InstrumentTuningMode::RatioCents
+                    || matches!(
+                        alter_mode,
+                        crate::fretboard_editor::CustomFretboardAlterMode::PureRatio { .. }
+                    )
+                {
+                    p.ext.micro_fret_divisions = None;
+                    p.ext.fret_step_multiplier = None;
+                } else {
+                    p.ext.micro_fret_divisions = Some(edo);
+                    p.ext.fret_step_multiplier = Some(step_multiplier);
+                }
+            } else {
+                p.ext.custom_frets = None;
+                if tuning_mode == InstrumentTuningMode::RatioCents {
+                    p.ext.micro_fret_divisions = None;
+                    p.ext.fret_step_multiplier = None;
+                } else {
+                    p.ext.micro_fret_divisions = Some(edo);
+                    p.ext.fret_step_multiplier = Some(step_multiplier);
+                }
+            }
+
+            let any_ratio_or_cents = tuning_mode == InstrumentTuningMode::RatioCents
+                || (!fb_state.frets.is_empty()
+                    && matches!(
+                        crate::fretboard_editor::classify_fretboard_alter_mode(
+                            &fb_state.frets,
+                            fb_state.reference_frequency_hz,
+                        ),
+                        crate::fretboard_editor::CustomFretboardAlterMode::PureRatio { .. }
+                    ));
+            if any_ratio_or_cents {
+                doc.global.ext.tuning = Some(crate::mnx::GlobalTuningExt {
+                    reference_note: Some(crate::mnx::ReferenceNoteSpec {
+                        pitch: crate::mnx::Pitch {
+                            step: fb_state.reference_note_step.clone(),
+                            alter: None,
+                            octave: fb_state.reference_note_octave,
+                            ext: crate::mnx::PitchExt::default(),
+                        },
+                        frequency_hz: fb_state.reference_frequency_hz,
+                    }),
+                });
+            }
+
+            let part_clone = doc.parts[part_idx].clone();
+            let ref_note = doc
+                .global
+                .ext
+                .tuning
+                .as_ref()
+                .and_then(|t| t.reference_note.as_ref())
+                .cloned();
+
+            fn resync_items(
+                items: &mut [crate::mnx::SequenceItem],
+                part_clone: &crate::mnx::Part,
+                num_strings: u8,
+                ref_note: Option<&crate::mnx::ReferenceNoteSpec>,
+            ) {
+                for item in items {
+                    match item {
+                        crate::mnx::SequenceItem::Event(ev) => {
+                            ev.notes.retain(|n| n.string.is_none_or(|s| s <= num_strings));
+                            for note in &mut ev.notes {
+                                if let Some(string) = note.string {
+                                    if let Some(f) = note.effective_fret() {
+                                        if let Some(new_pitch) =
+                                            crate::yaml_editor::calculate_pitch_for_string_decimal_fret_with_ref(
+                                                part_clone, string, f, ref_note,
+                                            )
+                                        {
+                                            note.pitch = new_pitch;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        crate::mnx::SequenceItem::Tuplet(tup) => {
+                            resync_items(&mut tup.content, part_clone, num_strings, ref_note);
+                        }
+                        crate::mnx::SequenceItem::Grace(g) => {
+                            resync_items(&mut g.content, part_clone, num_strings, ref_note);
+                        }
+                    }
+                }
+            }
+
+            for m in &mut doc.parts[part_idx].measures {
+                for seq in &mut m.sequences {
+                    resync_items(&mut seq.content, &part_clone, num_strings, ref_note.as_ref());
+                }
+            }
+            true
+        });
+
+        if changed && (self.show_yaml_panel || cfg!(test)) {
+            self.ensure_yaml_synced();
+            self.refresh_cached_event_ranges();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn apply_embedded_setup_changes_for_test(&mut self) {
+        let p_idx = self.selected_part_idx;
+        if self.setup_embedded_is_percussion {
+            self.apply_embedded_percussion_live(p_idx);
+        } else {
+            self.apply_embedded_stringed_live(p_idx);
         }
     }
 

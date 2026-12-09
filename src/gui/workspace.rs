@@ -432,7 +432,7 @@ impl MnxEditorApp {
                         let is_testing = self.midi_player.is_sync_testing()
                             && self.sync_test_target == Some((dialog_p_idx, port_id));
                         ui.horizontal(|ui| {
-                            ui.label("MIDI Sync:");
+                            ui.label("MIDI <=> Synth Sync:");
                             if ui
                                 .add(
                                     egui::DragValue::new(&mut offset_ms)
@@ -452,8 +452,8 @@ impl MnxEditorApp {
                                 )
                                 .on_hover_text(
                                     "Per-MIDI-port latency compensation (saved on this computer).\n\
-                                     +ms: External MIDI sounds late (e.g. IAC -> softsynth) — fires MIDI earlier.\n\
-                                     -ms: External MIDI sounds early (e.g. hardware synth) — delays MIDI.",
+                                     +ms: Fires MIDI earlier.\n\
+                                     -ms: Delays MIDI.",
                                 )
                                 .changed()
                             {
@@ -2403,6 +2403,7 @@ impl MnxEditorApp {
     /// Renders the dedicated Dorico-style `Setup` workspace for score metadata, instruments,
     /// and full-height embedded `Instrument Setup`.
     pub(crate) fn render_setup_workspace(&mut self, ui: &mut egui::Ui) {
+        self.sync_embedded_setup_if_needed(false);
         let theme = self.active_theme(ui);
         ui.add_space(4.0);
         ui.horizontal(|ui| {
@@ -2415,18 +2416,25 @@ impl MnxEditorApp {
 
         let body_h = (ui.available_height() - 4.0).max(320.0);
         let avail_w = ui.available_width();
-        let gap = 12.0;
+        let gap = 10.0;
         let left_w = ((avail_w - gap) * 0.36)
             .clamp(280.0, 420.0)
             .min((avail_w - gap - 360.0).max(240.0));
         let right_w = (avail_w - left_w - gap).max(300.0);
+        let expand_setup_card = self.setup_embedded_is_percussion
+            || self
+                .setup_embedded_form
+                .as_ref()
+                .is_some_and(|f| f.show_custom_fretboard);
 
         ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
             // Left column: Score Instruments + Score Metadata (bounded width, scrollable if tall)
             ui.allocate_ui_with_layout(
                 egui::vec2(left_w, body_h),
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
                     ui.set_max_width(left_w);
                     egui::ScrollArea::vertical()
                         .id_salt("setup_left_col_scroll")
@@ -2668,17 +2676,20 @@ impl MnxEditorApp {
                 },
             );
 
-            ui.add_space(gap);
-
-            // Right column: Full-height embedded Instrument Setup
+            // Right column: Embedded Instrument Setup
             ui.allocate_ui_with_layout(
-                egui::vec2(right_w, body_h),
+                egui::vec2(right_w, if expand_setup_card { body_h } else { 0.0 }),
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
                     ui.set_max_width(right_w);
-                    ui.set_min_height(body_h - 4.0);
+                    if expand_setup_card {
+                        ui.set_min_height(body_h - 4.0);
+                    }
                     inspector_section_card(ui, "Instrument Setup", |ui| {
-                        ui.set_min_height((body_h - 44.0).max(260.0));
+                        if expand_setup_card {
+                            ui.set_min_height((body_h - 44.0).max(260.0));
+                        }
                         self.render_embedded_instrument_setup(ui, body_h - 32.0);
                     });
                 },
@@ -2851,7 +2862,7 @@ impl MnxEditorApp {
                         } else if self.view_mode == ViewMode::Setup {
                             ("SETUP", theme.accent_royal)
                         } else if self.view_mode == ViewMode::Layout {
-                            ("ENGRAVE", theme.accent_neon)
+                            ("LAYOUT", theme.accent_neon)
                         } else if self.is_editing_fret {
                             ("EDIT FRET", theme.accent_edit)
                         } else if self.grid_input.is_grid_input_mode {
@@ -3135,7 +3146,7 @@ impl MnxEditorApp {
                                 row(ui, "Shift+B", "Append new measure to score");
                             });
                             cols[1].add_space(6.0);
-                            hotkey_section_card(&mut cols[1], "File, Clipboard, Engrave & Theme", &|ui| {
+                            hotkey_section_card(&mut cols[1], "File, Clipboard, Layout & Theme", &|ui| {
                                 row(ui, &format!("{cmd}+N / {cmd}+O"), "New / Open file");
                                 row(ui, &format!("{cmd}+S / {cmd}+Shift+S"), "Save / Save As");
                                 row(ui, &format!("{cmd}+Z / {cmd}+Shift+Z"), "Undo / Redo (+ Y on Win)");
