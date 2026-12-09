@@ -31,6 +31,10 @@ pub(crate) fn setup_custom_fonts(ctx: &egui::Context) {
         "BravuraText".to_owned(),
         egui::FontData::from_static(include_bytes!("../assets/BravuraText.otf")).into(),
     );
+    fonts.font_data.insert(
+        "Jost".to_owned(),
+        egui::FontData::from_static(include_bytes!("../assets/Jost/Jost-500-Medium.ttf")).into(),
+    );
     fonts
         .families
         .entry(egui::FontFamily::Name("Bravura".into()))
@@ -41,6 +45,11 @@ pub(crate) fn setup_custom_fonts(ctx: &egui::Context) {
         .entry(egui::FontFamily::Name("BravuraText".into()))
         .or_default()
         .insert(0, "BravuraText".to_owned());
+    fonts
+        .families
+        .entry(egui::FontFamily::Name("Jost".into()))
+        .or_default()
+        .insert(0, "Jost".to_owned());
     fonts
         .families
         .entry(egui::FontFamily::Name("Serif".into()))

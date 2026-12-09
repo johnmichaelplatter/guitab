@@ -74,6 +74,10 @@ pub fn generate_score_pdf_bytes_for_parts(
         .add_external_font(std::io::Cursor::new(epaint_default_fonts::UBUNTU_LIGHT))
         .or_else(|_| pdf_doc.add_builtin_font(BuiltinFont::Helvetica))
         .map_err(|e| format!("Failed to load text font: {:?}", e))?;
+    let jost_bytes = include_bytes!("../assets/Jost/Jost-500-Medium.ttf");
+    let jost_font = pdf_doc
+        .add_external_font(std::io::Cursor::new(jost_bytes))
+        .unwrap_or_else(|_| text_font.clone());
 
     let helvetica = pdf_doc.add_builtin_font(BuiltinFont::Helvetica).ok();
     let helvetica_bold = pdf_doc.add_builtin_font(BuiltinFont::HelveticaBold).ok();
@@ -206,6 +210,7 @@ pub fn generate_score_pdf_bytes_for_parts(
                         eframe::egui::FontFamily::Name(name) => name.as_ref() == "Bravura" || name.as_ref() == "BravuraText",
                         _ => text.chars().any(|c| (c as u32) >= 0xE000 && (c as u32) <= 0xF8FF),
                     };
+                    let is_jost = matches!(&font_id.family, eframe::egui::FontFamily::Name(name) if name.as_ref() == "Jost");
                     let is_serif = matches!(&font_id.family, eframe::egui::FontFamily::Name(name) if name.as_ref().eq_ignore_ascii_case("serif"));
                     let is_mono = matches!(&font_id.family, eframe::egui::FontFamily::Monospace);
 
@@ -226,6 +231,8 @@ pub fn generate_score_pdf_bytes_for_parts(
                     let y = Mm(page_h_val - adj_y * mm_per_px);
                     let font_ref = if is_bravura {
                         &bravura_font
+                    } else if is_jost {
+                        &jost_font
                     } else if is_serif {
                         match (*bold, *italic) {
                             (true, true) => times_bold_italic.as_ref().unwrap_or(&text_font),
@@ -1283,7 +1290,7 @@ pub fn populate_page_display_list_for_parts(
                                                         pos: note_pos,
                                                         align: Align2::CENTER_CENTER,
                                                         text: fret_text,
-                                                        font_id: FontId::proportional(font_sz),
+                                                        font_id: FontId::new(font_sz, eframe::egui::FontFamily::Name("Jost".into())),
                                                         color: text_color,
                                                         bold: false,
                                                         italic: false,

@@ -972,18 +972,68 @@ impl MnxEditorApp {
             .stroke(egui::Stroke::new(1.0, theme.border_subtle.to_color32()))
             .inner_margin(egui::Margin::symmetric(6, 6));
 
+        let palette_arrow_btn =
+            |ui: &mut egui::Ui, pointing_right: bool, tooltip: &str| -> egui::Response {
+                let (rect, resp) =
+                    ui.allocate_exact_size(egui::vec2(22.0, 26.0), egui::Sense::click());
+                if ui.is_rect_visible(rect) {
+                    let r_sm = egui::CornerRadius::same(
+                        theme.radius_sm.round().clamp(0.0, 20.0) as u8,
+                    );
+                    if resp.hovered() {
+                        ui.painter().rect(
+                            rect,
+                            r_sm,
+                            theme.bg_elevated.to_color32(),
+                            egui::Stroke::new(1.0, theme.border_strong.to_color32()),
+                            egui::StrokeKind::Inside,
+                        );
+                    }
+                    let color = if resp.hovered() {
+                        theme.accent_neon.to_color32()
+                    } else {
+                        theme.icon_default.to_color32()
+                    };
+                    let c = rect.center();
+                    let dir = if pointing_right { 1.0 } else { -1.0 };
+                    let stroke = egui::Stroke::new(2.4, color);
+                    let dx = 3.5 * dir;
+                    let dy = 7.0;
+                    ui.painter().line_segment(
+                        [egui::pos2(c.x - dx, c.y - dy), egui::pos2(c.x + dx, c.y)],
+                        stroke,
+                    );
+                    ui.painter().line_segment(
+                        [egui::pos2(c.x + dx, c.y), egui::pos2(c.x - dx, c.y + dy)],
+                        stroke,
+                    );
+                }
+                resp.on_hover_text(tooltip)
+            };
+
+        let empty_numpad_slot = |ui: &mut egui::Ui, size: egui::Vec2| {
+            let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+            if ui.is_rect_visible(rect) {
+                let r_sm =
+                    egui::CornerRadius::same(theme.radius_sm.round().clamp(0.0, 20.0) as u8);
+                ui.painter().rect(
+                    rect.shrink(1.0),
+                    r_sm,
+                    theme.bg_input.with_alpha(75).to_color32(),
+                    egui::Stroke::new(1.0, theme.border_subtle.with_alpha(75).to_color32()),
+                    egui::StrokeKind::Inside,
+                );
+            }
+        };
+
         if !self.show_notation_palette {
             egui::Panel::left("notation_palette")
                 .frame(panel_frame)
                 .resizable(false)
-                .exact_size(32.0)
+                .exact_size(34.0)
                 .show(ui, |ui| {
                     ui.vertical_centered(|ui| {
-                        if ui
-                            .small_button("»")
-                            .on_hover_text("Expand Notation Palette")
-                            .clicked()
-                        {
+                        if palette_arrow_btn(ui, true, "Expand Notation Palette").clicked() {
                             self.show_notation_palette = true;
                         }
                     });
@@ -1015,7 +1065,7 @@ impl MnxEditorApp {
         egui::Panel::left("notation_palette")
             .frame(panel_frame)
             .resizable(false)
-            .exact_size(94.0)
+            .exact_size(124.0)
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
@@ -1025,11 +1075,7 @@ impl MnxEditorApp {
                             .color(theme.text_secondary.to_color32()),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .small_button("«")
-                            .on_hover_text("Collapse Notation Palette")
-                            .clicked()
-                        {
+                        if palette_arrow_btn(ui, false, "Collapse Notation Palette").clicked() {
                             self.show_notation_palette = false;
                         }
                     });
@@ -1106,7 +1152,7 @@ impl MnxEditorApp {
                             .map(|t| t.thirty_second.clone());
                         let dot_tex = self.duration_textures.as_ref().map(|t| t.dot.clone());
 
-                        // ── 1. Durations (original PNGs in 2-col pill group) ─────────
+                        // ── 1. Durations (3x3 Numpad Grid: 7/8/9, 4/5/6, 1/2/3) ───────
                         ui.label(
                             egui::RichText::new("Durations")
                                 .size(11.0)
@@ -1115,22 +1161,8 @@ impl MnxEditorApp {
                         );
                         toolbar_pill_group(ui, |ui| {
                             ui.vertical(|ui| {
+                                // Top row: 7 (Half), 8 (Whole), 9 (reserved)
                                 ui.horizontal(|ui| {
-                                    if pill_icon_button(
-                                        ui,
-                                        btn_size,
-                                        is_whole,
-                                        true,
-                                        "Whole Note",
-                                        Some("8"),
-                                        |ui, rect, tint| {
-                                            tex_pair(whole_tex.as_ref(), ui, rect, tint, "W")
-                                        },
-                                    )
-                                    .clicked()
-                                    {
-                                        clicked_action = Some(DurationAction::Base("whole"));
-                                    }
                                     if pill_icon_button(
                                         ui,
                                         btn_size,
@@ -1146,39 +1178,24 @@ impl MnxEditorApp {
                                     {
                                         clicked_action = Some(DurationAction::Base("half"));
                                     }
-                                });
-                                ui.horizontal(|ui| {
                                     if pill_icon_button(
                                         ui,
                                         btn_size,
-                                        is_quarter,
+                                        is_whole,
                                         true,
-                                        "Quarter Note",
-                                        Some("6"),
+                                        "Whole Note",
+                                        Some("8"),
                                         |ui, rect, tint| {
-                                            tex_pair(quarter_tex.as_ref(), ui, rect, tint, "Q")
+                                            tex_pair(whole_tex.as_ref(), ui, rect, tint, "W")
                                         },
                                     )
                                     .clicked()
                                     {
-                                        clicked_action = Some(DurationAction::Base("quarter"));
+                                        clicked_action = Some(DurationAction::Base("whole"));
                                     }
-                                    if pill_icon_button(
-                                        ui,
-                                        btn_size,
-                                        is_eighth,
-                                        true,
-                                        "Eighth Note",
-                                        Some("5"),
-                                        |ui, rect, tint| {
-                                            tex_pair(eighth_tex.as_ref(), ui, rect, tint, "8th")
-                                        },
-                                    )
-                                    .clicked()
-                                    {
-                                        clicked_action = Some(DurationAction::Base("eighth"));
-                                    }
+                                    empty_numpad_slot(ui, btn_size);
                                 });
+                                // Middle row: 4 (16th), 5 (Eighth), 6 (Quarter)
                                 ui.horizontal(|ui| {
                                     if pill_icon_button(
                                         ui,
@@ -1195,6 +1212,41 @@ impl MnxEditorApp {
                                     {
                                         clicked_action = Some(DurationAction::Base("16th"));
                                     }
+                                    if pill_icon_button(
+                                        ui,
+                                        btn_size,
+                                        is_eighth,
+                                        true,
+                                        "Eighth Note",
+                                        Some("5"),
+                                        |ui, rect, tint| {
+                                            tex_pair(eighth_tex.as_ref(), ui, rect, tint, "8th")
+                                        },
+                                    )
+                                    .clicked()
+                                    {
+                                        clicked_action = Some(DurationAction::Base("eighth"));
+                                    }
+                                    if pill_icon_button(
+                                        ui,
+                                        btn_size,
+                                        is_quarter,
+                                        true,
+                                        "Quarter Note",
+                                        Some("6"),
+                                        |ui, rect, tint| {
+                                            tex_pair(quarter_tex.as_ref(), ui, rect, tint, "Q")
+                                        },
+                                    )
+                                    .clicked()
+                                    {
+                                        clicked_action = Some(DurationAction::Base("quarter"));
+                                    }
+                                });
+                                // Bottom row: 1 (reserved), 2 (reserved), 3 (32nd)
+                                ui.horizontal(|ui| {
+                                    empty_numpad_slot(ui, btn_size);
+                                    empty_numpad_slot(ui, btn_size);
                                     if pill_icon_button(
                                         ui,
                                         btn_size,
@@ -1221,13 +1273,7 @@ impl MnxEditorApp {
                         });
 
                         ui.add_space(4.0);
-                        // ── 2. Modifiers (Dot, Rest, Tuplet, Grace, Tie) ─────────────
-                        ui.label(
-                            egui::RichText::new("Modifiers")
-                                .size(11.0)
-                                .strong()
-                                .color(theme.text_muted.to_color32()),
-                        );
+                        // ── 2. Separated Modifier Pill Group (Dot, Rest, Tuplet, Grace, Tie) ─
                         let is_rest = self.is_selected_event_rest();
                         let is_tuplet = self.is_selected_event_in_tuplet();
                         let is_grace = if let (Some(e), Some(doc)) =
@@ -1519,14 +1565,15 @@ impl MnxEditorApp {
                                         ),
                                         if is_perc_active { None } else { Some("S") },
                                         |ui, rect, tint| {
+                                            let hp_size = egui::vec2(24.0, 24.0 * (71.644_21 / 88.687_58));
                                             let img_rect = egui::Rect::from_center_size(
                                                 rect.center(),
-                                                icon_size,
+                                                hp_size,
                                             );
                                             egui::Image::new(egui::include_image!(
                                                 "../../assets/hammer_pulloff.svg"
                                             ))
-                                            .fit_to_exact_size(icon_size)
+                                            .fit_to_exact_size(hp_size)
                                             .tint(tint)
                                             .paint_at(ui, img_rect);
                                         },
@@ -1566,11 +1613,15 @@ impl MnxEditorApp {
                                         disabled_tip("Slide", "Slide (not available on drum tabs)"),
                                         if is_perc_active { None } else { Some("L") },
                                         |ui, rect, tint| {
-                                            let pad = 8.0;
+                                            let half = 8.5_f32;
+                                            let angle = 30.0_f32.to_radians();
+                                            let dx = half * angle.cos();
+                                            let dy = half * angle.sin();
+                                            let c = rect.center();
                                             ui.painter().line_segment(
                                                 [
-                                                    rect.left_bottom() + egui::vec2(pad, -pad),
-                                                    rect.right_top() + egui::vec2(-pad, pad),
+                                                    egui::pos2(c.x - dx, c.y + dy),
+                                                    egui::pos2(c.x + dx, c.y - dy),
                                                 ],
                                                 egui::Stroke::new(2.0, tint),
                                             );
@@ -1609,10 +1660,10 @@ impl MnxEditorApp {
                                         is_accent,
                                         true,
                                         "Accent",
-                                        None,
+                                        Some("> / Shift+."),
                                         |ui, rect, tint| {
                                             let font_id = egui::FontId::new(
-                                                18.0,
+                                                30.0,
                                                 egui::FontFamily::Name("Bravura".into()),
                                             );
                                             ui.painter().text(
@@ -2180,11 +2231,22 @@ impl MnxEditorApp {
                                         "Insert Tempo Marking",
                                         None,
                                         |ui, rect, tint| {
+                                            let c = rect.center();
                                             ui.painter().text(
-                                                rect.center(),
+                                                c + egui::vec2(-5.5, 4.0),
                                                 egui::Align2::CENTER_CENTER,
-                                                "BPM",
-                                                egui::FontId::proportional(10.0),
+                                                "\u{ECA5}",
+                                                egui::FontId::new(
+                                                    16.5,
+                                                    egui::FontFamily::Name("BravuraText".into()),
+                                                ),
+                                                tint,
+                                            );
+                                            ui.painter().text(
+                                                c + egui::vec2(6.0, 0.5),
+                                                egui::Align2::CENTER_CENTER,
+                                                "=",
+                                                egui::FontId::proportional(13.0),
                                                 tint,
                                             );
                                         },
@@ -2478,19 +2540,60 @@ impl MnxEditorApp {
             });
     }
 
-    /// Renders the 24px Bottom Status Bar with mode badge, context shortcut hints, selection
-    /// coordinates, audio routing summary, and validation indicator.
+    /// Procedurally paints a crisp checkmark icon inside a 12x12 box (no unicode fallback boxes).
+    fn paint_checkmark_icon(ui: &mut egui::Ui, color: Color32) {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
+        if ui.is_rect_visible(rect) {
+            let p0 = rect.left_center() + egui::vec2(1.5, 0.5);
+            let p1 = rect.center() + egui::vec2(-1.0, 3.0);
+            let p2 = rect.right_top() + egui::vec2(-1.5, 2.5);
+            let stroke = egui::Stroke::new(1.8, color);
+            ui.painter().line_segment([p0, p1], stroke);
+            ui.painter().line_segment([p1, p2], stroke);
+        }
+    }
+
+    /// Procedurally paints a crisp triangle warning icon inside a 12x12 box.
+    fn paint_warning_icon(ui: &mut egui::Ui, color: Color32) {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
+        if ui.is_rect_visible(rect) {
+            let top = egui::pos2(rect.center().x, rect.top() + 1.5);
+            let bl = egui::pos2(rect.left() + 1.0, rect.bottom() - 1.5);
+            let br = egui::pos2(rect.right() - 1.0, rect.bottom() - 1.5);
+            let stroke = egui::Stroke::new(1.4, color);
+            ui.painter().line_segment([top, br], stroke);
+            ui.painter().line_segment([br, bl], stroke);
+            ui.painter().line_segment([bl, top], stroke);
+            ui.painter().line_segment(
+                [
+                    egui::pos2(rect.center().x, rect.top() + 4.2),
+                    egui::pos2(rect.center().x, rect.bottom() - 4.4),
+                ],
+                stroke,
+            );
+            ui.painter()
+                .circle_filled(egui::pos2(rect.center().x, rect.bottom() - 2.6), 0.9, color);
+        }
+    }
+
+    /// Renders the 24px Bottom Status Bar with mode badge, clickable context shortcut hints,
+    /// status message, audio routing summary, and crisp vector validation indicator.
     pub(crate) fn render_status_bar(
         &mut self,
         ui: &mut egui::Ui,
-        event_ranges: &[EventRange],
-        total_events: usize,
+        _event_ranges: &[EventRange],
+        _total_events: usize,
     ) {
         let theme = self.active_theme(ui);
         let status_frame = egui::Frame::side_top_panel(ui.style())
             .fill(theme.bg_panel.to_color32())
             .stroke(egui::Stroke::new(1.0, theme.border_subtle.to_color32()))
             .inner_margin(egui::Margin::symmetric(8, 3));
+        let cmd_label = if cfg!(target_os = "macos") {
+            "Cmd"
+        } else {
+            "Ctrl"
+        };
 
         egui::Panel::bottom("status_bar")
             .frame(status_frame)
@@ -2513,54 +2616,60 @@ impl MnxEditorApp {
                         };
                     mode_badge(ui, badge_label, badge_accent);
 
+                    let single_note_sel = self.selected_event_idx.is_some()
+                        && self.selected_note_idx_in_event.is_some();
                     let hint = if self.view_mode == ViewMode::Setup {
-                        "Configure instruments, tunings, MIDI routing & latency sync"
+                        "Configure instruments, tunings, MIDI routing & latency sync · Click for all hotkeys"
+                            .to_string()
                     } else if self.view_mode == ViewMode::Layout {
-                        "Click elements to select · Drag to adjust · Shift+Click measures"
+                        "Click Select · Drag/Arrows Nudge · [Shift+Click] System · [Del] Reset"
+                            .to_string()
                     } else if self.is_editing_fret {
-                        "0-9 Fret · Enter Commit · Esc Cancel"
+                        "0-9 Fret · [X] Mute · [Enter] Commit · [<-/->] Step · [Esc] Cancel"
+                            .to_string()
                     } else if self.grid_input.is_grid_input_mode {
-                        "Hold pads to preview · Release 500ms to commit · Esc Exit"
+                        "Hold pads to preview · Release 500ms to commit · [Esc] Exit"
+                            .to_string()
+                    } else if single_note_sel {
+                        format!(
+                            "[Enter] Edit · [3-8] Duration · [.] Dot · [B] Bend · [>] Accent · [Shift+P] Play Start · [{cmd_label}+P] Play Part"
+                        )
                     } else {
-                        "[Enter] Edit · [R] Rest · [S] Slur · [Shift+T] Tie · [P] Play"
+                        format!(
+                            "[Enter] Edit · [3-8] Duration · [R] Rest · [S] Slur · [>] Accent · [Shift+P] Play Start · [{cmd_label}+P] Play Part"
+                        )
                     };
-                    ui.label(
-                        egui::RichText::new(hint)
+
+                    let hint_btn = egui::Button::new(
+                        egui::RichText::new(format!("{}  [?]", hint))
                             .size(11.0)
-                            .color(theme.text_muted.to_color32()),
-                    );
+                            .color(if self.show_hotkeys_popup {
+                                theme.accent_neon.to_color32()
+                            } else {
+                                theme.text_muted.to_color32()
+                            }),
+                    )
+                    .fill(if self.show_hotkeys_popup {
+                        theme.bg_elevated.to_color32()
+                    } else {
+                        Color32::TRANSPARENT
+                    })
+                    .stroke(if self.show_hotkeys_popup {
+                        egui::Stroke::new(1.0, theme.border_strong.to_color32())
+                    } else {
+                        egui::Stroke::NONE
+                    });
+                    if ui
+                        .add(hint_btn)
+                        .on_hover_text("Click to open full Keyboard Shortcuts reference")
+                        .clicked()
+                    {
+                        self.show_hotkeys_popup = !self.show_hotkeys_popup;
+                    }
 
                     if self.grid_input.is_grid_input_mode {
                         if ui.small_button("Exit Grid").clicked() {
                             self.grid_input.exit_grid_input_mode();
-                        }
-                    }
-
-                    if self.view_mode == ViewMode::Continuous {
-                        if let Some(sel) = self.selected_event_idx {
-                            ui.separator();
-                            let note_count = event_ranges
-                                .get(sel)
-                                .map(|er| er.note_ranges.len())
-                                .unwrap_or(1);
-                            let coord = if let Some(n_idx) = self.selected_note_idx_in_event {
-                                format!(
-                                    "Note {}/{} ({}/{})",
-                                    sel + 1,
-                                    total_events,
-                                    n_idx + 1,
-                                    note_count
-                                )
-                            } else if note_count > 1 {
-                                format!("Chord {}/{} ({})", sel + 1, total_events, note_count)
-                            } else {
-                                format!("Note {}/{}", sel + 1, total_events)
-                            };
-                            ui.label(
-                                egui::RichText::new(coord)
-                                    .size(11.5)
-                                    .color(theme.text_secondary.to_color32()),
-                            );
                         }
                     }
 
@@ -2578,29 +2687,39 @@ impl MnxEditorApp {
                         let err_count = self.validation_errors.len();
                         if err_count == 0 {
                             ui.label(
-                                egui::RichText::new("✓ Valid MNX")
+                                egui::RichText::new("Valid MNX")
                                     .size(11.0)
                                     .color(theme.status_ok.to_color32()),
                             );
-                        } else if ui
-                            .selectable_label(
-                                self.show_error_drawer,
-                                egui::RichText::new(format!("⚠ {} Issues", err_count))
-                                    .size(11.0)
-                                    .strong()
-                                    .color(theme.status_error.to_color32()),
-                            )
-                            .on_hover_text("Toggle Validation Errors drawer")
-                            .clicked()
-                        {
-                            self.show_error_drawer = !self.show_error_drawer;
+                            Self::paint_checkmark_icon(ui, theme.status_ok.to_color32());
+                        } else {
+                            let label = if err_count == 1 {
+                                "1 Issue".to_string()
+                            } else {
+                                format!("{} Issues", err_count)
+                            };
+                            let issue_resp = ui
+                                .horizontal(|ui| {
+                                    Self::paint_warning_icon(ui, theme.status_error.to_color32());
+                                    ui.selectable_label(
+                                        self.show_error_drawer,
+                                        egui::RichText::new(label)
+                                            .size(11.0)
+                                            .strong()
+                                            .color(theme.status_error.to_color32()),
+                                    )
+                                })
+                                .inner;
+                            if issue_resp
+                                .on_hover_text("Toggle Validation Errors drawer")
+                                .clicked()
+                            {
+                                self.show_error_drawer = !self.show_error_drawer;
+                            }
                         }
 
                         ui.separator();
 
-                        if self.synth_engine.is_some() {
-                            crate::gui::panels::paint_status_dot(ui, theme.status_ok.to_color32());
-                        }
                         let routing_summary = self.active_part_audio_routing_summary();
                         let is_muted = routing_summary == "Muted";
                         let summary_rich = egui::RichText::new(format!("Audio: {}", routing_summary))
@@ -2631,6 +2750,102 @@ impl MnxEditorApp {
                     });
                 });
             });
+    }
+
+    /// Renders the floating Keyboard Shortcuts reference popup opened from the status bar hints.
+    pub(crate) fn render_hotkeys_popup(&mut self, ctx: &egui::Context) {
+        if !self.show_hotkeys_popup {
+            return;
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.show_hotkeys_popup = false;
+            return;
+        }
+        let cmd = if cfg!(target_os = "macos") {
+            "Cmd"
+        } else {
+            "Ctrl"
+        };
+        let theme = self.theme.tokens.clone();
+        let mut open = self.show_hotkeys_popup;
+        egui::Window::new("Keyboard Shortcuts")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(560.0)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                let row = |ui: &mut egui::Ui, keys: &str, desc: &str| {
+                    ui.horizontal(|ui| {
+                        ui.add_sized(
+                            egui::vec2(128.0, 18.0),
+                            egui::Label::new(
+                                egui::RichText::new(keys)
+                                    .monospace()
+                                    .strong()
+                                    .size(11.5)
+                                    .color(theme.accent_neon.to_color32()),
+                            ),
+                        );
+                        ui.label(
+                            egui::RichText::new(desc)
+                                .size(11.5)
+                                .color(theme.text_primary.to_color32()),
+                        );
+                    });
+                };
+
+                egui::ScrollArea::vertical()
+                    .max_height(420.0)
+                    .show(ui, |ui| {
+                        ui.columns(2, |cols| {
+                            inspector_section_card(&mut cols[0], "Playback", |ui| {
+                                row(ui, "P", "Play from selected event");
+                                row(ui, "Shift+P", "Play from start of score");
+                                row(ui, &format!("{}+P", cmd), "Play selected instrument only");
+                                row(ui, "Space / Esc", "Stop playback / silence notes");
+                            });
+                            cols[0].add_space(6.0);
+                            inspector_section_card(&mut cols[0], "Durations & Rests", |ui| {
+                                row(ui, "8 / 7 / 6", "Whole / Half / Quarter note");
+                                row(ui, "5 / 4 / 3", "Eighth / 16th / 32nd note");
+                                row(ui, ".", "Toggle augmentation dot");
+                                row(ui, "R", "Toggle rest / pitched note");
+                            });
+                            cols[0].add_space(6.0);
+                            inspector_section_card(&mut cols[0], "Navigation & Editing", |ui| {
+                                row(ui, "Arrows", "Move cursor across notes/strings");
+                                row(ui, "Shift+Arrows", "Extend multi-event/part selection");
+                                row(ui, "Enter", "Enter Edit Fret mode on note");
+                                row(ui, "0-9 / .", "Type fret number (or micro-fret)");
+                                row(ui, "X", "Toggle muted / dead note (X)");
+                                row(ui, "Backspace / Del", "Delete selected note or blank bar");
+                            });
+
+                            inspector_section_card(&mut cols[1], "Techniques & Markings", |ui| {
+                                row(ui, "S", "Hammer-on / Pull-off (Slur)");
+                                row(ui, "Shift+T", "Tie note to next event");
+                                row(ui, "T", "Toggle Tap (T)");
+                                row(ui, "L", "Toggle Slide");
+                                row(ui, "B", "Open Bend Curve Editor");
+                                row(ui, "H", "Toggle Natural Harmonic");
+                                row(ui, "> (Shift+.)", "Toggle Accent (>)");
+                                row(ui, "Shift+L", "Open Lyric Editor");
+                                row(ui, "Shift+B", "Append new measure to score");
+                            });
+                            cols[1].add_space(6.0);
+                            inspector_section_card(&mut cols[1], "File, Clipboard & Theme", |ui| {
+                                row(ui, &format!("{}+N / O", cmd), "New / Open file");
+                                row(ui, &format!("{}+S / Shift+S", cmd), "Save / Save As");
+                                row(ui, &format!("{}+Z / Shift+Z", cmd), "Undo / Redo");
+                                row(ui, &format!("{}+X / C / V", cmd), "Cut / Copy / Paste");
+                                row(ui, &format!("{}+D", cmd), "Duplicate selection");
+                                row(ui, "F12", "Open Theme Studio");
+                            });
+                        });
+                    });
+            });
+        self.show_hotkeys_popup = open;
     }
 }
 
@@ -2688,10 +2903,179 @@ mod tests {
                             &ranges,
                         );
                         app.render_central_panel(ui);
+                        app.render_hotkeys_popup(ui.ctx());
                     });
                     out.textures_delta.clear();
                 }
             }
+        }
+    }
+
+    #[test]
+    fn test_accent_hotkey_and_dot_hotkey_separation() {
+        let ctx = egui::Context::default();
+        crate::setup_custom_fonts(&ctx);
+        let mut app = MnxEditorApp::default();
+        app.selected_event_idx = Some(0);
+        assert!(!app.is_selected_event_accented());
+
+        // Press Shift+. (or '>' text) -> sets accent without adding augmentation dot
+        let initial_dots = app
+            .get_selected_event_duration()
+            .and_then(|d| d.dots)
+            .unwrap_or(0);
+        let mut shift_period = egui::RawInput::default();
+        shift_period.events = vec![
+            egui::Event::ModifiersChanged(egui::Modifiers::SHIFT),
+            egui::Event::Key {
+                key: egui::Key::Period,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::SHIFT,
+            },
+            egui::Event::Text(">".to_string()),
+        ];
+        let mut out = ctx.run_ui(shift_period, |ui| {
+            let ranges = std::sync::Arc::clone(&app.cached_event_ranges);
+            let total = app.active_part_event_count();
+            app.handle_keyboard_input(ui, false, &ranges, total);
+        });
+        out.textures_delta.clear();
+
+        assert!(
+            app.is_selected_event_accented(),
+            "Shift+. / '>' should toggle accent on selected event"
+        );
+        assert_eq!(
+            app.get_selected_event_duration()
+                .and_then(|d| d.dots)
+                .unwrap_or(0),
+            initial_dots,
+            "Shift+. / '>' must not toggle augmentation dot"
+        );
+    }
+
+    #[test]
+    fn test_yaml_syntax_highlighter_colors_and_selection_span() {
+        let sample = "# header comment\nparts:\n  - name: \"Guitar 1\"\n    fret: 12\n    enabled: true\n";
+        let font_id = egui::FontId::monospace(12.0);
+        let sel = 27..35;
+        let sel_bg = Color32::from_rgba_unmultiplied(124, 58, 237, 140);
+        let sel_fg = Color32::WHITE;
+
+        for theme in [
+            UiThemeTokens::obsidian_violet(),
+            UiThemeTokens::editorial_violet(),
+        ] {
+            let job = crate::gui::panels::layout_yaml_with_syntax_highlight(
+                sample,
+                &font_id,
+                400.0,
+                &theme,
+                Some(&sel),
+                sel_bg,
+                sel_fg,
+            );
+            let unique_colors: std::collections::HashSet<Color32> =
+                job.sections.iter().map(|s| s.format.color).collect();
+            assert!(
+                unique_colors.len() >= 4,
+                "Expected multiple syntax colors, got {:?}",
+                unique_colors
+            );
+            let has_selected_span = job
+                .sections
+                .iter()
+                .any(|s| s.format.background == sel_bg && s.format.color == sel_fg);
+            assert!(
+                has_selected_span,
+                "Expected selection span highlight to be preserved over syntax tokens"
+            );
+            assert_eq!(job.text, sample);
+        }
+    }
+
+    #[test]
+    fn test_zoom_and_scrolled_ghostly_part_label_and_hotkeys_popup() {
+        let ctx = egui::Context::default();
+        crate::setup_custom_fonts(&ctx);
+        let mut app = MnxEditorApp::default();
+        app.view_mode = ViewMode::Continuous;
+        app.tab_zoom = 0.3; // below min -> should clamp up to fit viewport vertically
+        app.show_hotkeys_popup = true;
+
+        let raw_input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1024.0, 720.0),
+            )),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw_input, |ui| {
+            let ranges = std::sync::Arc::clone(&app.cached_event_ranges);
+            let total = app.active_part_event_count();
+            app.render_top_panel(ui, &ranges, total);
+            app.render_status_bar(ui, &ranges, total);
+            app.render_central_panel(ui);
+            app.render_hotkeys_popup(ui.ctx());
+        });
+        out.textures_delta.clear();
+
+        assert!(app.tab_min_zoom >= 0.25 && app.tab_min_zoom <= 1.0);
+        assert!(app.tab_zoom >= app.tab_min_zoom);
+
+        // Also directly test scrolled clip_rect triggering 90-degree ghostly label TextShape
+        if let Some(doc) = &app.parsed_mnx {
+            let scrolled_input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(2000.0, 800.0),
+                )),
+                ..Default::default()
+            };
+            let mut out2 = ctx.run_ui(scrolled_input, |ui| {
+                ui.set_clip_rect(egui::Rect::from_min_size(
+                    egui::pos2(240.0, 0.0),
+                    egui::vec2(700.0, 500.0),
+                ));
+                crate::render::draw_tablature(
+                    ui,
+                    crate::render::TablatureOptions {
+                        part: &doc.parts[0],
+                        part_idx: 0,
+                        global: Some(&doc.global),
+                        errors: &[],
+                        selected_event: Some(0),
+                        selection_anchor: None,
+                        selected_note_in_event: None,
+                        is_editing_fret: false,
+                        editing_fret_text: "",
+                        editing_string: None,
+                        is_editing_lyric: false,
+                        editing_lyric_text: "",
+                        scroll_to_selected: false,
+                        pitch_bend_range: 2,
+                        is_grid_input_mode: false,
+                        min_prefix_width: None,
+                        target_measure_widths: None,
+                        show_global_headers: true,
+                        selected_tempo: None,
+                        zoom: 1.0,
+                        min_name_col_width: Some(100.0),
+                        is_active_part: true,
+                    },
+                );
+            });
+            out2.textures_delta.clear();
+            let has_rotated_label = out2.shapes.iter().any(|cs| match &cs.shape {
+                egui::Shape::Text(ts) => (ts.angle + std::f32::consts::FRAC_PI_2).abs() < 0.01,
+                _ => false,
+            });
+            assert!(
+                has_rotated_label,
+                "Expected 90-degree ghostly part label TextShape when scrolled right"
+            );
         }
     }
 }

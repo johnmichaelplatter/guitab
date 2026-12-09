@@ -7670,6 +7670,9 @@ parts:
                         target_measure_widths: None,
                         show_global_headers: true,
                         selected_tempo: None,
+                        zoom: 1.0,
+                        min_name_col_width: None,
+                        is_active_part: true,
                     },
                 );
             }

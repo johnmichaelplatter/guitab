@@ -157,6 +157,9 @@ pub struct MnxEditorApp {
     pub(crate) show_notation_palette: bool,
     pub(crate) inspector_tab: InspectorTab,
     pub(crate) show_error_drawer: bool,
+    pub(crate) show_hotkeys_popup: bool,
+    pub(crate) tab_zoom: f32,
+    pub(crate) tab_min_zoom: f32,
     pub selected_layout_element_id: Option<String>,
     pub selected_layout_element_ids: std::collections::HashSet<String>,
     pub selected_layout_measures: std::collections::BTreeSet<usize>,
@@ -578,6 +581,9 @@ impl MnxEditorApp {
             show_notation_palette: true,
             inspector_tab: InspectorTab::Yaml,
             show_error_drawer: true,
+            show_hotkeys_popup: false,
+            tab_zoom: 1.0,
+            tab_min_zoom: 0.5,
             selected_layout_element_id: None,
             selected_layout_element_ids: std::collections::HashSet::new(),
             selected_layout_measures: std::collections::BTreeSet::new(),
@@ -3989,8 +3995,9 @@ impl eframe::App for MnxEditorApp {
         // 5. Central Workspace (Setup | Write | Engrave)
         self.render_central_panel(ui);
 
-        // 6. Modal Dialogs
+        // 6. Modal Dialogs & Keyboard Shortcuts Window
         self.render_dialogs(ui.ctx());
+        self.render_hotkeys_popup(ui.ctx());
 
         // 7. Floating F12 UI Theme Studio
         self.theme.render_theme_studio(ui.ctx());

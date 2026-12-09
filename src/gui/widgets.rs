@@ -118,11 +118,26 @@ pub fn segmented_switch<T: Copy + PartialEq>(
     current: &mut T,
     options: &[(T, &str)],
 ) -> bool {
+    segmented_switch_sized(ui, current, options, 1.0)
+}
+
+/// Pill segmented control scaled by `scale` (`1.0` default, `1.5` for main mode tabs).
+pub fn segmented_switch_sized<T: Copy + PartialEq>(
+    ui: &mut egui::Ui,
+    current: &mut T,
+    options: &[(T, &str)],
+    scale: f32,
+) -> bool {
+    let scale = scale.clamp(0.8, 2.0);
     let theme = UiThemeTokens::from_ui(ui);
     let r_sm = CornerRadius::same(theme.radius_sm.round().clamp(0.0, 20.0) as u8);
     let mut changed = false;
+    let btn_h = ((theme.toolbar_btn_size - 4.0).max(20.0) * scale).round();
+    let min_w = if scale > 1.05 { 50.0 * scale } else { 0.0 };
+    let font_sz = 12.0 * (1.0 + (scale - 1.0) * 0.25);
 
     toolbar_pill_group(ui, |ui| {
+        ui.spacing_mut().button_padding = Vec2::new(8.0 * scale, 3.0 * scale);
         for &(val, label) in options {
             let is_active = *current == val;
             let text_color = if is_active {
@@ -130,7 +145,7 @@ pub fn segmented_switch<T: Copy + PartialEq>(
             } else {
                 theme.text_secondary.to_color32()
             };
-            let mut rich = egui::RichText::new(label).color(text_color).size(12.0);
+            let mut rich = egui::RichText::new(label).color(text_color).size(font_sz);
             if is_active {
                 rich = rich.strong();
             }
@@ -146,7 +161,7 @@ pub fn segmented_switch<T: Copy + PartialEq>(
                     Stroke::NONE
                 })
                 .corner_radius(r_sm)
-                .min_size(Vec2::new(0.0, (theme.toolbar_btn_size - 4.0).max(20.0)));
+                .min_size(Vec2::new(min_w, btn_h));
             if ui.add(btn).clicked() && !is_active {
                 *current = val;
                 changed = true;

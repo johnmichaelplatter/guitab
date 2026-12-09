@@ -929,8 +929,25 @@ impl MnxEditorApp {
             let key_5 = ui.input(|i| i.key_pressed(egui::Key::Num5));
             let key_4 = ui.input(|i| i.key_pressed(egui::Key::Num4));
             let key_3 = ui.input(|i| i.key_pressed(egui::Key::Num3));
-            let key_dot = ui.input(|i| i.key_pressed(egui::Key::Period));
+            let key_dot = ui.input(|i| {
+                !i.modifiers.shift
+                    && !i.modifiers.command
+                    && !i.modifiers.ctrl
+                    && i.key_pressed(egui::Key::Period)
+            });
+            let key_accent = ui.input(|i| {
+                !i.modifiers.command
+                    && !i.modifiers.ctrl
+                    && ((i.modifiers.shift && i.key_pressed(egui::Key::Period))
+                        || i.events
+                            .iter()
+                            .any(|e| matches!(e, egui::Event::Text(t) if t == ">")))
+            });
             let key_x = ui.input(|i| i.key_pressed(egui::Key::X));
+
+            if self.active_dialog == ActiveDialog::None && key_accent {
+                self.action_toggle_accent();
+            }
 
             if key_8 {
                 self.change_selected_duration_base("whole");

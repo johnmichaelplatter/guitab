@@ -87,11 +87,11 @@ fn draw_time_signature(
     top_string_y: f32,
     bottom_string_y: f32,
     color: Color32,
+    font_size: f32,
 ) -> f32 {
     let staff_center_y = (top_string_y + bottom_string_y) / 2.0;
 
     // In SMuFL Bravura, time signature numerals are 2 staff-spaces tall.
-    let font_size = 46.0_f32;
     let bravura_font = FontId::new(font_size, egui::FontFamily::Name("Bravura".into()));
 
     let num_text = smufl_time_sig_digits(time_sig.count);
@@ -434,6 +434,9 @@ pub struct TablatureOptions<'a> {
     pub target_measure_widths: Option<&'a [f32]>,
     pub show_global_headers: bool,
     pub selected_tempo: Option<(usize, usize)>,
+    pub zoom: f32,
+    pub min_name_col_width: Option<f32>,
+    pub is_active_part: bool,
 }
 
 /// Returns the left-margin staff line prefix labels for `part` (tuning pitch names for stringed instruments,
@@ -487,6 +490,153 @@ pub fn compute_part_max_prefix_width(ui: &egui::Ui, part: &Part) -> f32 {
                 .x
         })
         .fold(0.0_f32, f32::max)
+}
+
+/// Returns `(display_name_opt, subtitle_opt)` for the left-of-staff instrument header.
+pub(crate) fn part_label_strings(part: &Part, part_idx: usize) -> (Option<String>, Option<String>) {
+    let is_perc = part.is_percussion();
+    let has_custom_frets = part
+        .ext
+        .custom_frets
+        .as_ref()
+        .map(|cf| !cf.is_empty())
+        .unwrap_or(false);
+
+    let name_opt = if part.name.is_some() || part_idx > 0 {
+        Some(part.display_name(part_idx))
+    } else {
+        None
+    };
+    let subtitle_opt = if is_perc {
+        Some(format!("Percussion (Ch {})", part.percussion_midi_channel()))
+    } else if has_custom_frets {
+        Some("Custom Fretboard".to_string())
+    } else {
+        part.micro_fret_divisions.map(|d| format!("{} EDO", d))
+    };
+    (name_opt, subtitle_opt)
+}
+
+/// Computes the width reserved to the left of the tuning prefix labels for the instrument name & subtitle.
+pub fn compute_part_max_name_width(
+    ui: &egui::Ui,
+    part: &Part,
+    part_idx: usize,
+    zoom: f32,
+) -> f32 {
+    let z = zoom.clamp(0.25, 2.5);
+    let (name_opt, subtitle_opt) = part_label_strings(part, part_idx);
+    let mut w = 0.0_f32;
+    if let Some(name) = name_opt {
+        let g = ui.painter().layout_no_wrap(
+            name,
+            FontId::new(14.5 * z, egui::FontFamily::Proportional),
+            Color32::WHITE,
+        );
+        w = w.max(g.size().x);
+    }
+    if let Some(sub) = subtitle_opt {
+        let g = ui.painter().layout_no_wrap(
+            sub,
+            FontId::new(11.0 * z, egui::FontFamily::Proportional),
+            Color32::WHITE,
+        );
+        w = w.max(g.size().x);
+    }
+    if w > 0.0 {
+        w + 10.0 * z
+    } else {
+        0.0
+    }
+}
+
+/// Computes the unscaled (`zoom = 1.0`) vertical height of a single rendered tablature part.
+pub fn compute_part_unscaled_height(
+    part: &Part,
+    global: Option<&Global>,
+    show_global_headers: bool,
+    is_editing_lyric: bool,
+) -> f32 {
+    let num_strings = part.num_strings();
+    if num_strings == 0 {
+        return 24.0;
+    }
+    let line_spacing = 24.0_f32;
+    let rhythm_gap = 14.0_f32;
+    let stem_height = 22.0_f32;
+    let staff_height = (num_strings as f32 - 1.0).max(0.0) * line_spacing;
+    let rhythm_row_h = rhythm_gap + stem_height + 10.0;
+    let has_endings = show_global_headers
+        && global
+            .map(|g| g.measures.iter().any(|m| m.ending.is_some()))
+            .unwrap_or(false);
+    let has_tempos = show_global_headers
+        && global
+            .map(|g| {
+                g.measures
+                    .iter()
+                    .any(|m| !m.tempos.is_empty() || !m.tempo_changes.is_empty())
+            })
+            .unwrap_or(false);
+    let max_lyric_lines = part
+        .measures
+        .iter()
+        .map(|m| {
+            m.sequences
+                .iter()
+                .map(|s| {
+                    s.flattened_events()
+                        .iter()
+                        .map(|e| {
+                            e.lyrics
+                                .as_ref()
+                                .map(|l| {
+                                    l.lines
+                                        .keys()
+                                        .filter_map(|k| k.parse::<usize>().ok())
+                                        .max()
+                                        .unwrap_or(l.lines.len())
+                                })
+                                .unwrap_or(0)
+                        })
+                        .max()
+                        .unwrap_or(0)
+                })
+                .max()
+                .unwrap_or(0)
+        })
+        .max()
+        .unwrap_or(0);
+    let effective_lines = if is_editing_lyric {
+        max_lyric_lines.max(1)
+    } else {
+        max_lyric_lines
+    };
+    let lyrics_row_h = if effective_lines > 0 {
+        (effective_lines as f32) * 18.0 + 10.0
+    } else {
+        0.0
+    };
+    let is_perc = part.is_percussion();
+    let base_top_pad = if has_endings && has_tempos {
+        98.0_f32
+    } else if has_endings {
+        76.0_f32
+    } else if has_tempos {
+        72.0_f32
+    } else if show_global_headers {
+        44.0_f32
+    } else {
+        34.0_f32
+    };
+    let perc_top_rhythm_extra = if is_perc {
+        rhythm_gap + stem_height
+    } else {
+        0.0
+    };
+    let top_pad = base_top_pad + perc_top_rhythm_extra;
+    let bottom_rhythm_h = if is_perc { 14.0 } else { rhythm_row_h };
+    top_pad + staff_height + bottom_rhythm_h + lyrics_row_h + 10.0
 }
 
 /// Computes the natural horizontal content width (`extra_start + sum(event_spacings)`) for each measure in `part`.
@@ -631,25 +781,36 @@ pub fn draw_tablature(
         return (ui.label("No strings found."), None, false, None, None, None);
     }
 
-    // ── Layout constants ─────────────────────────────────────────────────────
+    // ── Layout constants (zoom-scaled) ────────────────────────────────────────
 
-    let line_spacing = 24.0_f32; // vertical gap between string lines
-    let event_spacing = 30.0_f32; // horizontal gap between events
-    let measure_spacing = 20.0_f32; // extra gap after a bar line
-    let margin_left = 10.0_f32;
-    let label_gap = 8.0_f32;
-    let first_bar_pad = 25.0_f32; // breathing room after the opening barline
+    let z = opts.zoom.clamp(0.25, 2.5);
+    let line_spacing = 24.0_f32 * z; // vertical gap between string lines
+    let event_spacing = 30.0_f32 * z; // horizontal gap between events
+    let measure_spacing = 20.0_f32 * z; // extra gap after a bar line
+    let margin_left = 10.0_f32 * z;
+    let label_gap = 8.0_f32 * z;
+    let first_bar_pad = 25.0_f32 * z; // breathing room after the opening barline
 
     // Rhythm row sits below the staff
-    let rhythm_gap = 14.0_f32; // gap between last string line and stem top
-    let stem_height = 22.0_f32;
-    let flag_spacing = 4.5_f32; // vertical distance between flags
+    let rhythm_gap = 14.0_f32 * z; // gap between last string line and stem top
+    let stem_height = 22.0_f32 * z;
+    let flag_spacing = 4.5_f32 * z; // vertical distance between flags
 
-    // ── Font ─────────────────────────────────────────────────────────────────
+    // ── Fonts ─────────────────────────────────────────────────────────────────
 
-    let font_id = FontId::monospace(14.0);
+    let prefix_font_id = FontId::monospace(14.0 * z);
+    let fret_font_id = FontId::new(15.0 * z, egui::FontFamily::Name("Jost".into()));
+    let grace_fret_font_id = FontId::new(10.5 * z, egui::FontFamily::Name("Jost".into()));
 
-    // ── String / Percussion line labels ──────────────────────────────────────
+    // ── Left Instrument Name + String / Percussion line labels ────────────────
+
+    let (display_name_str, subtitle_opt) = part_label_strings(part, opts.part_idx);
+    let natural_name_col_w = compute_part_max_name_width(ui, part, opts.part_idx, z);
+    let name_col_w = opts
+        .min_name_col_width
+        .unwrap_or(natural_name_col_w)
+        .max(natural_name_col_w);
+    let name_gap = if name_col_w > 0.0 { 10.0 * z } else { 0.0 };
 
     let prefixes = get_part_line_prefixes(part);
 
@@ -657,7 +818,7 @@ pub fn draw_tablature(
         .iter()
         .map(|p| {
             ui.painter()
-                .layout_no_wrap(p.clone(), font_id.clone(), Color32::WHITE)
+                .layout_no_wrap(p.clone(), prefix_font_id.clone(), Color32::WHITE)
                 .size()
                 .x
         })
@@ -665,18 +826,22 @@ pub fn draw_tablature(
 
     // ── Per-measure natural widths & total events width ───────────────────────
 
-    let natural_measure_widths = compute_part_measure_content_widths(
+    let natural_measure_widths: Vec<f32> = compute_part_measure_content_widths(
         part,
         is_editing_fret,
         selected_event,
         editing_fret_text,
-    );
+    )
+    .into_iter()
+    .map(|w| w * z)
+    .collect();
 
     let total_events_width: f32 = (0..part.measures.len())
         .map(|m_idx| {
             let nat = natural_measure_widths.get(m_idx).copied().unwrap_or(0.0);
             opts.target_measure_widths
                 .and_then(|tw| tw.get(m_idx).copied())
+                .map(|w| w * z)
                 .unwrap_or(nat)
                 .max(nat)
         })
@@ -707,11 +872,11 @@ pub fn draw_tablature(
 
     // ── Canvas size ───────────────────────────────────────────────────────────
 
-    let first_barline_offset = margin_left + max_prefix_width + label_gap;
+    let first_barline_offset = margin_left + name_col_w + name_gap + max_prefix_width + label_gap;
     let start_offset_x = first_barline_offset + first_bar_pad;
 
     let staff_height = (num_strings as f32 - 1.0).max(0.0) * line_spacing;
-    let rhythm_row_h = rhythm_gap + stem_height + 10.0; // stem + flags/dots + pad
+    let rhythm_row_h = rhythm_gap + stem_height + 10.0 * z; // stem + flags/dots + pad
     let has_endings = opts.show_global_headers
         && global
             .map(|g| g.measures.iter().any(|m| m.ending.is_some()))
@@ -735,34 +900,36 @@ pub fn draw_tablature(
     }).max().unwrap_or(0);
     let effective_lines = if opts.is_editing_lyric { max_lyric_lines.max(1) } else { max_lyric_lines };
     let lyrics_row_h = if effective_lines > 0 {
-        (effective_lines as f32) * 18.0 + 10.0
+        (effective_lines as f32) * (18.0 * z) + 10.0 * z
     } else {
         0.0
     };
 
     let is_perc = part.is_percussion();
     let base_top_pad = if has_endings && has_tempos {
-        130.0_f32
+        98.0_f32 * z
     } else if has_endings {
-        108.0_f32
+        76.0_f32 * z
+    } else if has_tempos {
+        72.0_f32 * z
     } else if opts.show_global_headers {
-        96.0_f32
+        44.0_f32 * z
     } else {
-        76.0_f32
-    }; // room for name + EDO label + voltas + tempos + slurs on top string
+        34.0_f32 * z
+    };
     let perc_top_rhythm_extra = if is_perc {
         rhythm_gap + stem_height
     } else {
         0.0
     };
     let top_pad = base_top_pad + perc_top_rhythm_extra;
-    let bottom_rhythm_h = if is_perc { 14.0 } else { rhythm_row_h };
-    let total_height = top_pad + staff_height + bottom_rhythm_h + lyrics_row_h + 10.0; // top pad + staff + rhythm + lyrics + bottom pad
+    let bottom_rhythm_h = if is_perc { 14.0 * z } else { rhythm_row_h };
+    let total_height = top_pad + staff_height + bottom_rhythm_h + lyrics_row_h + 10.0 * z;
     let total_width = start_offset_x
         + total_events_width
         + (part.measures.len() as f32) * measure_spacing
-        + (num_rendered_time_sigs as f32) * 75.0
-        + 80.0;
+        + (num_rendered_time_sigs as f32) * (75.0 * z)
+        + 80.0 * z;
 
     // ── Allocate painter ──────────────────────────────────────────────────────
 
@@ -774,59 +941,6 @@ pub fn draw_tablature(
     let first_barline_x = rect.min.x + first_barline_offset;
     let label_x = first_barline_x - label_gap;
 
-    // ── Instrument name + EDO / Percussion header ────────────────────────────
-
-    let has_custom_frets = part
-        .ext
-        .custom_frets
-        .as_ref()
-        .map(|cf| !cf.is_empty())
-        .unwrap_or(false);
-    if part.name.is_some()
-        || part.micro_fret_divisions.is_some()
-        || has_custom_frets
-        || is_perc
-        || opts.part_idx > 0
-    {
-        let header_x = rect.min.x + margin_left;
-        let name_y = rect.min.y + 14.0;
-        let edo_y = rect.min.y + 32.0;
-
-        let display_name_str = if part.name.is_some() || opts.part_idx > 0 {
-            Some(part.display_name(opts.part_idx))
-        } else {
-            None
-        };
-        if let Some(name) = &display_name_str {
-            // Bold instrument name
-            painter.text(
-                Pos2::new(header_x, name_y),
-                egui::Align2::LEFT_CENTER,
-                name,
-                FontId::new(20.0, egui::FontFamily::Proportional),
-                theme.text_primary.to_color32(),
-            );
-        }
-
-        // Plain "N EDO", "Custom Fretboard", or "Percussion" subtitle
-        let subtitle_opt = if is_perc {
-            Some(format!("Percussion (Ch {})", part.percussion_midi_channel()))
-        } else if has_custom_frets {
-            Some("Custom Fretboard".to_string())
-        } else {
-            part.micro_fret_divisions.map(|d| format!("{} EDO", d))
-        };
-        if let Some(subtitle) = subtitle_opt {
-            painter.text(
-                Pos2::new(header_x, edo_y),
-                egui::Align2::LEFT_CENTER,
-                subtitle,
-                FontId::new(15.0, egui::FontFamily::Proportional),
-                theme.text_secondary.to_color32(),
-            );
-        }
-    }
-
     // ── Draw string lines and labels ──────────────────────────────────────────
 
     let mut string_y_coords = Vec::with_capacity(num_strings);
@@ -837,7 +951,7 @@ pub fn draw_tablature(
         painter.line_segment(
             [
                 Pos2::new(first_barline_x, y),
-                Pos2::new(rect.max.x - 10.0, y),
+                Pos2::new(rect.max.x - 10.0 * z, y),
             ],
             Stroke::new(1.0, theme.staff_line.to_color32()),
         );
@@ -848,7 +962,7 @@ pub fn draw_tablature(
             Pos2::new(label_x, y),
             egui::Align2::RIGHT_CENTER,
             label_str,
-            font_id.clone(),
+            prefix_font_id.clone(),
             theme.text_secondary.to_color32(),
         );
     }
@@ -857,7 +971,7 @@ pub fn draw_tablature(
     // For percussion instruments, rhythms sit above `string_y_coords[0]` with beams at `stem_top_y` and stems pointing down to `stem_bot_y`.
     let last_string_y = *string_y_coords.last().unwrap();
     let (barline_top_y, barline_bot_y) = if num_strings == 1 {
-        let half_span = 10.0_f32;
+        let half_span = 10.0_f32 * z;
         (string_y_coords[0] - half_span, last_string_y + half_span)
     } else {
         (string_y_coords[0], last_string_y)
@@ -876,6 +990,106 @@ pub fn draw_tablature(
     } else {
         string_y_coords[0]
     };
+
+    // ── Left-of-Staff Instrument Name & Sticky Ghostly 90° Scrolled Label ────
+
+    let name_box_left = rect.min.x + margin_left;
+    let name_box_right = name_box_left + name_col_w;
+    let staff_mid_y = (barline_top_y + barline_bot_y) * 0.5;
+    let name_hit_rect = if name_col_w > 0.0 {
+        let r = Rect::from_min_max(
+            Pos2::new(name_box_left, barline_top_y - 4.0 * z),
+            Pos2::new(name_box_right, barline_bot_y + 4.0 * z),
+        );
+        if opts.is_active_part {
+            painter.rect_filled(
+                Rect::from_min_max(
+                    Pos2::new(name_box_left, barline_top_y + 2.0 * z),
+                    Pos2::new(name_box_left + 2.5 * z, barline_bot_y - 2.0 * z),
+                ),
+                1.0,
+                theme.accent_royal.to_color32(),
+            );
+        }
+        let name_color = if opts.is_active_part {
+            theme.accent_neon.to_color32()
+        } else {
+            theme.text_primary.to_color32()
+        };
+        let has_both = display_name_str.is_some() && subtitle_opt.is_some();
+        if let Some(name) = &display_name_str {
+            let ny = if has_both {
+                staff_mid_y - 8.5 * z
+            } else {
+                staff_mid_y
+            };
+            painter.text(
+                Pos2::new(name_box_right - 2.0 * z, ny),
+                egui::Align2::RIGHT_CENTER,
+                name,
+                FontId::new(14.5 * z, egui::FontFamily::Proportional),
+                name_color,
+            );
+        }
+        if let Some(sub) = &subtitle_opt {
+            let sy = if has_both {
+                staff_mid_y + 8.5 * z
+            } else {
+                staff_mid_y
+            };
+            painter.text(
+                Pos2::new(name_box_right - 2.0 * z, sy),
+                egui::Align2::RIGHT_CENTER,
+                sub,
+                FontId::new(11.0 * z, egui::FontFamily::Proportional),
+                theme.text_secondary.to_color32(),
+            );
+        }
+        Some(r)
+    } else {
+        None
+    };
+
+    // Painted right after staff lines and BEFORE notes/selection so fret numerals + halos sit on top
+    if let Some(name) = &display_name_str {
+        let clip = ui.clip_rect();
+        let trigger_x = name_box_right - 16.0 * z;
+        if clip.min.x > trigger_x && rect.max.x > clip.min.x + 24.0 * z {
+            let fade = ((clip.min.x - trigger_x) / (36.0 * z)).clamp(0.0, 1.0);
+            let max_alpha = if theme.dark_mode { 65.0 } else { 60.0 };
+            let alpha = (fade * max_alpha).round().clamp(0.0, 255.0) as u8;
+            if alpha > 0 {
+                let ghost_color = theme.text_primary.with_alpha(alpha).to_color32();
+                let mut font_sz = 14.0 * z;
+                let mut galley = painter.layout_no_wrap(
+                    name.clone(),
+                    FontId::new(font_sz, egui::FontFamily::Proportional),
+                    ghost_color,
+                );
+                let max_span = (barline_bot_y - barline_top_y + 16.0 * z).max(28.0 * z);
+                if galley.size().x > max_span {
+                    font_sz = (font_sz * (max_span / galley.size().x)).max(8.5);
+                    galley = painter.layout_no_wrap(
+                        name.clone(),
+                        FontId::new(font_sz, egui::FontFamily::Proportional),
+                        ghost_color,
+                    );
+                }
+                let text_len = galley.size().x;
+                let ghost_x = (clip.min.x + 4.0 * z)
+                    .max(first_barline_x + 4.0 * z)
+                    .min(rect.max.x - 18.0 * z);
+                let ghost_y = staff_mid_y + text_len * 0.5;
+                let mut shape = egui::epaint::TextShape::new(
+                    Pos2::new(ghost_x, ghost_y),
+                    galley,
+                    ghost_color,
+                );
+                shape.angle = -std::f32::consts::FRAC_PI_2;
+                painter.add(shape);
+            }
+        }
+    }
 
     // ── Error coordinate set ──────────────────────────────────────────────────
 
@@ -908,7 +1122,7 @@ pub fn draw_tablature(
     let m0_repeat_start = global.and_then(|g| g.measures.first()).and_then(|m| m.repeat_start.as_ref()).is_some();
     if m0_repeat_start {
         let staff_mid = string_y_coords[0] + (last_string_y - string_y_coords[0]) / 2.0;
-        let string_spacing = if string_y_coords.len() > 1 { string_y_coords[1] - string_y_coords[0] } else { 10.0 };
+        let string_spacing = if string_y_coords.len() > 1 { string_y_coords[1] - string_y_coords[0] } else { 10.0 * z };
         let mid_y1 = staff_mid - string_spacing * 0.5;
         let mid_y2 = staff_mid + string_spacing * 0.5;
 
@@ -917,25 +1131,25 @@ pub fn draw_tablature(
                 Pos2::new(current_x, barline_top_y),
                 Pos2::new(current_x, barline_bot_y),
             ],
-            Stroke::new(3.0, barline_color),
+            Stroke::new(3.0 * z, barline_color),
         );
         painter.line_segment(
             [
-                Pos2::new(current_x + 4.0, barline_top_y),
-                Pos2::new(current_x + 4.0, barline_bot_y),
+                Pos2::new(current_x + 4.0 * z, barline_top_y),
+                Pos2::new(current_x + 4.0 * z, barline_bot_y),
             ],
-            Stroke::new(1.0, barline_color),
+            Stroke::new(1.0 * z, barline_color),
         );
-        painter.circle_filled(Pos2::new(current_x + 8.0, mid_y1), 2.0, barline_color);
-        painter.circle_filled(Pos2::new(current_x + 8.0, mid_y2), 2.0, barline_color);
-        current_x += 12.0;
+        painter.circle_filled(Pos2::new(current_x + 8.0 * z, mid_y1), 2.0 * z, barline_color);
+        painter.circle_filled(Pos2::new(current_x + 8.0 * z, mid_y2), 2.0 * z, barline_color);
+        current_x += 12.0 * z;
     } else {
         painter.line_segment(
             [
                 Pos2::new(current_x, barline_top_y),
                 Pos2::new(current_x, barline_bot_y),
             ],
-            Stroke::new(2.0, barline_color),
+            Stroke::new(2.0 * z, barline_color),
         );
     }
     let mut current_time_sig: Option<TimeSignature> = None;
@@ -945,8 +1159,8 @@ pub fn draw_tablature(
     let mut measure_visual_left_x = current_x;
     if let Some(ts) = m0_ts {
         current_time_sig = Some(ts);
-        let left_pad = 12.0_f32;
-        let right_pad = 16.0_f32;
+        let left_pad = 12.0_f32 * z;
+        let right_pad = 16.0_f32 * z;
         let ts_left_x = current_x + left_pad;
         let ts_w = draw_time_signature(
             &painter,
@@ -955,6 +1169,7 @@ pub fn draw_tablature(
             string_y_coords[0],
             last_string_y,
             note_color,
+            46.0 * z,
         );
         measure_visual_left_x = ts_left_x + ts_w;
         current_x = ts_left_x + ts_w + right_pad;
@@ -1016,6 +1231,7 @@ pub fn draw_tablature(
         let target_measure_w = opts
             .target_measure_widths
             .and_then(|tw| tw.get(m_idx).copied())
+            .map(|w| w * z)
             .unwrap_or(nat_measure_w)
             .max(nat_measure_w);
         let measure_end_barline_x = measure_start_x + target_measure_w;
@@ -1064,9 +1280,9 @@ pub fn draw_tablature(
                     } else {
                         None
                     };
-                    let w_first = event_text_width(first_ev, first_grace, edit_len);
+                    let w_first = event_text_width(first_ev, first_grace, edit_len) * z;
                     let def_pad = if m_idx == 0 { first_bar_pad } else { measure_spacing };
-                    let extra_start = (w_first * 0.5 + 10.0 - def_pad).max(0.0);
+                    let extra_start = (w_first * 0.5 + 10.0 * z - def_pad).max(0.0);
                     measure_extra_start = extra_start;
                     current_x += extra_start;
                 }
@@ -1113,12 +1329,12 @@ pub fn draw_tablature(
                     }
                     LayoutItem::TupletEnd => {
                         tuplet_stack.pop();
+                        let end_x = current_x - last_event_spacing * 0.5;
                         if let Some((start_x, mult)) = active_tuplets.pop() {
-                            let end_x = current_x - last_event_spacing * 0.5;
-                            let y = staff_visual_top_y - if is_perc { 14.0 } else { 25.0 }; // Above the staff / beams
+                            let y = staff_visual_top_y - if is_perc { 14.0 * z } else { 22.0 * z }; // Above the staff / beams
                             painter.line_segment(
                                 [
-                                    egui::Pos2::new(start_x, y + 6.0),
+                                    egui::Pos2::new(start_x, y + 6.0 * z),
                                     egui::Pos2::new(start_x, y),
                                 ],
                                 Stroke::new(1.0, theme.text_muted.to_color32()),
@@ -1128,14 +1344,14 @@ pub fn draw_tablature(
                                 Stroke::new(1.0, theme.text_muted.to_color32()),
                             );
                             painter.line_segment(
-                                [egui::Pos2::new(end_x, y), egui::Pos2::new(end_x, y + 6.0)],
+                                [egui::Pos2::new(end_x, y), egui::Pos2::new(end_x, y + 6.0 * z)],
                                 Stroke::new(1.0, theme.text_muted.to_color32()),
                             );
                             painter.text(
-                                egui::Pos2::new((start_x + end_x) / 2.0, y - 8.0),
+                                egui::Pos2::new((start_x + end_x) / 2.0, y - 8.0 * z),
                                 egui::Align2::CENTER_CENTER,
                                 mult.to_string(),
-                                FontId::monospace(11.0),
+                                FontId::monospace(11.0 * z),
                                 theme.text_muted.to_color32(),
                             );
                         }
@@ -1219,18 +1435,18 @@ pub fn draw_tablature(
                                 
                                 let label = if end_bpm > current_bpm { "accel." } else { "rit." };
                                 
-                                let y = staff_visual_top_y - if is_perc { 28.0 } else { 45.0 };
+                                let y = staff_visual_top_y - if is_perc { 24.0 * z } else { 32.0 * z };
                                 
                                 let text_rect = painter.text(
                                     Pos2::new(current_x, y),
                                     egui::Align2::LEFT_BOTTOM,
                                     label,
-                                    egui::FontId::new(16.0, egui::FontFamily::Proportional).clone(),
+                                    egui::FontId::new(15.0 * z, egui::FontFamily::Proportional).clone(),
                                     note_color,
                                 );
                                 
                                 active_tempo_changes.push(ActiveTempoChange {
-                                    start_x: text_rect.max.x + 5.0,
+                                    start_x: text_rect.max.x + 5.0 * z,
                                     y,
                                     target_id: tc.target.clone().unwrap_or_default(),
                                 });
@@ -1262,21 +1478,21 @@ pub fn draw_tablature(
                                 let dots_str = (0..tempo.value.dots.unwrap_or(0)).map(|_| ".").collect::<String>();
                                 let text = format!("{} = {}", dots_str, tempo.bpm);
                                 
-                                let tempo_y = staff_visual_top_y - if is_perc { 28.0 } else { 45.0 };
+                                let tempo_y = staff_visual_top_y - if is_perc { 24.0 * z } else { 32.0 * z };
                                 let glyph_rect = painter.text(
                                     Pos2::new(current_x, tempo_y),
                                     egui::Align2::LEFT_BOTTOM,
                                     glyph,
-                                    egui::FontId::new(20.0, egui::FontFamily::Name("BravuraText".into())),
+                                    egui::FontId::new(19.0 * z, egui::FontFamily::Name("BravuraText".into())),
                                     note_color,
                                 );
                                 
 
                                 let text_rect = painter.text(
-                                    Pos2::new(glyph_rect.max.x + 2.0, tempo_y),
+                                    Pos2::new(glyph_rect.max.x + 2.0 * z, tempo_y),
                                     egui::Align2::LEFT_BOTTOM,
                                     text,
-                                    egui::FontId::proportional(16.0),
+                                    egui::FontId::proportional(15.0 * z),
                                     note_color,
                                 );
 
@@ -1372,11 +1588,12 @@ pub fn draw_tablature(
                 let spacing = calculate_event_spacing(
                     event,
                     in_grace,
-                    event_spacing,
+                    30.0_f32,
                     next_ev_info,
                     edit_len,
                     next_editing_len,
-                ) * spacing_scale;
+                ) * z
+                    * spacing_scale;
 
                 let is_selected = if let Some(cursor) = selected_event {
                     let anchor = opts.selection_anchor.unwrap_or(cursor);
@@ -1385,24 +1602,26 @@ pub fn draw_tablature(
                     false
                 };
 
-                let event_w = event_text_width(event, in_grace, edit_len);
-                let half_col_w = (event_w * 0.5 + 4.0).max(if in_grace { 8.5 } else { 12.0 });
+                let event_w = event_text_width(event, in_grace, edit_len) * z;
+                let half_col_w = (event_w * 0.5 + 4.0 * z).max(if in_grace { 8.5 * z } else { 12.0 * z });
+                let (ev_rhythm, _) = parse_rhythm(&event.duration.base);
                 let (col_top_y, col_bot_y) = if is_perc {
-                    (stem_top_y, barline_bot_y)
+                    (stem_top_y - 2.5 * z, barline_bot_y + 3.0 * z)
                 } else {
-                    (string_y_coords[0], stem_bot_y)
+                    let top = string_y_coords[0] - 4.0 * z;
+                    let bot = if event.rest.is_some() || ev_rhythm == Rhythm::Whole {
+                        last_string_y + 4.0 * z
+                    } else if in_grace {
+                        (stem_bot_y - 14.0 * z) + 2.5 * z
+                    } else {
+                        stem_bot_y + 2.5 * z
+                    };
+                    (top, bot)
                 };
-                let col_rect = if in_grace {
-                    Rect::from_min_max(
-                        Pos2::new(current_x - half_col_w, col_top_y - 4.0),
-                        Pos2::new(current_x + half_col_w, col_bot_y + 4.0),
-                    )
-                } else {
-                    Rect::from_min_max(
-                        Pos2::new(current_x - half_col_w, col_top_y - 6.0),
-                        Pos2::new(current_x + half_col_w, col_bot_y + 6.0),
-                    )
-                };
+                let col_rect = Rect::from_min_max(
+                    Pos2::new(current_x - half_col_w, col_top_y),
+                    Pos2::new(current_x + half_col_w, col_bot_y),
+                );
 
                 if is_selected {
                     let col_color = if is_editing_fret {
@@ -1412,19 +1631,12 @@ pub fn draw_tablature(
                     } else {
                         theme.selection_column_fill.to_color32()
                     };
-                    painter.rect_filled(col_rect, 4.0, col_color);
+                    painter.rect_filled(col_rect, 4.0 * z, col_color);
                     if opts.is_grid_input_mode {
                         painter.rect_stroke(
                             col_rect,
-                            4.0,
+                            4.0 * z,
                             Stroke::new(1.5, theme.accent_grid.to_color32()),
-                            egui::StrokeKind::Inside,
-                        );
-                    } else if !is_editing_fret {
-                        painter.rect_stroke(
-                            col_rect,
-                            4.0,
-                            Stroke::new(1.0, theme.selection_box_stroke.with_alpha(150).to_color32()),
                             egui::StrokeKind::Inside,
                         );
                     }
@@ -1448,8 +1660,8 @@ pub fn draw_tablature(
                     let center_y =
                         (string_y_coords.first().unwrap() + string_y_coords.last().unwrap()) / 2.0;
                     let text = rest_char.to_string();
-                    let font_id = FontId::new(32.0, egui::FontFamily::Name("Bravura".into()));
-                    let galley = painter.layout_no_wrap(text, font_id, note_color);
+                    let rest_font_id = FontId::new(32.0 * z, egui::FontFamily::Name("Bravura".into()));
+                    let galley = painter.layout_no_wrap(text, rest_font_id, note_color);
                     let text_rect =
                         Rect::from_center_size(Pos2::new(current_x, center_y), galley.size());
                     painter.galley(text_rect.min, galley, note_color);
@@ -1459,11 +1671,11 @@ pub fn draw_tablature(
                             let dot_char = '\u{E1E7}';
                             let dot_text = dot_char.to_string();
                             let dot_font_id =
-                                FontId::new(32.0, egui::FontFamily::Name("Bravura".into()));
+                                FontId::new(32.0 * z, egui::FontFamily::Name("Bravura".into()));
                             let dot_galley =
                                 painter.layout_no_wrap(dot_text, dot_font_id, note_color);
                             let dot_rect = Rect::from_center_size(
-                                Pos2::new(current_x + text_rect.width() / 2.0 + 4.0, center_y),
+                                Pos2::new(current_x + text_rect.width() / 2.0 + 4.0 * z, center_y),
                                 dot_galley.size(),
                             );
                             painter.galley(dot_rect.min, dot_galley, note_color);
@@ -1471,8 +1683,12 @@ pub fn draw_tablature(
                     }
                 }
 
-                // Fret numbers on strings or symbols on percussion lines
-                let current_font_id = if in_grace { FontId::monospace(10.0) } else { font_id.clone() };
+                // Fret numbers on strings (Jost) or symbols on percussion lines
+                let current_font_id = if in_grace {
+                    grace_fret_font_id.clone()
+                } else {
+                    fret_font_id.clone()
+                };
                 let mut step_frets: Vec<Option<(i32, usize)>> = vec![None; num_strings];
                 let mut step_kit_notes: Vec<Option<(String, usize)>> = vec![None; num_strings];
                 let mut this_event_notes: Vec<(Option<String>, u8, i32, Pos2)> = Vec::new();
@@ -1754,11 +1970,16 @@ pub fn draw_tablature(
                             painter.layout_no_wrap(display_text, current_font_id.clone(), text_color);
                         let text_rect =
                             Rect::from_center_size(Pos2::new(current_x, y), galley.size());
+                        let box_half_h = (galley.size().y * 0.5 + 3.0 * z).max(9.0 * z);
+                        let note_sel_rect = Rect::from_min_max(
+                            Pos2::new(col_rect.min.x, y - box_half_h),
+                            Pos2::new(col_rect.max.x, y + box_half_h),
+                        );
 
                         if is_this_string_editing {
-                            painter.rect_filled(text_rect.expand(3.5), 3.0, edit_color);
+                            painter.rect_filled(note_sel_rect, 3.0 * z, edit_color);
                         } else if is_this_note_selected {
-                            painter.rect_filled(text_rect.expand(3.5), 3.0, highlight_color);
+                            painter.rect_filled(note_sel_rect, 3.0 * z, highlight_color);
                         } else if is_selected {
                             // Subtly frame other notes in the selected chord
                             let chord_frame_color = if opts.is_grid_input_mode {
@@ -1766,9 +1987,9 @@ pub fn draw_tablature(
                             } else {
                                 theme.accent_royal.with_alpha(85).to_color32()
                             };
-                            painter.rect_filled(text_rect.expand(2.5), 2.0, chord_frame_color);
+                            painter.rect_filled(note_sel_rect, 2.0 * z, chord_frame_color);
                         } else {
-                            painter.rect_filled(text_rect.expand(2.0), 0.0, bg_color);
+                            painter.rect_filled(text_rect.expand(2.0 * z), 0.0, bg_color);
                         }
                         painter.galley(text_rect.min, galley, text_color);
                         if event
@@ -1971,20 +2192,25 @@ pub fn draw_tablature(
                         );
                         let text_rect =
                             Rect::from_center_size(Pos2::new(current_x, y), galley.size());
+                        let box_half_h = (galley.size().y * 0.5 + 3.0 * z).max(9.0 * z);
+                        let note_sel_rect = Rect::from_min_max(
+                            Pos2::new(col_rect.min.x, y - box_half_h),
+                            Pos2::new(col_rect.max.x, y + box_half_h),
+                        );
 
                         if is_this_string_editing {
-                            painter.rect_filled(text_rect.expand(3.5), 3.0, edit_color);
+                            painter.rect_filled(note_sel_rect, 3.0 * z, edit_color);
                         } else if is_this_note_selected {
-                            painter.rect_filled(text_rect.expand(3.5), 3.0, highlight_color);
+                            painter.rect_filled(note_sel_rect, 3.0 * z, highlight_color);
                         } else if is_selected {
                             let chord_frame_color = if opts.is_grid_input_mode {
                                 theme.accent_grid.with_alpha(95).to_color32()
                             } else {
                                 theme.accent_royal.with_alpha(85).to_color32()
                             };
-                            painter.rect_filled(text_rect.expand(2.5), 2.0, chord_frame_color);
+                            painter.rect_filled(note_sel_rect, 2.0 * z, chord_frame_color);
                         } else {
-                            painter.rect_filled(text_rect.expand(2.0), 0.0, bg_color);
+                            painter.rect_filled(text_rect.expand(2.0 * z), 0.0, bg_color);
                         }
                         painter.galley(text_rect.min, galley, text_color);
                         current_fret_rects.push((text_rect, *kn_idx));
@@ -2002,7 +2228,12 @@ pub fn draw_tablature(
                         );
                         let text_rect =
                             Rect::from_center_size(Pos2::new(current_x, y), galley.size());
-                        painter.rect_filled(text_rect.expand(3.5), 3.0, edit_color);
+                        let box_half_h = (galley.size().y * 0.5 + 3.0 * z).max(9.0 * z);
+                        let note_sel_rect = Rect::from_min_max(
+                            Pos2::new(col_rect.min.x, y - box_half_h),
+                            Pos2::new(col_rect.max.x, y + box_half_h),
+                        );
+                        painter.rect_filled(note_sel_rect, 3.0 * z, edit_color);
                         painter.galley(text_rect.min, galley, edit_text_color);
                     }
                 }
@@ -2224,8 +2455,8 @@ pub fn draw_tablature(
             if let Some(ts) = next_ts {
                 if current_time_sig != Some(ts) {
                     current_time_sig = Some(ts);
-                    let left_pad = 6.0_f32;
-                    let right_pad = 16.0_f32;
+                    let left_pad = 6.0_f32 * z;
+                    let right_pad = 16.0_f32 * z;
                     let ts_left_x = current_x + left_pad;
                     let ts_w = draw_time_signature(
                         &painter,
@@ -2234,6 +2465,7 @@ pub fn draw_tablature(
                         string_y_coords[0],
                         last_string_y,
                         note_color,
+                        46.0 * z,
                     );
                     measure_visual_left_x = ts_left_x + ts_w;
                     current_x = ts_left_x + ts_w + right_pad;
@@ -2251,11 +2483,11 @@ pub fn draw_tablature(
         && let Some(g) = global
     {
         let bracket_y = if has_tempos {
-            staff_visual_top_y - if is_perc { 42.0 } else { 56.0 }
+            staff_visual_top_y - if is_perc { 42.0 * z } else { 52.0 * z }
         } else {
-            staff_visual_top_y - if is_perc { 24.0 } else { 32.0 }
+            staff_visual_top_y - if is_perc { 24.0 * z } else { 32.0 * z }
         };
-        let hook_len = 14.0_f32;
+        let hook_len = 14.0_f32 * z;
         let bracket_stroke = Stroke::new(1.2, note_color);
 
         for (m_idx, gm) in g.measures.iter().enumerate() {
@@ -2319,15 +2551,15 @@ pub fn draw_tablature(
         let string_y = start_pos.y;
         if let Some(&(target_pos, target_string, _target_fret)) = note_id_map.get(target_id) {
             if *start_string == target_string && target_pos.x > start_pos.x {
-                let x1 = start_pos.x + 9.0;
-                let x2 = target_pos.x - 9.0;
+                let x1 = start_pos.x + 9.0 * z;
+                let x2 = target_pos.x - 9.0 * z;
                 if x2 > x1 {
-                    let p0 = Pos2::new(x1, string_y + 3.0);
-                    let p3 = Pos2::new(x2, string_y + 3.0);
+                    let p0 = Pos2::new(x1, string_y + 3.0 * z);
+                    let p3 = Pos2::new(x2, string_y + 3.0 * z);
                     let dx = p3.x - p0.x;
-                    let dip = (dx * 0.12).clamp(5.0, 11.0);
-                    let p1 = Pos2::new(p0.x + dx * 0.25, string_y + 3.0 + dip);
-                    let p2 = Pos2::new(p3.x - dx * 0.25, string_y + 3.0 + dip);
+                    let dip = (dx * 0.12).clamp(5.0 * z, 11.0 * z);
+                    let p1 = Pos2::new(p0.x + dx * 0.25, string_y + 3.0 * z + dip);
+                    let p2 = Pos2::new(p3.x - dx * 0.25, string_y + 3.0 * z + dip);
                     let shape = egui::epaint::CubicBezierShape::from_points_stroke(
                         [p0, p1, p2, p3],
                         false,
@@ -2380,20 +2612,20 @@ pub fn draw_tablature(
                     let (_, next_fret, next_pos) = timeline[pos_in_timeline + 1];
                     let up = next_fret > *start_fret;
 
-                    let start_x = start_pos.x + 8.0;
-                    let mut end_x = start_x + 12.0; // small diagonal segment
+                    let start_x = start_pos.x + 8.0 * z;
+                    let mut end_x = start_x + 12.0 * z; // small diagonal segment
                     let start_y = start_pos.y;
 
                     // In screen space, smaller Y is "up" visually.
                     // "up" (higher pitch/fret) should mean smaller Y
                     let end_y = if up {
-                        start_pos.y - 6.0
+                        start_pos.y - 6.0 * z
                     } else {
-                        start_pos.y + 6.0
+                        start_pos.y + 6.0 * z
                     };
 
                     // Don't draw past the next note if it's very close!
-                    end_x = end_x.min(next_pos.x - 4.0);
+                    end_x = end_x.min(next_pos.x - 4.0 * z);
 
                     painter.line_segment(
                         [
@@ -2447,11 +2679,11 @@ pub fn draw_tablature(
             }
 
             let string_y = s_pos.y;
-            let y_base = string_y - 8.0;
-            let x1 = s_pos.x + 4.0;
-            let x2 = e_pos.x - 4.0;
+            let y_base = string_y - 8.0 * z;
+            let x1 = s_pos.x + 4.0 * z;
+            let x2 = e_pos.x - 4.0 * z;
             let dx = x2 - x1;
-            let arc_height = (dx * 0.15).clamp(6.0, 12.0);
+            let arc_height = (dx * 0.15).clamp(6.0 * z, 12.0 * z);
             let peak_y = y_base - arc_height;
 
             let p0 = Pos2::new(x1, y_base);
@@ -2546,11 +2778,11 @@ pub fn draw_tablature(
         let mut local_stem_bot_y = stem_bot_y;
         if is_grace {
             if is_perc {
-                local_stem_top_y += 10.0;
-                local_stem_bot_y += 4.0;
+                local_stem_top_y += 10.0 * z;
+                local_stem_bot_y += 4.0 * z;
             } else {
-                local_stem_top_y -= 8.0;
-                local_stem_bot_y -= 14.0;
+                local_stem_top_y -= 8.0 * z;
+                local_stem_bot_y -= 14.0 * z;
             }
         }
 
@@ -2673,13 +2905,13 @@ pub fn draw_tablature(
     // ── Draw Lyrics ────────────────────────────────────────────────────────────
     let mut double_clicked_lyric: Option<(usize, usize)> = None;
     let lyrics_y = if is_perc {
-        last_string_y + 18.0
+        last_string_y + 18.0 * z
     } else {
-        stem_bot_y + 16.0
+        stem_bot_y + 16.0 * z
     };
     for (i, lyr) in rendered_lyrics.iter().enumerate() {
-        let y = lyrics_y + (lyr.line as f32) * 18.0;
-        let font_id = FontId::proportional(13.0);
+        let y = lyrics_y + (lyr.line as f32) * (18.0 * z);
+        let font_id = FontId::proportional(13.0 * z);
 
         let clean_text = lyr.text.trim_end_matches('-').trim_end_matches('_');
         let char_count = clean_text.chars().count();
@@ -2795,8 +3027,8 @@ pub fn draw_tablature(
     }
 
     // ── Floating "Add Bar" Button (| + |) after final barline ──────────────────
-    let btn_x = current_x + 6.0;
-    let btn_w = 32.0;
+    let btn_x = current_x + 6.0 * z;
+    let btn_w = 32.0 * z;
     let btn_top_y = barline_top_y;
     let btn_bot_y = barline_bot_y;
     let btn_rect = Rect::from_min_max(
@@ -2850,7 +3082,7 @@ pub fn draw_tablature(
 
     // Draw + sign in center
     let center = btn_rect.center();
-    let plus_size = 5.0;
+    let plus_size = 5.0 * z;
     painter.line_segment(
         [
             Pos2::new(center.x - plus_size, center.y),
@@ -2873,6 +3105,8 @@ pub fn draw_tablature(
         if let Some(pos) = response.interact_pointer_pos() {
             if btn_rect.expand(5.0).contains(pos) {
                 add_bar_clicked = true;
+            } else if name_hit_rect.is_some_and(|nr| nr.contains(pos)) {
+                clicked_selection = Some((0, None));
             } else {
                 for (idx, (fret_rects, stem_rect, col_rect)) in event_hit_boxes.iter().enumerate() {
                     // Check if directly clicked on a specific fret number
@@ -2969,6 +3203,9 @@ mod tests {
                 target_measure_widths: None,
                 show_global_headers: true,
                 selected_tempo: None,
+                zoom: 1.0,
+                min_name_col_width: None,
+                is_active_part: true,
             };
             let (_resp, _clicked, _add_bar, _lyric_dc, _c_tempo, _dc_tempo) = draw_tablature(ui, opts);
         });
