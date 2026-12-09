@@ -1504,7 +1504,7 @@ impl FretboardEditorState {
                 ui.horizontal(|ui| {
                     ui.label(
                         egui::RichText::new(format!(
-                            "Override Fret Badge for '{}':",
+                            "Re-number fret for '{}':",
                             self.frets[b_idx].spec.display_label()
                         ))
                         .strong(),

@@ -87,7 +87,6 @@ pub enum SynthEditorTab {
 #[derive(Debug, Clone)]
 pub struct SynthTestLabState {
     pub open: bool,
-    pub route_score_preview: bool,
     pub profile: InstrumentProfile,
     pub string_idx: u8,
     pub freq_hz: f64,
@@ -112,9 +111,6 @@ pub struct SynthTestLabState {
     /// When `false` (default), the Drum Tone Editor shows only GM roles present in the active
     /// percussion part's tab kit mapping. When `true`, all 28 GM roles (`35..=81`) are exposed.
     pub drum_show_all_gm: bool,
-    /// When `true` (default), stepping with `< Prev` / `Next >` or selecting a drum voice in the
-    /// left kit rail automatically triggers a live audition hit.
-    pub drum_auto_audition_on_step: bool,
 
     // Sound Design & Patch Editor state
     pub active_tab: SynthEditorTab,
@@ -132,7 +128,6 @@ impl Default for SynthTestLabState {
         let preset = SynthPreset::default();
         Self {
             open: false,
-            route_score_preview: true,
             profile: InstrumentProfile::AcousticGuitar,
             string_idx: 1,
             freq_hz: 220.0,
@@ -153,7 +148,6 @@ impl Default for SynthTestLabState {
             active_drum_role: DrumRole::Kick,
             active_drum_note: 36,
             drum_show_all_gm: false,
-            drum_auto_audition_on_step: true,
 
             active_tab: SynthEditorTab::PhysicalString,
             preset,

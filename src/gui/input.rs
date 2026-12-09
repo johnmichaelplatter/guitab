@@ -488,7 +488,6 @@ impl MnxEditorApp {
         let c_pressed = ui.input(|i| i.key_pressed(egui::Key::C));
         let x_pressed = ui.input(|i| i.key_pressed(egui::Key::X));
         let v_pressed = ui.input(|i| i.key_pressed(egui::Key::V));
-        let i_pressed = ui.input(|i| i.key_pressed(egui::Key::I));
         let d_pressed = ui.input(|i| i.key_pressed(egui::Key::D));
         let n_pressed = ui.input(|i| i.key_pressed(egui::Key::N));
         let o_pressed = ui.input(|i| i.key_pressed(egui::Key::O));
@@ -569,10 +568,6 @@ impl MnxEditorApp {
                     self.undo();
                 }
                 ui.input_mut(|i| i.events.clear()); // consume
-                return;
-            } else if i_pressed {
-                self.action_insert_time();
-                ui.input_mut(|i| i.events.clear());
                 return;
             } else if d_pressed {
                 if shift_down {

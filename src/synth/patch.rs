@@ -2148,6 +2148,10 @@ impl Default for FmVoiceParams {
     }
 }
 
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 /// Complete synthesizer patch capturing the entire physical-modeling, resonator, drum, and FM state.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -2156,6 +2160,8 @@ pub struct SynthPreset {
     pub author: String,
     #[serde(default)]
     pub engine: PitchedEngine,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_percussion: bool,
     pub string_params: StringSynthParams,
     pub body_params: BodyResonatorParams,
     pub drum_params: DrumKitParams,
@@ -2175,6 +2181,7 @@ impl SynthPreset {
             name: "Acoustic Dreadnought".to_string(),
             author: "guitab".to_string(),
             engine: PitchedEngine::PhysicalString,
+            is_percussion: false,
             string_params: StringSynthParams {
                 pluck_pos: 0.18,
                 pick_hardness: 8_500.0,
@@ -2234,6 +2241,7 @@ impl SynthPreset {
             name: "Tele Clean".to_string(),
             author: "guitab".to_string(),
             engine: PitchedEngine::PhysicalString,
+            is_percussion: false,
             string_params: StringSynthParams {
                 pluck_pos: 0.14,
                 pick_hardness: 11_000.0,
@@ -2293,6 +2301,7 @@ impl SynthPreset {
             name: "Heavy Lead".to_string(),
             author: "guitab".to_string(),
             engine: PitchedEngine::PhysicalString,
+            is_percussion: false,
             string_params: StringSynthParams {
                 pluck_pos: 0.12,
                 pick_hardness: 12_500.0,
@@ -2352,6 +2361,7 @@ impl SynthPreset {
             name: "Upright Bass".to_string(),
             author: "guitab".to_string(),
             engine: PitchedEngine::PhysicalString,
+            is_percussion: false,
             string_params: StringSynthParams {
                 pluck_pos: 0.28,
                 pick_hardness: 4_200.0,
@@ -2411,6 +2421,7 @@ impl SynthPreset {
             name: "Linn-808 Kit".to_string(),
             author: "guitab".to_string(),
             engine: PitchedEngine::PhysicalString,
+            is_percussion: true,
             string_params: StringSynthParams::default(),
             body_params: BodyResonatorParams::default(),
             drum_params: DrumKitParams::default(),
@@ -2424,6 +2435,7 @@ impl SynthPreset {
             name: "FM DX Electric Piano".to_string(),
             author: "guitab".to_string(),
             engine: PitchedEngine::FmSynth,
+            is_percussion: false,
             string_params: StringSynthParams::default(),
             body_params: BodyResonatorParams::default(),
             drum_params: DrumKitParams::default(),
@@ -2453,6 +2465,7 @@ impl SynthPreset {
             name: "Analog Brass".to_string(),
             author: "guitab".to_string(),
             engine: PitchedEngine::FmSynth,
+            is_percussion: false,
             string_params: StringSynthParams::default(),
             body_params: BodyResonatorParams::default(),
             drum_params: DrumKitParams::default(),
@@ -2496,6 +2509,7 @@ impl SynthPreset {
         out.push_str(&format!("  \"name\": \"{}\",\n", self.name));
         out.push_str(&format!("  \"author\": \"{}\",\n", self.author));
         out.push_str(&format!("  \"engine\": \"{:?}\",\n", self.engine));
+        out.push_str(&format!("  \"is_percussion\": {},\n", self.is_percussion));
 
         // String params
         out.push_str("  \"string_params\": {\n");
@@ -2771,7 +2785,12 @@ impl SynthPreset {
 
     /// Deserializes a preset from a JSON (or YAML) string.
     pub fn from_json_string(s: &str) -> Result<Self, String> {
-        serde_saphyr::from_str::<Self>(s).map_err(|e| format!("Failed to parse preset JSON: {}", e))
+        let mut preset = serde_saphyr::from_str::<Self>(s)
+            .map_err(|e| format!("Failed to parse preset JSON: {}", e))?;
+        if preset.name.trim() == "Linn-808 Kit" {
+            preset.is_percussion = true;
+        }
+        Ok(preset)
     }
 
     /// Saves this preset to a file on disk.
@@ -2803,6 +2822,7 @@ impl SynthPreset {
                 name: other.to_string(),
                 author: "guitab".to_string(),
                 engine: fallback_engine,
+                is_percussion: false,
                 string_params: StringSynthParams::default(),
                 body_params: BodyResonatorParams::default(),
                 drum_params: DrumKitParams::default(),
@@ -3754,6 +3774,7 @@ pub mod compact_yaml {
             }
             if let Some(dp) = &self.drum_params {
                 dp.apply_to(&mut out.drum_params);
+                out.is_percussion = true;
             }
             if let Some(fp) = &self.fm_params {
                 fp.apply_to(&mut out.fm_params);

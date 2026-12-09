@@ -1760,8 +1760,7 @@ impl MnxEditorApp {
     }
 
     pub fn preview_selected_sound(&mut self) {
-        let part_internal = self.is_part_internal_synth_enabled(self.selected_part_idx)
-            || self.synth_lab.route_score_preview;
+        let part_internal = true;
         let part_external = self.is_part_external_midi_enabled(self.selected_part_idx)
             && !self.midi_ports.is_empty();
 
@@ -3645,6 +3644,90 @@ impl MnxEditorApp {
         }
     }
 
+    /// Exports each instrument part in the score to its own PDF inside `dir`.
+    pub(crate) fn export_all_parts_pdfs_to_dir(
+        &self,
+        dir: &std::path::Path,
+    ) -> Result<Vec<std::path::PathBuf>, String> {
+        let Some(doc) = &self.parsed_mnx else {
+            return Err("No valid score document is loaded.".to_string());
+        };
+        if doc.parts.is_empty() {
+            return Err("Score contains no instrument parts to export.".to_string());
+        }
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("Failed to create output folder {:?}: {}", dir, e))?;
+
+        let score_stem = self
+            .current_file_path
+            .as_ref()
+            .and_then(|p| p.file_stem())
+            .and_then(|s| s.to_str())
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("score");
+
+        let sanitize_component = |raw: &str| -> String {
+            let mut out = String::with_capacity(raw.len());
+            let mut prev_underscore = false;
+            for ch in raw.chars() {
+                if ch.is_ascii_alphanumeric() || ch == '-' {
+                    out.push(ch);
+                    prev_underscore = false;
+                } else if (ch == ' ' || ch == '_' || ch == '.') && !prev_underscore && !out.is_empty() {
+                    out.push('_');
+                    prev_underscore = true;
+                }
+            }
+            out.trim_matches('_').to_string()
+        };
+
+        let mut used_names = std::collections::HashSet::new();
+        let mut exported = Vec::with_capacity(doc.parts.len());
+        for (idx, part) in doc.parts.iter().enumerate() {
+            let mut part_slug = sanitize_component(&part.display_name(idx));
+            if part_slug.is_empty() {
+                part_slug = format!("Part_{}", idx + 1);
+            }
+            let base_name = format!("{}_{}", score_stem, part_slug);
+            let mut unique_stem = base_name.clone();
+            let mut suffix = 2usize;
+            while !used_names.insert(unique_stem.to_lowercase()) {
+                unique_stem = format!("{}_{}", base_name, suffix);
+                suffix += 1;
+            }
+            let path = dir.join(format!("{}.pdf", unique_stem));
+            let part_indices = [idx];
+            let pages = crate::layout::compute_score_layout_for_parts(doc, 0.0, &part_indices);
+            crate::pdf_export::export_score_to_pdf_for_parts(doc, &pages, &path, &part_indices)?;
+            exported.push(path);
+        }
+        Ok(exported)
+    }
+
+    pub(crate) fn export_all_parts_pdf_files(&mut self) -> bool {
+        let Some(dir) = rfd::FileDialog::new()
+            .set_title("Choose Folder for Part PDFs")
+            .pick_folder()
+        else {
+            return false;
+        };
+        match self.export_all_parts_pdfs_to_dir(&dir) {
+            Ok(paths) => {
+                self.midi_status_msg = Some(format!(
+                    "Exported {} part PDF(s) to {}",
+                    paths.len(),
+                    dir.display()
+                ));
+                true
+            }
+            Err(e) => {
+                self.validation_errors = vec![format!("Failed to export part PDFs: {}", e)];
+                false
+            }
+        }
+    }
+
     pub(crate) fn export_mnx_file(&mut self) -> bool {
         let default_name = self
             .current_file_path
@@ -3873,6 +3956,31 @@ impl MnxEditorApp {
             has_existing,
         };
     }
+    pub(crate) fn handle_global_overlay_hotkeys(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.key_pressed(egui::Key::F12)) {
+            self.theme.studio_open = !self.theme.studio_open;
+        }
+        if self.active_dialog == ActiveDialog::None
+            && !self.is_editing_lyric
+            && !self.is_editing_fret
+            && !ctx.egui_wants_keyboard_input()
+        {
+            let question_pressed = ctx.input(|i| {
+                !i.modifiers.command
+                    && !i.modifiers.ctrl
+                    && !i.modifiers.alt
+                    && (i
+                        .events
+                        .iter()
+                        .any(|e| matches!(e, egui::Event::Text(t) if t == "?"))
+                        || (i.modifiers.shift && i.key_pressed(egui::Key::Slash)))
+            });
+            if question_pressed {
+                self.show_hotkeys_popup = !self.show_hotkeys_popup;
+                ctx.input_mut(|i| i.events.clear());
+            }
+        }
+    }
 }
 
 impl eframe::App for MnxEditorApp {
@@ -3882,9 +3990,7 @@ impl eframe::App for MnxEditorApp {
             self.duration_textures = Some(DurationTextures::load(ui.ctx()));
         }
 
-        if ui.input(|i| i.key_pressed(egui::Key::F12)) {
-            self.theme.studio_open = !self.theme.studio_open;
-        }
+        self.handle_global_overlay_hotkeys(ui.ctx());
         self.theme.poll_hot_reload(ui.ctx());
         self.theme.apply_if_needed(ui.ctx());
 

@@ -29,8 +29,10 @@ pub enum AudioBufferSize {
 }
 
 impl AudioBufferSize {
-    pub const ALL_PRESETS: [AudioBufferSize; 6] = [
+    pub const ALL_PRESETS: [AudioBufferSize; 8] = [
         AudioBufferSize::Auto,
+        AudioBufferSize::Fixed(64),
+        AudioBufferSize::Fixed(128),
         AudioBufferSize::Fixed(256),
         AudioBufferSize::Fixed(512),
         AudioBufferSize::Fixed(1024),

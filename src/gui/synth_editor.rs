@@ -153,11 +153,7 @@ pub fn render_synth_editor_window(app: &mut MnxEditorApp, ctx: &egui::Context) {
                     ));
                 }
 
-                if let Some((sr, ch, _, buf_label, err_count)) = &engine_info {
-                    ui.colored_label(
-                        Color32::from_rgb(90, 230, 140),
-                        format!("{:.0} Hz, {} ch ({})", sr, ch, buf_label),
-                    );
+                if let Some((_sr, _ch, _, _buf_label, err_count)) = &engine_info {
                     if *err_count > 0 {
                         ui.colored_label(
                             Color32::from_rgb(255, 175, 70),
@@ -202,7 +198,7 @@ pub fn render_synth_editor_window(app: &mut MnxEditorApp, ctx: &egui::Context) {
             // 1. Target Instrument / Track Selector (Context-Aware Editing)
             // -------------------------------------------------------------
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Target Instrument / Track:").strong());
+                ui.label(egui::RichText::new("Editing Instrument:").strong());
 
                 let format_part_synth_label =
                     |idx: usize, part: &crate::mnx::Part, preset: &SynthPreset| -> String {
@@ -330,13 +326,6 @@ pub fn render_synth_editor_window(app: &mut MnxEditorApp, ctx: &egui::Context) {
                 }
             });
 
-            ui.horizontal(|ui| {
-                ui.checkbox(
-                    &mut app.synth_lab.route_score_preview,
-                    "Route Score Note Clicks & Tab Navigation Previews to Internal Synth",
-                );
-            });
-
             ui.separator();
 
             // -------------------------------------------------------------
@@ -379,13 +368,6 @@ pub fn render_synth_editor_window(app: &mut MnxEditorApp, ctx: &egui::Context) {
             if is_target_percussion {
                 // Drum Mode: Hide pitched tabs, show only Drum Kit Editor
                 app.synth_lab.active_tab = SynthEditorTab::DrumKit;
-                ui.horizontal(|ui| {
-                    ui.colored_label(
-                        Color32::from_rgb(255, 185, 90),
-                        egui::RichText::new("Drum Mode: Procedural GM Drum Kit (Channel 10)").strong(),
-                    );
-                });
-                ui.add_space(4.0);
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
@@ -480,11 +462,13 @@ pub fn render_synth_editor_window(app: &mut MnxEditorApp, ctx: &egui::Context) {
     if export_json_requested {
         if let Some(path) = rfd::FileDialog::new()
             .set_title("Export Synthesizer Preset")
-            .add_filter("JSON Preset", &["json"])
+            .add_filter("Synth Preset", &["json"])
             .set_file_name(&format!("{}.json", app.synth_lab.preset.name.replace(' ', "_").to_lowercase()))
             .save_file()
         {
-            if let Err(e) = app.synth_lab.preset.save_to_json_file(&path) {
+            let mut to_export = app.synth_lab.preset.clone();
+            to_export.is_percussion = is_target_percussion;
+            if let Err(e) = to_export.save_to_json_file(&path) {
                 app.synth_lab.status_msg = Some(format!("Export failed: {}", e));
             } else {
                 app.synth_lab.status_msg = Some(format!("Exported preset to {:?}", path));
@@ -495,38 +479,60 @@ pub fn render_synth_editor_window(app: &mut MnxEditorApp, ctx: &egui::Context) {
     if import_json_requested {
         if let Some(path) = rfd::FileDialog::new()
             .set_title("Import Synthesizer Preset")
-            .add_filter("JSON Preset", &["json"])
+            .add_filter("Synth Preset", &["json"])
             .pick_file()
         {
             match SynthPreset::load_from_json_file(&path) {
                 Ok(loaded) => {
-                    app.synth_lab.preset = loaded.clone();
-                    app.synth_lab.profile = loaded.body_params.profile_base;
-                    app.synth_lab.user_presets.push(loaded.clone());
-                    app.synth_lab.selected_preset_idx = 7 + app.synth_lab.user_presets.len() - 1;
-                    app.synth_lab.status_msg = Some(format!("Loaded preset '{}'", loaded.name));
+                    if loaded.is_percussion != is_target_percussion {
+                        let expected_kind = if is_target_percussion {
+                            "percussion"
+                        } else {
+                            "pitched"
+                        };
+                        let found_kind = if loaded.is_percussion {
+                            "percussion"
+                        } else {
+                            "pitched"
+                        };
+                        app.synth_lab.status_msg = Some(format!(
+                            "Cannot load {} preset '{}' onto a {} instrument",
+                            found_kind, loaded.name, expected_kind
+                        ));
+                    } else {
+                        let factory_len = SynthPreset::factory_presets().len();
+                        app.synth_lab.preset = loaded.clone();
+                        app.synth_lab.profile = loaded.body_params.profile_base;
+                        app.synth_lab.user_presets.push(loaded.clone());
+                        app.synth_lab.selected_preset_idx =
+                            factory_len + app.synth_lab.user_presets.len() - 1;
+                        app.synth_lab.status_msg =
+                            Some(format!("Loaded preset '{}'", loaded.name));
 
-                    // Save to target part
-                    app.set_part_synth_preset(app.synth_lab.target_part_idx, loaded.clone());
+                        // Save to target part
+                        app.set_part_synth_preset(app.synth_lab.target_part_idx, loaded.clone());
 
-                    // Push full update to audio thread
-                    let _ = app.ensure_synth_engine();
-                    if let Some(engine) = &mut app.synth_engine {
-                        engine.send(SynthCommand::SetInstrumentProfile(loaded.body_params.profile_base));
-                        engine.send(SynthCommand::SetPitchedEngine(loaded.engine));
-                        engine.send(SynthCommand::SetPartEngine {
-                            part_idx: app.synth_lab.target_part_idx as u8,
-                            engine: loaded.engine,
-                        });
-                        engine.send(SynthCommand::UpdateStringParams(loaded.string_params));
-                        engine.send(SynthCommand::UpdateBodyParams(loaded.body_params));
-                        for &role in DrumRole::all() {
-                            engine.send(SynthCommand::UpdateDrumParams {
-                                drum_role: role,
-                                params: loaded.drum_params.params_for_role(role),
+                        // Push full update to audio thread
+                        let _ = app.ensure_synth_engine();
+                        if let Some(engine) = &mut app.synth_engine {
+                            engine.send(SynthCommand::SetInstrumentProfile(
+                                loaded.body_params.profile_base,
+                            ));
+                            engine.send(SynthCommand::SetPitchedEngine(loaded.engine));
+                            engine.send(SynthCommand::SetPartEngine {
+                                part_idx: app.synth_lab.target_part_idx as u8,
+                                engine: loaded.engine,
                             });
+                            engine.send(SynthCommand::UpdateStringParams(loaded.string_params));
+                            engine.send(SynthCommand::UpdateBodyParams(loaded.body_params));
+                            for &role in DrumRole::all() {
+                                engine.send(SynthCommand::UpdateDrumParams {
+                                    drum_role: role,
+                                    params: loaded.drum_params.params_for_role(role),
+                                });
+                            }
+                            engine.send(SynthCommand::UpdateGmVoiceParams(loaded.fm_params));
                         }
-                        engine.send(SynthCommand::UpdateGmVoiceParams(loaded.fm_params));
                     }
                 }
                 Err(e) => {
@@ -547,7 +553,7 @@ fn render_preset_bar(
     commands: &mut Vec<SynthCommand>,
     export_json: &mut bool,
     import_json: &mut bool,
-    _is_percussion: bool,
+    is_percussion: bool,
 ) {
     let factory_presets = SynthPreset::factory_presets();
 
@@ -561,7 +567,11 @@ fn render_preset_bar(
             .width(180.0)
             .show_ui(ui, |ui| {
                 ui.label(egui::RichText::new("— Factory Presets —").italics().weak());
-                for (i, p) in factory_presets.iter().enumerate() {
+                for (i, p) in factory_presets
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| p.is_percussion == is_percussion)
+                {
                     if ui.selectable_label(current_name == p.name, &p.name).clicked() {
                         app.synth_lab.selected_preset_idx = i;
                         app.synth_lab.preset = p.clone();
@@ -589,11 +599,22 @@ fn render_preset_bar(
                     }
                 }
 
-                if !app.synth_lab.user_presets.is_empty() {
+                let has_compatible_user_presets = app
+                    .synth_lab
+                    .user_presets
+                    .iter()
+                    .any(|p| p.is_percussion == is_percussion);
+                if has_compatible_user_presets {
                     ui.separator();
                     ui.label(egui::RichText::new("— User Presets —").italics().weak());
                     let mut chosen_user = None;
-                    for (u_i, p) in app.synth_lab.user_presets.iter().enumerate() {
+                    for (u_i, p) in app
+                        .synth_lab
+                        .user_presets
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, p)| p.is_percussion == is_percussion)
+                    {
                         let idx = factory_presets.len() + u_i;
                         if ui.selectable_label(app.synth_lab.selected_preset_idx == idx, &p.name).clicked() {
                             chosen_user = Some((idx, u_i));
@@ -632,11 +653,17 @@ fn render_preset_bar(
             .on_hover_text("Reset to the default state of the current preset")
             .clicked()
         {
-            let def = if app.synth_lab.selected_preset_idx < factory_presets.len() {
-                factory_presets[app.synth_lab.selected_preset_idx].clone()
-            } else {
-                SynthPreset::default()
-            };
+            let def = factory_presets
+                .get(app.synth_lab.selected_preset_idx)
+                .filter(|p| p.is_percussion == is_percussion)
+                .cloned()
+                .unwrap_or_else(|| {
+                    if is_percussion {
+                        SynthPreset::linn_808_kit()
+                    } else {
+                        SynthPreset::default()
+                    }
+                });
             app.synth_lab.preset = def.clone();
             app.synth_lab.profile = def.body_params.profile_base;
             app.set_part_synth_preset(app.synth_lab.target_part_idx, def.clone());
@@ -668,16 +695,16 @@ fn render_preset_bar(
         }
 
         if ui
-            .button("Export JSON")
-            .on_hover_text("Save complete patch to a .json file")
+            .button("Export Preset")
+            .on_hover_text("Save complete patch to a preset file")
             .clicked()
         {
             *export_json = true;
         }
 
         if ui
-            .button("Import JSON")
-            .on_hover_text("Load patch from a .json file")
+            .button("Import Preset")
+            .on_hover_text("Load patch from a preset file")
             .clicked()
         {
             *import_json = true;
@@ -690,6 +717,7 @@ fn render_preset_bar(
             ui.text_edit_singleline(&mut app.synth_lab.save_preset_name);
             if ui.button("Save").clicked() {
                 let mut new_p = app.synth_lab.preset.clone();
+                new_p.is_percussion = is_percussion;
                 new_p.name = app.synth_lab.save_preset_name.trim().to_string();
                 if new_p.name.is_empty() {
                     new_p.name = "Custom Preset".to_string();
@@ -818,19 +846,11 @@ fn render_scoped_audition_strip(
             }
 
             if ui
-                .button("A2 (110 Hz)")
-                .on_hover_text("Trigger string at 110.00 Hz (A2)")
+                .button("E3 (165 Hz)")
+                .on_hover_text("Trigger middle string at 164.81 Hz (E3)")
                 .clicked()
             {
-                trigger_pitch(commands, 2, 110.00, app.synth_lab.velocity, app.synth_lab.preset.string_params.pluck_pos);
-            }
-
-            if ui
-                .button("D3 (147 Hz)")
-                .on_hover_text("Trigger string at 146.83 Hz (D3)")
-                .clicked()
-            {
-                trigger_pitch(commands, 3, 146.8324, app.synth_lab.velocity, app.synth_lab.preset.string_params.pluck_pos);
+                trigger_pitch(commands, 3, 164.8138, app.synth_lab.velocity, app.synth_lab.preset.string_params.pluck_pos);
             }
 
             if ui
@@ -839,29 +859,6 @@ fn render_scoped_audition_strip(
                 .clicked()
             {
                 trigger_pitch(commands, 6, 329.6276, app.synth_lab.velocity, app.synth_lab.preset.string_params.pluck_pos);
-            }
-
-            if ui
-                .button("Hammer-On Slur")
-                .on_hover_text("Slur string 2 to C3 (130.81 Hz) using the active engine (Physical String or FM Synth)")
-                .clicked()
-            {
-                commands.push(SynthCommand::SlurString {
-                    string_idx: 2,
-                    new_freq_hz: 130.8128,
-                    hammer_energy: app.synth_lab.velocity * 0.85,
-                });
-            }
-
-            if ui
-                .button("Strum Chord (JI 7-Limit)")
-                .on_hover_text("Strum a 4-note pure Just Intonation harmonic chord (1/1, 5/4, 3/2, 7/4)")
-                .clicked()
-            {
-                for (idx, ratio) in [(1, 1.0), (2, 1.25), (3, 1.50), (4, 1.75)] {
-                    let f = 196.0 * ratio; // G3 root
-                    trigger_pitch(commands, idx, f, app.synth_lab.velocity * 0.9, app.synth_lab.preset.string_params.pluck_pos);
-                }
             }
 
             if !is_fm {
@@ -1331,7 +1328,7 @@ fn render_unified_string_and_body_panel(
     // Archetype Profile Selector
     ui.group(|ui| {
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Instrument Profile:").strong());
+            ui.label(egui::RichText::new("Instrument Body:").strong());
 
             let current_prof = app.synth_lab.preset.body_params.profile_base;
             for prof in [
@@ -1809,16 +1806,14 @@ fn render_drum_kit_tab(ui: &mut egui::Ui, app: &mut MnxEditorApp, commands: &mut
     let select_role = |app: &mut MnxEditorApp,
                        entry: &DrumPaletteEntry,
                        cmds: &mut Vec<SynthCommand>,
-                       force_audition: bool| {
+                       _force_audition: bool| {
         app.synth_lab.active_drum_role = entry.role;
         let note = entry.primary_note();
         app.synth_lab.active_drum_note = note;
-        if force_audition || app.synth_lab.drum_auto_audition_on_step {
-            cmds.push(SynthCommand::TriggerDrum {
-                gm_drum_note: note,
-                velocity: app.synth_lab.velocity,
-            });
-        }
+        cmds.push(SynthCommand::TriggerDrum {
+            gm_drum_note: note,
+            velocity: app.synth_lab.velocity,
+        });
     };
 
     // Two-Pane Master-Detail Layout: Left Kit Navigator Rail | Right Active Voice Inspector
@@ -1888,13 +1883,15 @@ fn render_drum_kit_tab(ui: &mut egui::Ui, app: &mut MnxEditorApp, commands: &mut
                 }
             });
 
-            ui.checkbox(
-                &mut app.synth_lab.drum_auto_audition_on_step,
-                "Auto-audition on step",
-            )
-            .on_hover_text("Automatically trigger a preview hit when stepping Prev/Next or selecting a voice");
-
             ui.separator();
+
+            // Column Header Bar
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Voice").size(10.5).weak());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(egui::RichText::new("MIDI note:").size(10.5).strong().weak());
+                });
+            });
 
             // Scrollable Family-Grouped Instrument List
             egui::ScrollArea::vertical()
@@ -1974,8 +1971,7 @@ fn render_drum_kit_tab(ui: &mut egui::Ui, app: &mut MnxEditorApp, commands: &mut
                                 } else {
                                     ""
                                 };
-                                let row_text =
-                                    format!("{}{} ({})", prefix, entry.role.short_name(), notes_badge);
+                                let row_text = format!("{}{}", prefix, entry.role.short_name());
                                 let mut rich = egui::RichText::new(row_text);
                                 if is_muted {
                                     rich = rich.color(Color32::from_rgb(230, 110, 110));
@@ -1983,7 +1979,21 @@ fn render_drum_kit_tab(ui: &mut egui::Ui, app: &mut MnxEditorApp, commands: &mut
                                     rich = rich.weak();
                                 }
 
-                                if ui.selectable_label(selected, rich).clicked() {
+                                let mut row_clicked = ui.selectable_label(selected, rich).clicked();
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        let badge_rich = egui::RichText::new(notes_badge)
+                                            .monospace()
+                                            .size(10.5)
+                                            .weak();
+                                        if ui.selectable_label(selected, badge_rich).clicked() {
+                                            row_clicked = true;
+                                        }
+                                    },
+                                );
+
+                                if row_clicked {
                                     active_idx = idx;
                                     select_role(app, entry, commands, false);
                                 }
@@ -2039,14 +2049,7 @@ fn render_drum_kit_tab(ui: &mut egui::Ui, app: &mut MnxEditorApp, commands: &mut
                 });
             });
 
-            // Tab Mapping Binding Summary
-            if !active_entry.tab_bindings.is_empty() {
-                ui.label(
-                    egui::RichText::new(format!("Tab Mapping: {}", active_entry.tab_bindings.join("  |  ")))
-                        .size(11.0)
-                        .color(Color32::from_rgb(130, 195, 165)),
-                );
-            } else if mapped_role_count > 0 {
+            if active_entry.tab_bindings.is_empty() && mapped_role_count > 0 {
                 ui.label(
                     egui::RichText::new("Not mapped on current tab kit (All GM mode)")
                         .size(11.0)

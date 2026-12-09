@@ -8612,5 +8612,169 @@ parts:
         assert_eq!(doc.parts[0].nth_event(4).unwrap().notes[1].id.as_deref(), Some(custom_note_id.as_str()));
         assert_eq!(doc.parts[0].nth_event(5).unwrap().id.as_deref(), Some(custom_ev_id.as_str()));
     }
+
+    #[test]
+    fn test_export_all_parts_pdfs_to_dir_creates_separate_part_pdfs() {
+        let mut app = MnxEditorApp::default();
+        app.current_file_path = Some(std::path::PathBuf::from("/tmp/multi_part_test.yaml"));
+
+        let bass_tunings: Vec<crate::mnx::StringTuning> =
+            crate::mnx::STANDARD_15_STRING_TUNING[0..4]
+                .iter()
+                .enumerate()
+                .map(|(i, &(step, octave))| crate::mnx::StringTuning {
+                    string: (i + 1) as u8,
+                    pitch: crate::mnx::Pitch {
+                        step: step.to_string(),
+                        alter: None,
+                        octave,
+                        ext: Default::default(),
+                    },
+                })
+                .collect();
+        app.add_new_instrument_part("Electric Bass".to_string(), 4, 12, 1, bass_tunings, None);
+        app.add_new_percussion_part(
+            "Drum Kit".to_string(),
+            crate::presets::standard_6_line_kit_configs(),
+        );
+        assert_eq!(app.parsed_mnx.as_ref().unwrap().parts.len(), 3);
+
+        let nonce = crate::rebar::generate_uuid();
+        let out_dir = std::env::temp_dir().join(format!("guitab_all_parts_pdf_{}", nonce));
+        let paths = app
+            .export_all_parts_pdfs_to_dir(&out_dir)
+            .expect("export_all_parts_pdfs_to_dir should succeed");
+        assert_eq!(paths.len(), 3, "Should export 1 PDF per part");
+
+        for p in &paths {
+            let bytes = std::fs::read(p).expect("Part PDF must exist");
+            assert!(bytes.starts_with(b"%PDF-"), "Expected valid PDF header in {:?}", p);
+        }
+        let _ = std::fs::remove_dir_all(&out_dir);
+    }
+
+    #[test]
+    fn test_synth_buffer_presets_and_percussion_preset_separation() {
+        use crate::synth::{AudioBufferSize, SynthPreset};
+
+        assert!(
+            AudioBufferSize::ALL_PRESETS.contains(&AudioBufferSize::Fixed(64)),
+            "ALL_PRESETS should include 64-frame buffer"
+        );
+        assert!(
+            AudioBufferSize::ALL_PRESETS.contains(&AudioBufferSize::Fixed(128)),
+            "ALL_PRESETS should include 128-frame buffer"
+        );
+
+        let factory = SynthPreset::factory_presets();
+        let pitched: Vec<_> = factory.iter().filter(|p| !p.is_percussion).collect();
+        let perc: Vec<_> = factory.iter().filter(|p| p.is_percussion).collect();
+        assert!(!pitched.is_empty(), "Should have pitched factory presets");
+        assert_eq!(perc.len(), 1);
+        assert_eq!(perc[0].name, "Linn-808 Kit");
+
+        let json = perc[0].to_json_string().expect("serialize drum preset");
+        assert!(json.contains("\"is_percussion\": true"));
+        let roundtripped = SynthPreset::from_json_string(&json).expect("deserialize drum preset");
+        assert!(roundtripped.is_percussion);
+
+        let legacy_json = json.replace("  \"is_percussion\": true,\n", "");
+        let legacy_loaded =
+            SynthPreset::from_json_string(&legacy_json).expect("deserialize legacy drum preset");
+        assert!(legacy_loaded.is_percussion);
+    }
+
+    #[test]
+    fn test_panels_dialogs_review_sec1_to_sec4_headless_smoke() {
+        let ctx = egui::Context::default();
+        crate::setup_custom_fonts(&ctx);
+
+        let mut app = MnxEditorApp::default();
+        app.add_new_percussion_part(
+            "Drum Kit".to_string(),
+            crate::presets::standard_6_line_kit_configs(),
+        );
+        app.process_and_render();
+
+        // Trigger '?' shortcut -> opens Keyboard Shortcuts popup
+        assert!(!app.show_hotkeys_popup);
+        let q_input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 700.0),
+            )),
+            events: vec![
+                egui::Event::ModifiersChanged(egui::Modifiers::SHIFT),
+                egui::Event::Text("?".to_string()),
+            ],
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(q_input, |ui| {
+            app.handle_global_overlay_hotkeys(ui.ctx());
+        });
+        out.textures_delta.clear();
+        assert!(app.show_hotkeys_popup, "'?' shortcut should open Keyboard Shortcuts popup");
+
+        // Setup workspace + Shortcuts popup + Synth Lab (pitched & percussion)
+        for (target_part, is_perc_dialog, tuning_mode, custom_fb) in [
+            (0usize, false, InstrumentTuningMode::Edo, false),
+            (0usize, false, InstrumentTuningMode::RatioCents, true),
+            (1usize, true, InstrumentTuningMode::Edo, false),
+        ] {
+            app.select_part(target_part);
+            app.view_mode = ViewMode::Setup;
+            app.synth_lab.open = true;
+            app.synth_lab.target_part_idx = target_part;
+            app.synth_lab.preset = app.get_part_synth_preset(target_part);
+            if is_perc_dialog {
+                app.instrument_setup_is_percussion = true;
+                app.instrument_setup_percussion_lines = crate::presets::standard_6_line_kit_configs();
+            } else {
+                app.instrument_setup_is_percussion = false;
+            }
+            app.open_instrument_setup_dialog(custom_fb);
+            if let ActiveDialog::InstrumentSetup(form) = &mut app.active_dialog {
+                form.tuning_mode = tuning_mode;
+                form.show_custom_fretboard = custom_fb;
+            }
+
+            let raw_input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 700.0),
+                )),
+                ..Default::default()
+            };
+            let mut frame_out = ctx.run_ui(raw_input, |ui| {
+                let ranges = std::sync::Arc::clone(&app.cached_event_ranges);
+                let total = app.active_part_event_count();
+                app.render_top_panel(ui, &ranges, total);
+                app.render_central_panel(ui);
+                app.render_hotkeys_popup(ui.ctx());
+                crate::gui::synth_editor::render_synth_editor_window(&mut app, ui.ctx());
+                app.render_dialogs(ui.ctx());
+            });
+            frame_out.textures_delta.clear();
+        }
+
+        // Engrave / Layout mode Ensemble with Include dropdown
+        app.active_dialog = ActiveDialog::None;
+        app.view_mode = ViewMode::Layout;
+        app.layout_view_tab = LayoutViewTab::Ensemble;
+        let layout_input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 760.0),
+            )),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(layout_input, |ui| {
+            let ranges = std::sync::Arc::clone(&app.cached_event_ranges);
+            let total = app.active_part_event_count();
+            app.render_top_panel(ui, &ranges, total);
+            app.render_central_panel(ui);
+        });
+        out.textures_delta.clear();
+    }
 }
 

@@ -613,6 +613,10 @@ impl MnxEditorApp {
                             self.export_pdf_file();
                             ui.close();
                         }
+                        if ui.button("All Parts (PDFs)...").clicked() {
+                            self.export_all_parts_pdf_files();
+                            ui.close();
+                        }
                         if ui.button("MNX").clicked() {
                             self.export_mnx_file();
                             ui.close();
@@ -1762,7 +1766,7 @@ impl MnxEditorApp {
 
         // Layout Mode Toolbar & Ensemble / Part Tabs (#2c)
         ui.horizontal_wrapped(|ui| {
-            ui.label(egui::RichText::new("Layout Mode").strong());
+            ui.label(egui::RichText::new("View Layout:").strong());
             ui.separator();
 
             // View Tabs: Ensemble Score vs Individual Part Tabs
@@ -1801,29 +1805,46 @@ impl MnxEditorApp {
 
             if self.layout_view_tab == LayoutViewTab::Ensemble && part_names.len() > 1 {
                 ui.separator();
-                ui.label("Include:");
                 while self.ensemble_visible_parts.len() < part_names.len() {
                     self.ensemble_visible_parts.push(true);
                 }
-                for (idx, name) in part_names.iter().enumerate() {
-                    let mut vis = self.ensemble_visible_parts[idx];
-                    if ui.checkbox(&mut vis, name).changed() {
-                        self.ensemble_visible_parts[idx] = vis;
-                        // Ensure at least one instrument remains visible
-                        if !self.ensemble_visible_parts.iter().any(|&v| v) {
-                            self.ensemble_visible_parts[idx] = true;
+                let visible_count = self
+                    .ensemble_visible_parts
+                    .iter()
+                    .take(part_names.len())
+                    .filter(|&&v| v)
+                    .count();
+                egui::ComboBox::from_id_salt("engrave_include_parts_combo")
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                    .selected_text(format!("Include ({}/{})", visible_count, part_names.len()))
+                    .show_ui(ui, |ui| {
+                        for (idx, name) in part_names.iter().enumerate() {
+                            let mut vis = self.ensemble_visible_parts[idx];
+                            if ui.checkbox(&mut vis, name).changed() {
+                                self.ensemble_visible_parts[idx] = vis;
+                                // Ensure at least one instrument remains visible
+                                if !self.ensemble_visible_parts.iter().any(|&v| v) {
+                                    self.ensemble_visible_parts[idx] = true;
+                                }
+                            }
                         }
-                    }
-                }
+                    });
             }
 
             ui.separator();
             if ui
                 .button("Export PDF...")
-                .on_hover_text("Export the currently displayed Layout Mode tab (Ensemble or Part) to PDF")
+                .on_hover_text("Export the currently displayed Layout tab (Ensemble or Part) to PDF")
                 .clicked()
             {
                 self.export_pdf_file();
+            }
+            if ui
+                .button("Export All Parts PDF...")
+                .on_hover_text("Export each instrument part as its own PDF into a chosen folder")
+                .clicked()
+            {
+                self.export_all_parts_pdf_files();
             }
 
             if self.selected_layout_measures.len() >= 2 {

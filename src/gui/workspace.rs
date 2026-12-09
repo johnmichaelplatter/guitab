@@ -287,479 +287,489 @@ impl MnxEditorApp {
         let was_any_sc_combo_open = egui::ComboBox::is_open(ui.ctx(), part_combo_id)
             || egui::ComboBox::is_open(ui.ctx(), port_combo_id);
 
-        if show_part_selector && num_parts > 1 {
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Instrument:").strong());
-                let sel_name = part_names
-                    .get(dialog_p_idx)
-                    .cloned()
-                    .unwrap_or_else(|| format!("Instrument {}", dialog_p_idx + 1));
-                let mut newly_selected_p = None;
-                egui::ComboBox::from_id_salt("string_channels_part_combo")
-                    .selected_text(sel_name)
-                    .show_ui(ui, |ui| {
-                        for (idx, name) in part_names.iter().enumerate() {
-                            if ui.selectable_label(dialog_p_idx == idx, name).clicked() {
-                                newly_selected_p = Some(idx);
-                            }
-                        }
-                    });
-                if let Some(new_p) = newly_selected_p {
-                    if new_p != dialog_p_idx {
-                        self.stop_sync_test();
-                    }
-                    self.string_channel_dialog_part_idx = new_p;
-                    self.select_part(new_p);
-                    dialog_p_idx = new_p;
-                }
-            });
-        } else {
-            let sel_name = part_names
-                .get(dialog_p_idx)
-                .cloned()
-                .unwrap_or_else(|| format!("Instrument {}", dialog_p_idx + 1));
-            ui.label(egui::RichText::new(format!("Instrument: {}", sel_name)).strong());
-        }
+        let is_any_sc_combo_open = ui
+            .scope(|ui| {
+                ui.spacing_mut().interact_size.y = 18.0;
+                ui.spacing_mut().button_padding.y = 2.0;
 
-        ui.add_space(2.0);
-        ui.push_id(dialog_p_idx, |ui| {
-            let mut part_internal = self.is_part_internal_synth_enabled(dialog_p_idx);
-            let mut part_external = self.is_part_external_midi_enabled(dialog_p_idx);
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Audio Routing:").strong());
-                if ui
-                    .checkbox(&mut part_internal, "Internal Synth")
-                    .on_hover_text(
-                        "Play this instrument through the built-in microtonal synthesizer (saved per-instrument)",
-                    )
-                    .changed()
-                {
-                    self.set_part_internal_synth(dialog_p_idx, part_internal);
-                }
-                if ui
-                    .checkbox(&mut part_external, "External MIDI")
-                    .on_hover_text(
-                        "Send this instrument to the selected external MIDI port (saved per-instrument)",
-                    )
-                    .changed()
-                {
-                    self.set_part_external_midi(dialog_p_idx, part_external);
-                }
-            });
-            ui.separator();
-
-            let current_port_id = self.get_part_midi_port(dialog_p_idx);
-
-            // 1. Per-instrument MIDI Out Device selector + refresh button
-            ui.horizontal(|ui| {
-                ui.label("MIDI Out:");
-                let selected_port_name = current_port_id
-                    .and_then(|id| {
-                        self.midi_ports
-                            .iter()
-                            .find(|p| p.id == id)
-                            .map(|p| p.name.clone())
-                    })
-                    .unwrap_or_else(|| {
-                        if self.midi_ports.is_empty() {
-                            "No MIDI Out Found".to_string()
-                        } else {
-                            "Select Device...".to_string()
-                        }
-                    });
-
-                let mut newly_selected_port = None;
-                egui::ComboBox::from_id_salt("string_channels_port_combo")
-                    .selected_text(selected_port_name)
-                    .width(160.0)
-                    .show_ui(ui, |ui| {
-                        if self.midi_ports.is_empty() {
-                            ui.label("No devices detected");
-                        } else {
-                            for port in &self.midi_ports {
-                                let is_selected = current_port_id == Some(port.id);
-                                if ui.selectable_label(is_selected, &port.name).clicked() {
-                                    newly_selected_port = Some(port.id);
-                                }
-                            }
-                        }
-                    });
-                if let Some(port_id) = newly_selected_port {
-                    self.set_part_midi_port(dialog_p_idx, port_id);
-                }
-
-                if ui
-                    .small_button("⟳")
-                    .on_hover_text("Refresh MIDI devices")
-                    .clicked()
-                {
-                    self.midi_ports = crate::midi::get_midi_output_ports();
-                    if let Some(port_id) = current_port_id {
-                        if !self.midi_ports.iter().any(|p| p.id == port_id) {
-                            if let Some(first_p) = self.midi_ports.first() {
-                                self.set_part_midi_port(dialog_p_idx, first_p.id);
-                            }
-                        }
-                    } else if let Some(first_p) = self.midi_ports.first() {
-                        self.set_part_midi_port(dialog_p_idx, first_p.id);
-                    }
-                }
-            });
-
-            // 1b. Per-MIDI-port Latency Sync Offset + Live Sync Test pulse
-            if let Some(port_id) = current_port_id {
-                let mut offset_ms = self.get_midi_port_sync_offset_ms(port_id);
-                let is_testing = self.midi_player.is_sync_testing()
-                    && self.sync_test_target == Some((dialog_p_idx, port_id));
-                ui.horizontal(|ui| {
-                    ui.label("MIDI Sync:");
-                    if ui
-                        .add(
-                            egui::DragValue::new(&mut offset_ms)
-                                .range(
-                                    crate::midi::MIN_MIDI_SYNC_OFFSET_MS
-                                        ..=crate::midi::MAX_MIDI_SYNC_OFFSET_MS,
-                                )
-                                .speed(0.5)
-                                .custom_formatter(|v, _| {
-                                    let iv = v.round() as i32;
-                                    if iv > 0 {
-                                        format!("+{} ms", iv)
-                                    } else {
-                                        format!("{} ms", iv)
-                                    }
-                                }),
-                        )
-                        .on_hover_text(
-                            "Per-MIDI-port latency compensation (saved on this computer).\n\
-                             +ms: External MIDI sounds late (e.g. IAC -> softsynth) — fires MIDI earlier.\n\
-                             -ms: External MIDI sounds early (e.g. hardware synth) — delays MIDI.",
-                        )
-                        .changed()
-                    {
-                        self.set_midi_port_sync_offset_ms(port_id, offset_ms);
-                    }
-                    if offset_ms != 0
-                        && ui
-                            .small_button("0")
-                            .on_hover_text("Reset sync offset to 0 ms")
-                            .clicked()
-                    {
-                        self.set_midi_port_sync_offset_ms(port_id, 0);
-                    }
-                    let test_btn = if is_testing {
-                        let stop_fg = theme.accent_edit.contrasting_text(
-                            theme.icon_active.to_color32(),
-                            Color32::from_rgb(18, 16, 26),
-                        );
-                        egui::Button::new(
-                            egui::RichText::new("■ Stop Test").color(stop_fg).strong(),
-                        )
-                        .fill(theme.accent_edit.to_color32())
-                    } else {
-                        egui::Button::new("♪ Sync Test")
-                    };
-                    if ui
-                        .add(test_btn)
-                        .on_hover_text(
-                            "Loop a 120 BPM pulse to both Internal Synth and this MIDI port.\n\
-                             Adjust the ms offset by ear until the two attacks lock into one hit.",
-                        )
-                        .clicked()
-                    {
-                        if is_testing {
-                            self.stop_sync_test();
-                        } else {
-                            self.start_sync_test_for_part(dialog_p_idx);
-                        }
-                    }
-                });
-            }
-
-            let is_perc_part = self
-                .parsed_mnx
-                .as_ref()
-                .and_then(|d| d.parts.get(dialog_p_idx))
-                .map(|p| p.is_percussion())
-                .unwrap_or(false);
-
-            if is_perc_part {
-                let mut drum_ch = self
-                    .parsed_mnx
-                    .as_ref()
-                    .and_then(|d| d.parts.get(dialog_p_idx))
-                    .map(|p| p.percussion_midi_channel())
-                    .unwrap_or(10) as i32;
-
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("Drum MIDI Channel:").strong());
-                    if ui
-                        .add(egui::DragValue::new(&mut drum_ch).range(1..=16).speed(0.1))
-                        .on_hover_text(
-                            "MIDI Channel for all percussion hits on this instrument (Standard GM Percussion is Channel 10)",
-                        )
-                        .changed()
-                    {
-                        let new_ch = drum_ch.clamp(1, 16) as u8;
-                        self.mutate_doc(|doc| {
-                            let part = doc.parts.get_mut(dialog_p_idx)?;
-                            part.ext.midi_channel = Some(new_ch);
-                            Some(())
-                        });
-                    }
-                    if drum_ch != 10 && ui.small_button("Reset to Ch 10").clicked() {
-                        self.mutate_doc(|doc| {
-                            let part = doc.parts.get_mut(dialog_p_idx)?;
-                            part.ext.midi_channel = Some(10);
-                            Some(())
-                        });
-                    }
-                });
-
-                ui.separator();
-                ui.label(
-                    egui::RichText::new("Percussion Line & Symbol MIDI Mapping (General MIDI)")
-                        .strong(),
-                );
-
-                let ordered_lines = self
-                    .parsed_mnx
-                    .as_ref()
-                    .and_then(|d| d.parts.get(dialog_p_idx))
-                    .map(|p| {
-                        p.ordered_kit_lines()
-                            .into_iter()
-                            .map(|(line_num, cid, comp)| (line_num, cid.to_string(), comp.clone()))
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default();
-
-                let mut updated_comp: Option<(String, u8)> = None;
-                for (line_num, cid, comp) in &ordered_lines {
-                    let short_lbl = comp
-                        .ext
-                        .short_name
-                        .as_deref()
-                        .or(comp.name.as_deref())
-                        .unwrap_or(cid.as_str());
-                    let def_sym = comp.effective_default_symbol();
-                    let mut cur_sound = comp.sound.unwrap_or(38);
+                if show_part_selector && num_parts > 1 {
                     ui.horizontal(|ui| {
-                        ui.label(format!("L{} {} ({}):", line_num, short_lbl, def_sym));
-                        ui.label("MIDI Note:");
-                        if ui
-                            .add(egui::DragValue::new(&mut cur_sound).range(0..=127))
-                            .changed()
-                        {
-                            updated_comp = Some((cid.clone(), cur_sound));
-                        }
-                        ui.label(
-                            egui::RichText::new(crate::presets::gm_percussion_name(cur_sound))
-                                .size(11.5)
-                                .weak(),
-                        );
-                    });
-                    if !comp.ext.symbol_sounds.is_empty() {
-                        ui.horizontal_top(|ui| {
-                            ui.label(
-                                egui::RichText::new("   Tab Letter Mappings:")
-                                    .size(10.5)
-                                    .weak(),
-                            );
-                            ui.vertical(|ui| {
-                                ui.spacing_mut().item_spacing.y = 1.0;
-                                for (s, n) in &comp.ext.symbol_sounds {
-                                    ui.label(
-                                        egui::RichText::new(format!(
-                                            "'{}' -> {}",
-                                            s,
-                                            crate::presets::format_gm_percussion_label(*n)
-                                        ))
-                                        .size(10.5)
-                                        .weak(),
-                                    );
+                        ui.label(egui::RichText::new("Instrument:").strong());
+                        let sel_name = part_names
+                            .get(dialog_p_idx)
+                            .cloned()
+                            .unwrap_or_else(|| format!("Instrument {}", dialog_p_idx + 1));
+                        let mut newly_selected_p = None;
+                        egui::ComboBox::from_id_salt("string_channels_part_combo")
+                            .selected_text(sel_name)
+                            .show_ui(ui, |ui| {
+                                for (idx, name) in part_names.iter().enumerate() {
+                                    if ui.selectable_label(dialog_p_idx == idx, name).clicked() {
+                                        newly_selected_p = Some(idx);
+                                    }
                                 }
                             });
-                        });
-                    }
-                }
-
-                if let Some((cid, new_sound)) = updated_comp {
-                    self.mutate_doc(|doc| {
-                        let part = doc.parts.get_mut(dialog_p_idx)?;
-                        let kit = part.kit.as_mut()?;
-                        let comp = kit.get_mut(&cid)?;
-                        comp.sound = Some(new_sound);
-                        Some(())
+                        if let Some(new_p) = newly_selected_p {
+                            if new_p != dialog_p_idx {
+                                self.stop_sync_test();
+                            }
+                            self.string_channel_dialog_part_idx = new_p;
+                            self.select_part(new_p);
+                            dialog_p_idx = new_p;
+                        }
                     });
+                    ui.add_space(2.0);
                 }
 
-                ui.add_space(4.0);
-                if ui
-                    .button("Configure Lines & Tab Letter Mappings...")
-                    .clicked()
-                {
-                    self.select_part(dialog_p_idx);
-                    self.show_string_channels_popup = false;
-                    self.open_instrument_setup_dialog(false);
-                }
-            } else {
-                // 2. Per-instrument PB Range
-                ui.horizontal(|ui| {
-                    ui.label("PB Range: ±");
-                    let mut pb_range_val = self.get_part_pitch_bend_range(dialog_p_idx) as i32;
-                    if ui
-                        .add(
-                            egui::DragValue::new(&mut pb_range_val)
-                                .range(1..=48)
-                                .speed(0.2),
-                        )
-                        .on_hover_text("Pitch bend range in semitones (1 - 48)")
-                        .changed()
-                    {
-                        let new_pb = pb_range_val.clamp(1, 48) as u8;
-                        self.set_part_pitch_bend_range(dialog_p_idx, new_pb);
-                    }
-                    ui.label("st");
-                });
-
-                // 3. Per-instrument Mode toggle (Multi-timbral vs MPE)
-                let is_mpe = self.is_part_mpe_mode(dialog_p_idx);
-                let mode_label = if is_mpe {
-                    "Mode: MPE"
-                } else {
-                    "Mode: Multi-Timbral"
-                };
-                if ui
-                    .selectable_label(is_mpe, mode_label)
-                    .on_hover_text(
-                        "Toggle between Multi-Timbral (channel per string) and MPE mode (Ch 1 Master, Ch 2..n+1 Member channels, default ±48 semitones)",
-                    )
-                    .clicked()
-                {
-                    self.set_part_mpe_mode(dialog_p_idx, !is_mpe);
-                }
-
-                // 4. Check if total strings sharing this port exceed 15 in MPE mode
-                if is_mpe {
-                    let target_port = self.get_part_midi_port(dialog_p_idx).unwrap_or(0);
-                    let total_strings_on_port: usize = self
-                        .parsed_mnx
-                        .as_ref()
-                        .map(|d| {
-                            d.parts
-                                .iter()
-                                .enumerate()
-                                .filter(|(pi, p)| {
-                                    !p.is_percussion()
-                                        && self.get_part_midi_port(*pi).unwrap_or(0) == target_port
-                                })
-                                .map(|(_, p)| p.num_strings())
-                                .sum()
-                        })
-                        .unwrap_or(0);
-                    if total_strings_on_port > 15 {
-                        ui.colored_label(
-                            theme.status_warn.to_color32(),
-                            format!(
-                                "⚠ {} strings share this port (MPE supports max 15 member channels per port). Assign a second MIDI port above to avoid channel sharing.",
-                                total_strings_on_port
-                            ),
-                        );
-                    }
-                }
-
-                ui.separator();
-
-                // 5. String-to-Channel Mapping Table
-                let target_port = self.get_part_midi_port(dialog_p_idx).unwrap_or(0);
-                let prior_strings_on_port =
-                    self.compute_prior_strings_on_port(dialog_p_idx, target_port);
-                let num_strings = self
-                    .parsed_mnx
-                    .as_ref()
-                    .and_then(|d| d.parts.get(dialog_p_idx))
-                    .map(|p| p.num_strings())
-                    .unwrap_or(6) as u8;
-
-                if dialog_p_idx == self.selected_part_idx
-                    && self
-                        .part_runtime(dialog_p_idx)
-                        .map(|rt| rt.string_channel_map.is_empty())
-                        .unwrap_or(true)
-                    && !self.string_channel_map.is_empty()
-                {
-                    self.part_runtime_mut(dialog_p_idx).string_channel_map =
-                        self.string_channel_map.clone();
-                }
-
-                ui.label(
-                    egui::RichText::new(if is_mpe {
-                        "String to MPE Member Channel Mapping (Ch 2-16, Ch 1 is Master)"
-                    } else {
-                        "String to MIDI Channel Mapping (Ch 1-16)"
-                    })
-                    .strong(),
-                );
-                ui.separator();
-                let mut map_changed = false;
-                let part_map = &mut self.part_runtime_mut(dialog_p_idx).string_channel_map;
-                for s in 1..=num_strings {
+                ui.push_id(dialog_p_idx, |ui| {
+                    let mut part_internal = self.is_part_internal_synth_enabled(dialog_p_idx);
+                    let mut part_external = self.is_part_external_midi_enabled(dialog_p_idx);
                     ui.horizontal(|ui| {
-                        ui.label(format!("String {}:", s));
-                        let default_ch = if is_mpe {
-                            2 + ((prior_strings_on_port + s - 1) % 15)
-                        } else {
-                            1 + ((prior_strings_on_port + s - 1) % 16)
-                        };
-                        let current_ch = part_map.entry(s).or_insert(default_ch);
-                        let mut ch_val = *current_ch as i32;
-                        let (min_ch, max_ch) = if is_mpe { (2, 16) } else { (1, 16) };
+                        ui.label(egui::RichText::new("Instrument plays through:").strong());
                         if ui
-                            .add(
-                                egui::DragValue::new(&mut ch_val)
-                                    .range(min_ch..=max_ch)
-                                    .speed(0.1),
+                            .checkbox(&mut part_internal, "Internal Synth")
+                            .on_hover_text(
+                                "Play this instrument through the built-in microtonal synthesizer",
                             )
                             .changed()
                         {
-                            *current_ch = ch_val.clamp(min_ch, max_ch) as u8;
+                            self.set_part_internal_synth(dialog_p_idx, part_internal);
+                        }
+                        if ui
+                            .checkbox(&mut part_external, "External MIDI")
+                            .on_hover_text(
+                                "Send this instrument to the selected external MIDI port",
+                            )
+                            .changed()
+                        {
+                            self.set_part_external_midi(dialog_p_idx, part_external);
+                        }
+                    });
+                    ui.separator();
+
+                    let current_port_id = self.get_part_midi_port(dialog_p_idx);
+
+                    // 1. Per-instrument MIDI Out Device selector + refresh button
+                    ui.horizontal(|ui| {
+                        ui.label("MIDI Out:");
+                        let selected_port_name = current_port_id
+                            .and_then(|id| {
+                                self.midi_ports
+                                    .iter()
+                                    .find(|p| p.id == id)
+                                    .map(|p| p.name.clone())
+                            })
+                            .unwrap_or_else(|| {
+                                if self.midi_ports.is_empty() {
+                                    "No MIDI Out Found".to_string()
+                                } else {
+                                    "Select Device...".to_string()
+                                }
+                            });
+
+                        let mut newly_selected_port = None;
+                        egui::ComboBox::from_id_salt("string_channels_port_combo")
+                            .selected_text(selected_port_name)
+                            .width(160.0)
+                            .show_ui(ui, |ui| {
+                                if self.midi_ports.is_empty() {
+                                    ui.label("No devices detected");
+                                } else {
+                                    for port in &self.midi_ports {
+                                        let is_selected = current_port_id == Some(port.id);
+                                        if ui.selectable_label(is_selected, &port.name).clicked() {
+                                            newly_selected_port = Some(port.id);
+                                        }
+                                    }
+                                }
+                            });
+                        if let Some(port_id) = newly_selected_port {
+                            self.set_part_midi_port(dialog_p_idx, port_id);
+                        }
+
+                        if ui
+                            .small_button("⟳")
+                            .on_hover_text("Refresh MIDI devices")
+                            .clicked()
+                        {
+                            self.midi_ports = crate::midi::get_midi_output_ports();
+                            if let Some(port_id) = current_port_id {
+                                if !self.midi_ports.iter().any(|p| p.id == port_id) {
+                                    if let Some(first_p) = self.midi_ports.first() {
+                                        self.set_part_midi_port(dialog_p_idx, first_p.id);
+                                    }
+                                }
+                            } else if let Some(first_p) = self.midi_ports.first() {
+                                self.set_part_midi_port(dialog_p_idx, first_p.id);
+                            }
+                        }
+                    });
+
+                    // 1b. Per-MIDI-port Latency Sync Offset + Live Sync Test pulse
+                    if let Some(port_id) = current_port_id {
+                        let mut offset_ms = self.get_midi_port_sync_offset_ms(port_id);
+                        let is_testing = self.midi_player.is_sync_testing()
+                            && self.sync_test_target == Some((dialog_p_idx, port_id));
+                        ui.horizontal(|ui| {
+                            ui.label("MIDI Sync:");
+                            if ui
+                                .add(
+                                    egui::DragValue::new(&mut offset_ms)
+                                        .range(
+                                            crate::midi::MIN_MIDI_SYNC_OFFSET_MS
+                                                ..=crate::midi::MAX_MIDI_SYNC_OFFSET_MS,
+                                        )
+                                        .speed(0.5)
+                                        .custom_formatter(|v, _| {
+                                            let iv = v.round() as i32;
+                                            if iv > 0 {
+                                                format!("+{} ms", iv)
+                                            } else {
+                                                format!("{} ms", iv)
+                                            }
+                                        }),
+                                )
+                                .on_hover_text(
+                                    "Per-MIDI-port latency compensation (saved on this computer).\n\
+                                     +ms: External MIDI sounds late (e.g. IAC -> softsynth) — fires MIDI earlier.\n\
+                                     -ms: External MIDI sounds early (e.g. hardware synth) — delays MIDI.",
+                                )
+                                .changed()
+                            {
+                                self.set_midi_port_sync_offset_ms(port_id, offset_ms);
+                            }
+                            if offset_ms != 0
+                                && ui
+                                    .small_button("0")
+                                    .on_hover_text("Reset sync offset to 0 ms")
+                                    .clicked()
+                            {
+                                self.set_midi_port_sync_offset_ms(port_id, 0);
+                            }
+                            let test_btn = if is_testing {
+                                let stop_fg = theme.accent_edit.contrasting_text(
+                                    theme.icon_active.to_color32(),
+                                    Color32::from_rgb(18, 16, 26),
+                                );
+                                egui::Button::new(
+                                    egui::RichText::new("■ Stop Test").color(stop_fg).strong(),
+                                )
+                                .fill(theme.accent_edit.to_color32())
+                            } else {
+                                egui::Button::new("♪ Sync Test")
+                            };
+                            if ui
+                                .add(test_btn)
+                                .on_hover_text(
+                                    "Loop a 120 BPM pulse to both Internal Synth and this MIDI port.\n\
+                                     Adjust the ms offset by ear until the two attacks lock into one hit.",
+                                )
+                                .clicked()
+                            {
+                                if is_testing {
+                                    self.stop_sync_test();
+                                } else {
+                                    self.start_sync_test_for_part(dialog_p_idx);
+                                }
+                            }
+                        });
+                    }
+
+                    let is_perc_part = self
+                        .parsed_mnx
+                        .as_ref()
+                        .and_then(|d| d.parts.get(dialog_p_idx))
+                        .map(|p| p.is_percussion())
+                        .unwrap_or(false);
+
+                    if is_perc_part {
+                        let mut drum_ch = self
+                            .parsed_mnx
+                            .as_ref()
+                            .and_then(|d| d.parts.get(dialog_p_idx))
+                            .map(|p| p.percussion_midi_channel())
+                            .unwrap_or(10) as i32;
+
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("Drum MIDI Channel:").strong());
+                            if ui
+                                .add(egui::DragValue::new(&mut drum_ch).range(1..=16).speed(0.1))
+                                .on_hover_text(
+                                    "MIDI Channel for all percussion hits on this instrument (Standard GM Percussion is Channel 10)",
+                                )
+                                .changed()
+                            {
+                                let new_ch = drum_ch.clamp(1, 16) as u8;
+                                self.mutate_doc(|doc| {
+                                    let part = doc.parts.get_mut(dialog_p_idx)?;
+                                    part.ext.midi_channel = Some(new_ch);
+                                    Some(())
+                                });
+                            }
+                            if drum_ch != 10 && ui.small_button("Reset to Ch 10").clicked() {
+                                self.mutate_doc(|doc| {
+                                    let part = doc.parts.get_mut(dialog_p_idx)?;
+                                    part.ext.midi_channel = Some(10);
+                                    Some(())
+                                });
+                            }
+                        });
+
+                        ui.separator();
+                        ui.label(
+                            egui::RichText::new("Percussion Line & Symbol MIDI Mapping (General MIDI)")
+                                .strong(),
+                        );
+
+                        let ordered_lines = self
+                            .parsed_mnx
+                            .as_ref()
+                            .and_then(|d| d.parts.get(dialog_p_idx))
+                            .map(|p| {
+                                p.ordered_kit_lines()
+                                    .into_iter()
+                                    .map(|(line_num, cid, comp)| (line_num, cid.to_string(), comp.clone()))
+                                    .collect::<Vec<_>>()
+                            })
+                            .unwrap_or_default();
+
+                        let sym_font_family = theme.font_fret.family.to_egui_family();
+                        let sym_badge_fill = theme
+                            .accent_royal
+                            .with_alpha(if theme.dark_mode { 55 } else { 28 })
+                            .to_color32();
+                        let sym_badge_stroke =
+                            egui::Stroke::new(1.0, theme.accent_neon.with_alpha(150).to_color32());
+                        let sym_badge_fg = if theme.dark_mode {
+                            theme.accent_neon.to_color32()
+                        } else {
+                            theme.accent_royal.to_color32()
+                        };
+
+                        let render_perc_mapping_row =
+                            |ui: &mut egui::Ui, line_label: Option<String>, sym: &str, midi_note: u8| {
+                                ui.horizontal(|ui| {
+                                    ui.allocate_ui_with_layout(
+                                        egui::vec2(54.0, 20.0),
+                                        egui::Layout::left_to_right(egui::Align::Center),
+                                        |ui| {
+                                            if let Some(lbl) = line_label {
+                                                ui.label(egui::RichText::new(lbl).strong());
+                                            }
+                                        },
+                                    );
+                                    egui::Frame::new()
+                                        .fill(sym_badge_fill)
+                                        .stroke(sym_badge_stroke)
+                                        .corner_radius(egui::CornerRadius::same(4))
+                                        .inner_margin(egui::Margin::symmetric(7, 1))
+                                        .show(ui, |ui| {
+                                            ui.label(
+                                                egui::RichText::new(sym)
+                                                    .family(sym_font_family.clone())
+                                                    .size(13.5)
+                                                    .strong()
+                                                    .color(sym_badge_fg),
+                                            );
+                                        });
+                                    ui.allocate_ui_with_layout(
+                                        egui::vec2(62.0, 20.0),
+                                        egui::Layout::left_to_right(egui::Align::Center),
+                                        |ui| {
+                                            ui.label(
+                                                egui::RichText::new(format!("MIDI {}", midi_note))
+                                                    .monospace()
+                                                    .size(11.5)
+                                                    .color(theme.text_secondary.to_color32()),
+                                            );
+                                        },
+                                    );
+                                    ui.label(
+                                        egui::RichText::new(crate::presets::gm_percussion_name(
+                                            midi_note,
+                                        ))
+                                        .size(11.5)
+                                        .color(theme.text_muted.to_color32()),
+                                    );
+                                });
+                            };
+
+                        ui.add_space(2.0);
+                        for (line_num, _cid, comp) in &ordered_lines {
+                            let def_sym = comp.effective_default_symbol();
+                            let cur_sound = comp.sound.unwrap_or(38);
+                            render_perc_mapping_row(
+                                ui,
+                                Some(format!("Line {}", line_num)),
+                                def_sym,
+                                cur_sound,
+                            );
+                            for (s, n) in &comp.ext.symbol_sounds {
+                                render_perc_mapping_row(ui, None, s, *n);
+                            }
+                            ui.add_space(2.0);
+                        }
+                    } else {
+                        // 2. Per-instrument PB Range
+                        ui.horizontal(|ui| {
+                            ui.label("PB Range: ±");
+                            let mut pb_range_val = self.get_part_pitch_bend_range(dialog_p_idx) as i32;
+                            if ui
+                                .add(
+                                    egui::DragValue::new(&mut pb_range_val)
+                                        .range(1..=48)
+                                        .speed(0.2),
+                                )
+                                .on_hover_text("Pitch bend range in semitones (1 - 48)")
+                                .changed()
+                            {
+                                let new_pb = pb_range_val.clamp(1, 48) as u8;
+                                self.set_part_pitch_bend_range(dialog_p_idx, new_pb);
+                            }
+                            ui.label("st");
+                        });
+
+                        // 3. Per-instrument Mode toggle (Multi-timbral vs MPE)
+                        let is_mpe = self.is_part_mpe_mode(dialog_p_idx);
+                        let mode_label = if is_mpe {
+                            "MIDI mode: MPE"
+                        } else {
+                            "MIDI mode: Multi-Timbral"
+                        };
+                        if ui
+                            .selectable_label(is_mpe, mode_label)
+                            .on_hover_text(
+                                "Toggle between Multi-Timbral (channel per string) and MPE mode (Ch 1 Master, Ch 2..n+1 Member channels, default ±48 semitones)",
+                            )
+                            .clicked()
+                        {
+                            self.set_part_mpe_mode(dialog_p_idx, !is_mpe);
+                        }
+
+                        // 4. Check if total strings sharing this port exceed 15 in MPE mode
+                        if is_mpe {
+                            let target_port = self.get_part_midi_port(dialog_p_idx).unwrap_or(0);
+                            let total_strings_on_port: usize = self
+                                .parsed_mnx
+                                .as_ref()
+                                .map(|d| {
+                                    d.parts
+                                        .iter()
+                                        .enumerate()
+                                        .filter(|(pi, p)| {
+                                            !p.is_percussion()
+                                                && self.get_part_midi_port(*pi).unwrap_or(0)
+                                                    == target_port
+                                        })
+                                        .map(|(_, p)| p.num_strings())
+                                        .sum()
+                                })
+                                .unwrap_or(0);
+                            if total_strings_on_port > 15 {
+                                ui.colored_label(
+                                    theme.status_warn.to_color32(),
+                                    format!(
+                                        "⚠ {} strings share this port (MPE supports max 15 member channels per port). Assign a second MIDI port above to avoid channel sharing.",
+                                        total_strings_on_port
+                                    ),
+                                );
+                            }
+                        }
+
+                        ui.separator();
+
+                        // 5. String-to-Channel Mapping Table
+                        let target_port = self.get_part_midi_port(dialog_p_idx).unwrap_or(0);
+                        let prior_strings_on_port =
+                            self.compute_prior_strings_on_port(dialog_p_idx, target_port);
+                        let num_strings = self
+                            .parsed_mnx
+                            .as_ref()
+                            .and_then(|d| d.parts.get(dialog_p_idx))
+                            .map(|p| p.num_strings())
+                            .unwrap_or(6) as u8;
+
+                        if dialog_p_idx == self.selected_part_idx
+                            && self
+                                .part_runtime(dialog_p_idx)
+                                .map(|rt| rt.string_channel_map.is_empty())
+                                .unwrap_or(true)
+                            && !self.string_channel_map.is_empty()
+                        {
+                            self.part_runtime_mut(dialog_p_idx).string_channel_map =
+                                self.string_channel_map.clone();
+                        }
+
+                        ui.label(
+                            egui::RichText::new(if is_mpe {
+                                "String to MPE Member Channel Mapping (Ch 2-16, Ch 1 is Master)"
+                            } else {
+                                "String to MIDI Channel Mapping (Ch 1-16)"
+                            })
+                            .strong(),
+                        );
+                        ui.separator();
+                        let mut map_changed = false;
+                        let part_map = &mut self.part_runtime_mut(dialog_p_idx).string_channel_map;
+                        for s in 1..=num_strings {
+                            ui.horizontal(|ui| {
+                                ui.label(format!("String {}:", s));
+                                let default_ch = if is_mpe {
+                                    2 + ((prior_strings_on_port + s - 1) % 15)
+                                } else {
+                                    1 + ((prior_strings_on_port + s - 1) % 16)
+                                };
+                                let current_ch = part_map.entry(s).or_insert(default_ch);
+                                let mut ch_val = *current_ch as i32;
+                                let (min_ch, max_ch) = if is_mpe { (2, 16) } else { (1, 16) };
+                                if ui
+                                    .add(
+                                        egui::DragValue::new(&mut ch_val)
+                                            .range(min_ch..=max_ch)
+                                            .speed(0.1),
+                                    )
+                                    .changed()
+                                {
+                                    *current_ch = ch_val.clamp(min_ch, max_ch) as u8;
+                                    map_changed = true;
+                                }
+                                ui.label(format!("(Ch {})", ch_val));
+                            });
+                        }
+                        if ui
+                            .button(if is_mpe {
+                                "Reset to MPE Default"
+                            } else {
+                                "Reset to Default"
+                            })
+                            .clicked()
+                        {
+                            let m = &mut self.part_runtime_mut(dialog_p_idx).string_channel_map;
+                            for s in 1..=num_strings {
+                                let def_ch = if is_mpe {
+                                    2 + ((prior_strings_on_port + s - 1) % 15)
+                                } else {
+                                    1 + ((prior_strings_on_port + s - 1) % 16)
+                                };
+                                m.insert(s, def_ch);
+                            }
                             map_changed = true;
                         }
-                        ui.label(format!("(Ch {})", ch_val));
-                    });
-                }
-                if ui
-                    .button(if is_mpe {
-                        "Reset to MPE Default"
-                    } else {
-                        "Reset to Default"
-                    })
-                    .clicked()
-                {
-                    let m = &mut self.part_runtime_mut(dialog_p_idx).string_channel_map;
-                    for s in 1..=num_strings {
-                        let def_ch = if is_mpe {
-                            2 + ((prior_strings_on_port + s - 1) % 15)
-                        } else {
-                            1 + ((prior_strings_on_port + s - 1) % 16)
-                        };
-                        m.insert(s, def_ch);
+                        if (map_changed || dialog_p_idx == self.selected_part_idx)
+                            && dialog_p_idx == self.selected_part_idx
+                        {
+                            if let Some(rt) = self.part_runtime(dialog_p_idx) {
+                                self.string_channel_map = rt.string_channel_map.clone();
+                            }
+                        }
                     }
-                    map_changed = true;
-                }
-                if (map_changed || dialog_p_idx == self.selected_part_idx)
-                    && dialog_p_idx == self.selected_part_idx
-                {
-                    if let Some(rt) = self.part_runtime(dialog_p_idx) {
-                        self.string_channel_map = rt.string_channel_map.clone();
-                    }
-                }
-            }
-        });
+                });
 
-        let is_any_sc_combo_open = egui::ComboBox::is_open(ui.ctx(), part_combo_id)
-            || egui::ComboBox::is_open(ui.ctx(), port_combo_id);
+                egui::ComboBox::is_open(ui.ctx(), part_combo_id)
+                    || egui::ComboBox::is_open(ui.ctx(), port_combo_id)
+            })
+            .inner;
+
         was_any_sc_combo_open || is_any_sc_combo_open
     }
 
@@ -2387,182 +2397,198 @@ impl MnxEditorApp {
                         if ui.add(add_btn).clicked() {
                             self.open_add_instrument_dialog();
                         }
-                        if ui.button("Score Info...").clicked() {
-                            self.open_score_info_dialog();
-                        }
                     });
                 });
                 ui.add_space(8.0);
 
-                ui.columns(2, |cols| {
-                    // Left column: Score Instruments + Score Metadata
-                    inspector_section_card(&mut cols[0], "Instruments in Score", |ui| {
-                        let part_rows: Vec<(usize, String, String)> = self
-                            .parsed_mnx
-                            .as_ref()
-                            .map(|d| {
-                                d.parts
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(i, p)| {
-                                        let kind = if p.is_percussion() {
-                                            format!("Percussion ({} lines)", p.num_strings())
-                                        } else if p.ext.custom_frets.as_ref().is_some_and(|c| !c.is_empty()) {
-                                            format!("{} strings · Custom Fretboard ({} EDO)", p.num_strings(), p.edo())
-                                        } else {
-                                            format!("{} strings · {} EDO", p.num_strings(), p.edo())
-                                        };
-                                        (i, p.display_name(i), kind)
-                                    })
-                                    .collect()
-                            })
-                            .unwrap_or_default();
+                let avail_w = ui.available_width();
+                let gap = 12.0;
+                let left_w = ((avail_w - gap) * 0.44)
+                    .clamp(280.0, 460.0)
+                    .min((avail_w - gap - 260.0).max(240.0));
+                let right_w = (avail_w - left_w - gap).clamp(260.0, 620.0);
 
-                        let num_parts = part_rows.len();
-                        let mut clicked_part = None;
-                        for (idx, name, subtitle) in &part_rows {
-                            let is_sel = *idx == self.selected_part_idx;
-                            let row_fill = if is_sel {
-                                theme.accent_royal.with_alpha(55).to_color32()
-                            } else {
-                                theme.bg_input.to_color32()
-                            };
-                            let row_stroke = if is_sel {
-                                egui::Stroke::new(1.25, theme.accent_neon.to_color32())
-                            } else {
-                                egui::Stroke::new(1.0, theme.border_subtle.to_color32())
-                            };
-                            let resp = egui::Frame::new()
-                                .fill(row_fill)
-                                .stroke(row_stroke)
-                                .corner_radius(egui::CornerRadius::same(6))
-                                .inner_margin(egui::Margin::symmetric(8, 6))
-                                .show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.vertical(|ui| {
-                                            ui.label(egui::RichText::new(name).strong().color(
-                                                if is_sel {
-                                                    theme.accent_neon.to_color32()
+                ui.horizontal_top(|ui| {
+                    // Left column: Score Instruments + Score Metadata (bounded width)
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(left_w, 0.0),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.set_max_width(left_w);
+                            inspector_section_card(ui, "Instruments in Score", |ui| {
+                                let part_rows: Vec<(usize, String, String)> = self
+                                    .parsed_mnx
+                                    .as_ref()
+                                    .map(|d| {
+                                        d.parts
+                                            .iter()
+                                            .enumerate()
+                                            .map(|(i, p)| {
+                                                let kind = if p.is_percussion() {
+                                                    format!("Percussion ({} lines)", p.num_strings())
+                                                } else if p.ext.custom_frets.as_ref().is_some_and(|c| !c.is_empty()) {
+                                                    format!("{} strings · Custom Fretboard ({} EDO)", p.num_strings(), p.edo())
                                                 } else {
-                                                    theme.text_primary.to_color32()
-                                                },
-                                            ));
-                                            ui.label(
-                                                egui::RichText::new(subtitle)
-                                                    .small()
-                                                    .color(theme.text_secondary.to_color32()),
-                                            );
-                                        });
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                let internal =
-                                                    self.is_part_internal_synth_enabled(*idx);
-                                                let external =
-                                                    self.is_part_external_midi_enabled(*idx);
-                                                let tag = match (internal, external) {
-                                                    (true, true) => "Internal + MIDI",
-                                                    (true, false) => "Internal",
-                                                    (false, true) => "MIDI",
-                                                    (false, false) => "Muted",
+                                                    format!("{} strings · {} EDO", p.num_strings(), p.edo())
                                                 };
-                                                ui.label(
-                                                    egui::RichText::new(tag)
-                                                        .small()
-                                                        .color(theme.text_muted.to_color32()),
+                                                (i, p.display_name(i), kind)
+                                            })
+                                            .collect()
+                                    })
+                                    .unwrap_or_default();
+
+                                let num_parts = part_rows.len();
+                                let mut clicked_part = None;
+                                for (idx, name, subtitle) in &part_rows {
+                                    let is_sel = *idx == self.selected_part_idx;
+                                    let row_fill = if is_sel {
+                                        theme.accent_royal.with_alpha(55).to_color32()
+                                    } else {
+                                        theme.bg_input.to_color32()
+                                    };
+                                    let row_stroke = if is_sel {
+                                        egui::Stroke::new(1.25, theme.accent_neon.to_color32())
+                                    } else {
+                                        egui::Stroke::new(1.0, theme.border_subtle.to_color32())
+                                    };
+                                    let resp = egui::Frame::new()
+                                        .fill(row_fill)
+                                        .stroke(row_stroke)
+                                        .corner_radius(egui::CornerRadius::same(6))
+                                        .inner_margin(egui::Margin::symmetric(8, 6))
+                                        .show(ui, |ui| {
+                                            ui.horizontal(|ui| {
+                                                ui.vertical(|ui| {
+                                                    ui.label(egui::RichText::new(name).strong().color(
+                                                        if is_sel {
+                                                            theme.accent_neon.to_color32()
+                                                        } else {
+                                                            theme.text_primary.to_color32()
+                                                        },
+                                                    ));
+                                                    ui.label(
+                                                        egui::RichText::new(subtitle)
+                                                            .small()
+                                                            .color(theme.text_secondary.to_color32()),
+                                                    );
+                                                });
+                                                ui.with_layout(
+                                                    egui::Layout::right_to_left(egui::Align::Center),
+                                                    |ui| {
+                                                        let internal =
+                                                            self.is_part_internal_synth_enabled(*idx);
+                                                        let external =
+                                                            self.is_part_external_midi_enabled(*idx);
+                                                        let tag = match (internal, external) {
+                                                            (true, true) => "Internal + MIDI",
+                                                            (true, false) => "Internal",
+                                                            (false, true) => "MIDI",
+                                                            (false, false) => "Muted",
+                                                        };
+                                                        ui.label(
+                                                            egui::RichText::new(tag)
+                                                                .small()
+                                                                .color(theme.text_muted.to_color32()),
+                                                        );
+                                                    },
                                                 );
-                                            },
-                                        );
-                                    });
-                                })
-                                .response
-                                .interact(egui::Sense::click());
-                            if resp.clicked() && !is_sel {
-                                clicked_part = Some(*idx);
-                            }
-                            ui.add_space(4.0);
-                        }
-                        if let Some(new_idx) = clicked_part {
-                            self.stop_sync_test();
-                            self.select_part(new_idx);
-                        }
+                                            });
+                                        })
+                                        .response
+                                        .interact(egui::Sense::click());
+                                    if resp.clicked() && !is_sel {
+                                        clicked_part = Some(*idx);
+                                    }
+                                    ui.add_space(4.0);
+                                }
+                                if let Some(new_idx) = clicked_part {
+                                    self.stop_sync_test();
+                                    self.select_part(new_idx);
+                                }
 
-                        ui.add_space(4.0);
-                        ui.horizontal_wrapped(|ui| {
-                            if ui
-                                .button("Instrument & Tuning Setup...")
-                                .on_hover_text("Configure active instrument tuning, EDO, custom fretboard, or drum kit")
-                                .clicked()
-                            {
-                                self.open_instrument_setup_dialog(false);
-                            }
-                            if num_parts > 1 && ui.button("Remove").clicked() {
-                                self.active_dialog = ActiveDialog::ConfirmRemoveInstrument {
-                                    part_idx: self.selected_part_idx,
-                                };
-                            }
-                        });
-                    });
+                                ui.add_space(4.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    if ui
+                                        .button("Instrument & Tuning Setup...")
+                                        .on_hover_text("Configure active instrument tuning, EDO, custom fretboard, or drum kit")
+                                        .clicked()
+                                    {
+                                        self.open_instrument_setup_dialog(false);
+                                    }
+                                    if num_parts > 1 && ui.button("Remove Instrument").clicked() {
+                                        self.active_dialog = ActiveDialog::ConfirmRemoveInstrument {
+                                            part_idx: self.selected_part_idx,
+                                        };
+                                    }
+                                });
+                            });
 
-                    cols[0].add_space(8.0);
-                    inspector_section_card(&mut cols[0], "Score Metadata", |ui| {
-                        let title = self
-                            .parsed_mnx
-                            .as_ref()
-                            .and_then(|d| d.score_title())
-                            .filter(|s| !s.trim().is_empty())
-                            .unwrap_or("Untitled Score");
-                        let subtitle = self
-                            .parsed_mnx
-                            .as_ref()
-                            .and_then(|d| d.score_subtitle())
-                            .unwrap_or("—");
-                        let composer = self
-                            .parsed_mnx
-                            .as_ref()
-                            .and_then(|d| d.score_composer())
-                            .unwrap_or("—");
-                        ui.label(format!("Title: {}", title));
-                        ui.label(
-                            egui::RichText::new(format!("Subtitle: {}", subtitle))
-                                .color(theme.text_secondary.to_color32()),
-                        );
-                        ui.label(
-                            egui::RichText::new(format!("Composer: {}", composer))
-                                .color(theme.text_secondary.to_color32()),
-                        );
-                        ui.add_space(4.0);
-                        if ui.button("Edit Score Info...").clicked() {
-                            self.open_score_info_dialog();
-                        }
-                    });
+                            ui.add_space(8.0);
+                            inspector_section_card(ui, "Score Metadata", |ui| {
+                                let title = self
+                                    .parsed_mnx
+                                    .as_ref()
+                                    .and_then(|d| d.score_title())
+                                    .filter(|s| !s.trim().is_empty())
+                                    .unwrap_or("Untitled Score");
+                                let subtitle = self
+                                    .parsed_mnx
+                                    .as_ref()
+                                    .and_then(|d| d.score_subtitle())
+                                    .unwrap_or("—");
+                                let composer = self
+                                    .parsed_mnx
+                                    .as_ref()
+                                    .and_then(|d| d.score_composer())
+                                    .unwrap_or("—");
+                                ui.label(format!("Title: {}", title));
+                                ui.label(
+                                    egui::RichText::new(format!("Subtitle: {}", subtitle))
+                                        .color(theme.text_secondary.to_color32()),
+                                );
+                                ui.label(
+                                    egui::RichText::new(format!("Composer: {}", composer))
+                                        .color(theme.text_secondary.to_color32()),
+                                );
+                                ui.add_space(4.0);
+                                if ui.button("Edit Score Info...").clicked() {
+                                    self.open_score_info_dialog();
+                                }
+                            });
+                        },
+                    );
 
-                    // Right column: Audio / MIDI Routing + Grid Controllers
-                    let sel_part = self.selected_part_idx;
-                    inspector_section_card(&mut cols[1], "Audio & MIDI Routing", |ui| {
-                        let preset_name = self.get_part_synth_preset(sel_part).name;
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                egui::RichText::new(format!("Synth Sound: {}", preset_name))
-                                    .color(theme.text_secondary.to_color32()),
-                            );
-                            if ui.small_button("Open Synth Lab").clicked() {
-                                self.synth_lab.open = true;
-                                self.synth_lab.target_part_idx = sel_part;
-                                let target_preset = self.get_part_synth_preset(sel_part);
-                                self.synth_lab.preset = target_preset.clone();
-                                self.synth_lab.profile = target_preset.body_params.profile_base;
-                                let _ = self.ensure_synth_engine();
-                            }
-                        });
-                        ui.separator();
-                        self.render_midi_routing_contents(ui, sel_part, false);
-                    });
+                    ui.add_space(gap);
 
-                    cols[1].add_space(8.0);
-                    inspector_section_card(&mut cols[1], "Grid Controllers", |ui| {
-                        self.render_grid_controllers_contents(ui);
-                    });
+                    // Right column: Audio & MIDI Routing
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(right_w, 0.0),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.set_max_width(right_w);
+                            let sel_part = self.selected_part_idx;
+                            inspector_section_card(ui, "Audio & MIDI Routing", |ui| {
+                                let preset_name = self.get_part_synth_preset(sel_part).name;
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(format!("Synth Sound: {}", preset_name))
+                                            .color(theme.text_secondary.to_color32()),
+                                    );
+                                    if ui.small_button("Open Synth Lab").clicked() {
+                                        self.synth_lab.open = true;
+                                        self.synth_lab.target_part_idx = sel_part;
+                                        let target_preset = self.get_part_synth_preset(sel_part);
+                                        self.synth_lab.preset = target_preset.clone();
+                                        self.synth_lab.profile =
+                                            target_preset.body_params.profile_base;
+                                        let _ = self.ensure_synth_engine();
+                                    }
+                                });
+                                ui.separator();
+                                self.render_midi_routing_contents(ui, sel_part, false);
+                            });
+                        },
+                    );
                 });
             });
     }
@@ -2808,13 +2834,13 @@ impl MnxEditorApp {
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
-            .default_width(660.0)
+            .default_width(720.0)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .show(ctx, |ui| {
                 let row = |ui: &mut egui::Ui, keys: &str, desc: &str| {
                     ui.horizontal(|ui| {
                         ui.add_sized(
-                            egui::vec2(148.0, 17.0),
+                            egui::vec2(172.0, 17.0),
                             egui::Label::new(
                                 egui::RichText::new(keys)
                                     .monospace()
@@ -2857,12 +2883,12 @@ impl MnxEditorApp {
                                     &format!("{}+Shift+Up/Down", cmd),
                                     "Extend selection across parts",
                                 );
-                                row(ui, "Alt+Left / Right", "Slide selected notes by grid step");
                             });
                             cols[0].add_space(6.0);
                             inspector_section_card(&mut cols[0], "Pitch, Strings & Durations", |ui| {
                                 row(ui, "Shift+Up / Down", "Transpose selected fret(s) ±1 step");
                                 row(ui, "Alt+Up / Down", "Move selected note(s) to adjacent string");
+                                row(ui, "Alt+Left / Right", "Slide selected notes by grid step");
                                 row(ui, "Shift+Alt+Up/Dn", "Increase / decrease duration (64th–Whole)");
                                 row(ui, "8 / 7 / 6 / 5", "Whole / Half / Quarter / Eighth note");
                                 row(ui, "4 / 3 / 2", "16th / 32nd / 64th note");
@@ -2872,13 +2898,10 @@ impl MnxEditorApp {
 
                             inspector_section_card(&mut cols[1], "Fret, Drum & Lyric Entry", |ui| {
                                 row(ui, "Enter", "Enter Edit Fret mode on note");
-                                row(ui, "0–9 / .", "Type fret number (or micro-fret)");
                                 row(ui, "X", "Toggle muted / dead note (X)");
-                                row(ui, "Space / 0 / a–z", "Enter drum hit / symbol (on percussion)");
                                 row(ui, "Backspace / Del", "Delete note, string hit, or blank bar");
-                                row(ui, "Esc", "Commit / cancel Edit or Grid mode");
+                                row(ui, "Esc", "Exit Edit Mode");
                                 row(ui, "Shift+L", "Edit lyrics (Space/Tab/-/ _ advances)");
-                                row(ui, &format!("{}+I", cmd), "Insert rhythmic time at cursor");
                             });
                             cols[1].add_space(6.0);
                             inspector_section_card(&mut cols[1], "Techniques & Markings", |ui| {
@@ -2893,14 +2916,15 @@ impl MnxEditorApp {
                             });
                             cols[1].add_space(6.0);
                             inspector_section_card(&mut cols[1], "File, Clipboard, Engrave & Theme", |ui| {
-                                row(ui, &format!("{}+N / O", cmd), "New / Open file");
-                                row(ui, &format!("{}+S / Shift+S", cmd), "Save / Save As");
-                                row(ui, &format!("{}+Z / Shift+Z", cmd), "Undo / Redo (+ Y on Win)");
-                                row(ui, &format!("{}+X / Shift+X", cmd), "Cut / Cut time");
-                                row(ui, &format!("{}+C", cmd), "Copy selection");
-                                row(ui, &format!("{}+V / Shift+V", cmd), "Paste / Paste insert");
-                                row(ui, &format!("{}+D / Shift+D", cmd), "Duplicate / Duplicate insert");
-                                row(ui, "Arrows / Del", "Engrave: Nudge or Reset layout offset");
+                                row(ui, &format!("{cmd}+N / {cmd}+O"), "New / Open file");
+                                row(ui, &format!("{cmd}+S / {cmd}+Shift+S"), "Save / Save As");
+                                row(ui, &format!("{cmd}+Z / {cmd}+Shift+Z"), "Undo / Redo (+ Y on Win)");
+                                row(ui, &format!("{cmd}+X / {cmd}+Shift+X"), "Cut / Cut time");
+                                row(ui, &format!("{cmd}+C"), "Copy selection");
+                                row(ui, &format!("{cmd}+V / {cmd}+Shift+V"), "Paste / Paste insert");
+                                row(ui, &format!("{cmd}+D / {cmd}+Shift+D"), "Duplicate / Duplicate insert");
+                                row(ui, "Del", "Delete selected note(s)");
+                                row(ui, "?", "Open Keyboard Shortcuts");
                                 row(ui, "F12", "Open Theme & Font Studio");
                             });
                         });
