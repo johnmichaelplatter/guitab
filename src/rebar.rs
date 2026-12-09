@@ -219,6 +219,7 @@ pub fn split_event_for_capacity(ev: Event, capacity: f64) -> (Vec<Event>, Vec<Ev
 
     // We need to tie the LAST chunk of chunks1 to the FIRST chunk of chunks2
     let mut template_for_2 = ev;
+    template_for_2.id = None;
     if template_for_2.notes.is_empty() && !template_for_2.kit_notes.is_empty() {
         template_for_2.kit_notes.clear();
         template_for_2.rest = Some(crate::mnx::Rest {});
@@ -254,6 +255,7 @@ pub fn greedy_split_event_duration(mut ev: Event, mut total_beats: f64) -> Vec<E
             total_beats -= valid_beats;
 
             if total_beats > eps {
+                ev.id = None;
                 if ev.notes.is_empty() && !ev.kit_notes.is_empty() {
                     ev.kit_notes.clear();
                     ev.rest = Some(crate::mnx::Rest {});

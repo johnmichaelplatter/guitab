@@ -619,12 +619,63 @@ impl MnxEditorApp {
         items: &mut [crate::mnx::SequenceItem],
         arps: &mut [crate::mnx::Arpeggio],
     ) {
+        let mut referenced_ids = std::collections::HashSet::new();
+
+        fn collect_referenced_ids(
+            items: &[crate::mnx::SequenceItem],
+            referenced_ids: &mut std::collections::HashSet<String>,
+        ) {
+            for item in items {
+                match item {
+                    crate::mnx::SequenceItem::Event(ev) => {
+                        if let Some(slurs) = &ev.slurs {
+                            for s in slurs {
+                                referenced_ids.insert(s.target.clone());
+                                if let Some(sn) = &s.start_note {
+                                    referenced_ids.insert(sn.clone());
+                                }
+                                if let Some(en) = &s.end_note {
+                                    referenced_ids.insert(en.clone());
+                                }
+                            }
+                        }
+                        for n in &ev.notes {
+                            if let Some(ties) = &n.ties {
+                                for t in ties {
+                                    referenced_ids.insert(t.target.clone());
+                                }
+                            }
+                            if let Some(h) = &n.ext.harmonic {
+                                if let Some(ties) = &h.sounding_note.ties {
+                                    for t in ties {
+                                        referenced_ids.insert(t.target.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    crate::mnx::SequenceItem::Tuplet(t) => {
+                        collect_referenced_ids(&t.content, referenced_ids);
+                    }
+                    crate::mnx::SequenceItem::Grace(g) => {
+                        collect_referenced_ids(&g.content, referenced_ids);
+                    }
+                }
+            }
+        }
+        collect_referenced_ids(items, &mut referenced_ids);
+        for arp in arps.iter() {
+            referenced_ids.insert(arp.span.start.clone());
+            referenced_ids.insert(arp.span.end.clone());
+        }
+
         let mut ev_id_map = HashMap::new();
         let mut note_id_map = HashMap::new();
         let mut string_aware_note_remap: HashMap<(String, u8), String> = HashMap::new();
 
         fn map_ids(
             items: &mut [crate::mnx::SequenceItem],
+            referenced_ids: &std::collections::HashSet<String>,
             ev_id_map: &mut HashMap<String, String>,
             note_id_map: &mut HashMap<String, String>,
             string_aware_note_remap: &mut HashMap<(String, u8), String>,
@@ -632,33 +683,65 @@ impl MnxEditorApp {
             for item in items.iter_mut() {
                 match item {
                     crate::mnx::SequenceItem::Event(ev) => {
-                        let new_ev_id = crate::rebar::generate_event_id();
-                        if let Some(old_ev_id) = &ev.id {
-                            ev_id_map.insert(old_ev_id.clone(), new_ev_id.clone());
+                        if let Some(old_ev_id) = ev.id.take() {
+                            if referenced_ids.contains(&old_ev_id) {
+                                let new_ev_id = crate::rebar::generate_event_id();
+                                ev_id_map.insert(old_ev_id, new_ev_id.clone());
+                                ev.id = Some(new_ev_id);
+                            }
                         }
-                        ev.id = Some(new_ev_id);
 
                         for n in ev.notes.iter_mut() {
-                            let new_note_id = crate::rebar::generate_note_id();
-                            let s = n.string.unwrap_or(0);
-                            if let Some(old_id) = &n.id {
-                                note_id_map.insert(old_id.clone(), new_note_id.clone());
-                                string_aware_note_remap
-                                    .insert((old_id.clone(), s), new_note_id.clone());
+                            if let Some(old_id) = n.id.take() {
+                                if referenced_ids.contains(&old_id) {
+                                    let new_note_id = crate::rebar::generate_note_id();
+                                    let s = n.string.unwrap_or(0);
+                                    note_id_map.insert(old_id.clone(), new_note_id.clone());
+                                    string_aware_note_remap
+                                        .insert((old_id, s), new_note_id.clone());
+                                    n.id = Some(new_note_id);
+                                }
                             }
-                            n.id = Some(new_note_id);
+                        }
+
+                        for kn in ev.kit_notes.iter_mut() {
+                            if let Some(old_id) = kn.id.take() {
+                                if referenced_ids.contains(&old_id) {
+                                    let new_id = crate::rebar::generate_note_id();
+                                    note_id_map.insert(old_id, new_id.clone());
+                                    kn.id = Some(new_id);
+                                }
+                            }
                         }
                     }
                     crate::mnx::SequenceItem::Tuplet(t) => {
-                        map_ids(&mut t.content, ev_id_map, note_id_map, string_aware_note_remap);
+                        map_ids(
+                            &mut t.content,
+                            referenced_ids,
+                            ev_id_map,
+                            note_id_map,
+                            string_aware_note_remap,
+                        );
                     }
                     crate::mnx::SequenceItem::Grace(g) => {
-                        map_ids(&mut g.content, ev_id_map, note_id_map, string_aware_note_remap);
+                        map_ids(
+                            &mut g.content,
+                            referenced_ids,
+                            ev_id_map,
+                            note_id_map,
+                            string_aware_note_remap,
+                        );
                     }
                 }
             }
         }
-        map_ids(items, &mut ev_id_map, &mut note_id_map, &mut string_aware_note_remap);
+        map_ids(
+            items,
+            &referenced_ids,
+            &mut ev_id_map,
+            &mut note_id_map,
+            &mut string_aware_note_remap,
+        );
 
         fn update_refs(
             items: &mut [crate::mnx::SequenceItem],
@@ -847,7 +930,7 @@ impl MnxEditorApp {
                             )
                         {
                             let mut note = crate::mnx::Note {
-                                id: Some(crate::rebar::generate_note_id()),
+                                id: None,
                                 pitch,
                                 ..Default::default()
                             };

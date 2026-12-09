@@ -8355,5 +8355,262 @@ parts:
         });
         out.textures_delta.clear();
     }
+
+    #[test]
+    fn test_minimal_event_and_note_id_assignment_on_paste_duplicate_move() {
+        let yaml = r#"
+mnx: { version: 1 }
+global:
+  measures:
+  - time: { count: 4, unit: 4 }
+parts:
+- name: Guitar
+  measures:
+  - sequences:
+    - content:
+      - duration: { base: quarter }
+        notes:
+        - pitch: { step: E, octave: 4 }
+          _x: { string: 1, fret: 0 }
+        - pitch: { step: B, octave: 3 }
+          _x: { string: 2, fret: 0 }
+      - duration: { base: quarter }
+        notes:
+        - pitch: { step: G, octave: 3 }
+          _x: { string: 3, fret: 0 }
+      - duration: { base: half }
+        rest: {}
+"#;
+        let mut app = MnxEditorApp::default();
+        app.yaml_text = yaml.to_string();
+        app.process_and_render();
+
+        let assert_no_ids = |app: &mut MnxEditorApp, stage: &str| {
+            let doc = app.parsed_mnx.as_ref().expect("parsed doc");
+            for (ei, ev) in doc.parts[0].events().enumerate() {
+                assert!(
+                    ev.id.is_none(),
+                    "{}: event {} should not have an id, got {:?}",
+                    stage,
+                    ei,
+                    ev.id
+                );
+                for (ni, n) in ev.notes.iter().enumerate() {
+                    assert!(
+                        n.id.is_none(),
+                        "{}: event {} note {} should not have an id, got {:?}",
+                        stage,
+                        ei,
+                        ni,
+                        n.id
+                    );
+                }
+            }
+            app.ensure_yaml_synced();
+            assert!(
+                !app.yaml_text.contains("\n        id:") && !app.yaml_text.contains("id: ev_") && !app.yaml_text.contains("id: n_"),
+                "{}: serialized YAML should not contain auto-generated ids:\n{}",
+                stage,
+                app.yaml_text
+            );
+        };
+
+        assert_no_ids(&mut app, "initial");
+
+        // 1. Copy & paste overwrite plain notes
+        app.selected_event_idx = Some(0);
+        app.selection_anchor = Some(1);
+        app.action_copy();
+        app.selected_event_idx = Some(2);
+        app.selection_anchor = None;
+        app.action_paste_overwrite();
+        assert_no_ids(&mut app, "after copy+paste overwrite");
+
+        // 2. Duplicate insert plain notes
+        app.selected_event_idx = Some(0);
+        app.selection_anchor = None;
+        app.action_duplicate_insert();
+        assert_no_ids(&mut app, "after duplicate insert");
+
+        // 3. Move a single note out of a chord by grid step (creates mov_ev & splits overlapped event)
+        app.selected_event_idx = Some(0);
+        app.selection_anchor = None;
+        app.selected_note_idx_in_event = Some(0);
+        app.action_move_selected_by_grid(1);
+        assert_no_ids(&mut app, "after moving single note out of chord");
+    }
+
+    #[test]
+    fn test_minimal_ids_for_ties_slurs_arpeggios_beams_and_cleanup() {
+        let yaml = r#"
+mnx: { version: 1 }
+global:
+  measures:
+  - time: { count: 4, unit: 4 }
+parts:
+- name: Guitar
+  measures:
+  - sequences:
+    - content:
+      - duration: { base: quarter }
+        notes:
+        - pitch: { step: E, octave: 4 }
+          _x: { string: 1, fret: 0 }
+      - duration: { base: quarter }
+        notes:
+        - pitch: { step: E, octave: 4 }
+          _x: { string: 1, fret: 0 }
+      - duration: { base: quarter }
+        notes:
+        - pitch: { step: E, octave: 4 }
+          _x: { string: 1, fret: 0 }
+        - pitch: { step: B, octave: 3 }
+          _x: { string: 2, fret: 0 }
+        - pitch: { step: G, octave: 3 }
+          _x: { string: 3, fret: 0 }
+      - duration: { base: quarter }
+        rest: {}
+"#;
+        let mut app = MnxEditorApp::default();
+        app.yaml_text = yaml.to_string();
+        app.process_and_render();
+
+        // 1. Tie in Blue mode between matching notes ev0 -> ev1:
+        //    ONLY ev1.notes[0] needs an ID (the tie target); neither event nor ev0.notes[0] needs one.
+        app.selected_event_idx = Some(0);
+        app.selected_note_idx_in_event = None;
+        app.editing_string = None;
+        app.action_add_tie();
+        {
+            let doc = app.parsed_mnx.as_ref().unwrap();
+            let ev0 = doc.parts[0].nth_event(0).unwrap();
+            let ev1 = doc.parts[0].nth_event(1).unwrap();
+            assert!(ev0.id.is_none(), "tie source event should not get an id");
+            assert!(ev1.id.is_none(), "tie target event should not get an id when note-level tie suffices");
+            assert!(ev0.notes[0].id.is_none(), "tie source note should not get an id");
+            let tgt_id = ev1.notes[0].id.as_ref().expect("tie target note must get an id");
+            assert_eq!(ev0.notes[0].ties.as_ref().unwrap()[0].target, *tgt_id);
+        }
+
+        // Toggle tie OFF -> target note's auto-generated ID is cleaned back to None
+        app.selected_event_idx = Some(0);
+        app.action_add_tie();
+        {
+            let doc = app.parsed_mnx.as_ref().unwrap();
+            let ev0 = doc.parts[0].nth_event(0).unwrap();
+            let ev1 = doc.parts[0].nth_event(1).unwrap();
+            assert!(ev0.notes[0].ties.is_none());
+            assert!(ev1.notes[0].id.is_none(), "unreferenced auto note id should be cleaned after removing tie");
+        }
+
+        // 2. Slur between ev0 -> ev1:
+        //    ev0.id stays None; ev0.notes[0].id (startNote), ev1.id (target), ev1.notes[0].id (endNote) get IDs.
+        app.selected_event_idx = Some(0);
+        app.selected_note_idx_in_event = None;
+        app.editing_string = None;
+        app.action_add_slur();
+        {
+            let doc = app.parsed_mnx.as_ref().unwrap();
+            let ev0 = doc.parts[0].nth_event(0).unwrap();
+            let ev1 = doc.parts[0].nth_event(1).unwrap();
+            assert!(ev0.id.is_none(), "slur source event should not get an id");
+            let slur = &ev0.slurs.as_ref().unwrap()[0];
+            assert_eq!(Some(&slur.target), ev1.id.as_ref());
+            assert_eq!(slur.start_note.as_ref(), ev0.notes[0].id.as_ref());
+            assert_eq!(slur.end_note.as_ref(), ev1.notes[0].id.as_ref());
+        }
+
+        // Copy & paste the slurred pair (ev0..=ev1) into ev2..=ev3:
+        // Pasted pair remaps only the 3 referenced IDs and keeps pasted source event id = None.
+        app.selected_event_idx = Some(0);
+        app.selection_anchor = Some(1);
+        app.action_copy();
+        app.selected_event_idx = Some(2);
+        app.selection_anchor = None;
+        app.action_paste_insert();
+        {
+            let doc = app.parsed_mnx.as_ref().unwrap();
+            let orig0 = doc.parts[0].nth_event(0).unwrap();
+            let orig1 = doc.parts[0].nth_event(1).unwrap();
+            let copy0 = doc.parts[0].nth_event(2).unwrap();
+            let copy1 = doc.parts[0].nth_event(3).unwrap();
+            assert!(copy0.id.is_none(), "pasted slur source event should stay id = None");
+            let c_slur = &copy0.slurs.as_ref().unwrap()[0];
+            assert_eq!(Some(&c_slur.target), copy1.id.as_ref());
+            assert_eq!(c_slur.start_note.as_ref(), copy0.notes[0].id.as_ref());
+            assert_eq!(c_slur.end_note.as_ref(), copy1.notes[0].id.as_ref());
+            assert_ne!(copy1.id, orig1.id, "pasted slur target event id must be freshly remapped");
+            assert_ne!(copy0.notes[0].id, orig0.notes[0].id);
+            assert_ne!(copy1.notes[0].id, orig1.notes[0].id);
+        }
+
+        // Toggle slur OFF on ev0 -> all 3 auto IDs on orig pair cleaned up
+        app.selected_event_idx = Some(0);
+        app.selection_anchor = None;
+        app.action_add_slur();
+        {
+            let doc = app.parsed_mnx.as_ref().unwrap();
+            let ev0 = doc.parts[0].nth_event(0).unwrap();
+            let ev1 = doc.parts[0].nth_event(1).unwrap();
+            assert!(ev0.slurs.is_none());
+            assert!(ev0.notes[0].id.is_none());
+            assert!(ev1.id.is_none());
+            assert!(ev1.notes[0].id.is_none());
+        }
+
+        // 3. Arpeggio on 3-note chord (now at event index 4 after insert):
+        //    ONLY first & last note get IDs; middle note and event stay None.
+        app.selected_event_idx = Some(4);
+        app.action_toggle_arpeggio("up");
+        {
+            let doc = app.parsed_mnx.as_ref().unwrap();
+            let chord = doc.parts[0].nth_event(4).unwrap();
+            assert!(chord.id.is_none(), "arpeggio event should not get an id");
+            assert!(chord.notes[0].id.is_some(), "arpeggio start note must have an id");
+            assert!(chord.notes[1].id.is_none(), "arpeggio middle note should not get an id");
+            assert!(chord.notes[2].id.is_some(), "arpeggio end note must have an id");
+        }
+        // Toggle arpeggio OFF -> auto IDs cleaned up
+        app.action_toggle_arpeggio("up");
+        {
+            let doc = app.parsed_mnx.as_ref().unwrap();
+            let chord = doc.parts[0].nth_event(4).unwrap();
+            assert!(chord.notes.iter().all(|n| n.id.is_none()), "arpeggio note ids should be cleaned when toggled off");
+        }
+
+        // 4. Explicit beams (including nested beams) keep auto IDs, and custom user IDs are always preserved
+        let mut doc = app.parsed_mnx.clone().unwrap();
+        let beam_ev_id = crate::rebar::generate_event_id();
+        let nested_beam_ev_id = crate::rebar::generate_event_id();
+        let unref_auto_ev_id = crate::rebar::generate_event_id();
+        let unref_auto_note_id = crate::rebar::generate_note_id();
+        let custom_ev_id = "my_custom_ev".to_string();
+        let custom_note_id = "my_custom_note".to_string();
+
+        let paths = doc.get_flattened_event_paths_for_part(0);
+        doc.get_event_mut_at_part_path(0, paths[0]).unwrap().id = Some(beam_ev_id.clone());
+        doc.get_event_mut_at_part_path(0, paths[1]).unwrap().id = Some(nested_beam_ev_id.clone());
+        doc.get_event_mut_at_part_path(0, paths[4]).unwrap().id = Some(unref_auto_ev_id);
+        doc.get_event_mut_at_part_path(0, paths[4]).unwrap().notes[0].id = Some(unref_auto_note_id);
+        doc.get_event_mut_at_part_path(0, paths[4]).unwrap().notes[1].id = Some(custom_note_id.clone());
+        doc.get_event_mut_at_part_path(0, paths[5]).unwrap().id = Some(custom_ev_id.clone());
+        doc.parts[0].measures[0].beams = Some(vec![crate::mnx::BeamGroup {
+            events: vec![beam_ev_id.clone()],
+            beams: Some(vec![crate::mnx::BeamGroup {
+                events: vec![nested_beam_ev_id.clone()],
+                beams: None,
+                direction: None,
+            }]),
+            direction: None,
+        }]);
+
+        doc.clean_unneeded_auto_ids();
+        assert_eq!(doc.parts[0].nth_event(0).unwrap().id.as_deref(), Some(beam_ev_id.as_str()));
+        assert_eq!(doc.parts[0].nth_event(1).unwrap().id.as_deref(), Some(nested_beam_ev_id.as_str()));
+        assert!(doc.parts[0].nth_event(4).unwrap().id.is_none());
+        assert!(doc.parts[0].nth_event(4).unwrap().notes[0].id.is_none());
+        assert_eq!(doc.parts[0].nth_event(4).unwrap().notes[1].id.as_deref(), Some(custom_note_id.as_str()));
+        assert_eq!(doc.parts[0].nth_event(5).unwrap().id.as_deref(), Some(custom_ev_id.as_str()));
+    }
 }
 

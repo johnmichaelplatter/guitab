@@ -2515,6 +2515,120 @@ impl MnxDocument {
         }
     }
 
+    pub fn clean_unneeded_auto_ids(&mut self) -> bool {
+        fn is_auto_generated_id(id: &str) -> bool {
+            let rest = if let Some(r) = id.strip_prefix("ev_") {
+                r
+            } else if let Some(r) = id.strip_prefix("n_") {
+                r
+            } else if let Some(r) = id.strip_prefix("id_") {
+                r
+            } else {
+                return false;
+            };
+            let Some((ts_hex, count_dec)) = rest.split_once('_') else {
+                return false;
+            };
+            !ts_hex.is_empty()
+                && ts_hex.bytes().all(|b| b.is_ascii_hexdigit())
+                && !count_dec.is_empty()
+                && count_dec.bytes().all(|b| b.is_ascii_digit())
+        }
+
+        fn collect_beam_ids(
+            beams: &[BeamGroup],
+            referenced: &mut std::collections::HashSet<String>,
+        ) {
+            for bg in beams {
+                for ev_id in &bg.events {
+                    referenced.insert(ev_id.clone());
+                }
+                if let Some(sub) = &bg.beams {
+                    collect_beam_ids(sub, referenced);
+                }
+            }
+        }
+
+        let mut referenced = std::collections::HashSet::new();
+        for part in &self.parts {
+            for measure in &part.measures {
+                if let Some(beams) = &measure.beams {
+                    collect_beam_ids(beams, &mut referenced);
+                }
+                if let Some(arps) = &measure.arpeggios {
+                    for arp in arps {
+                        referenced.insert(arp.span.start.clone());
+                        referenced.insert(arp.span.end.clone());
+                    }
+                }
+            }
+            for ev in part.events() {
+                if let Some(slurs) = &ev.slurs {
+                    for slur in slurs {
+                        referenced.insert(slur.target.clone());
+                        if let Some(sn) = &slur.start_note {
+                            referenced.insert(sn.clone());
+                        }
+                        if let Some(en) = &slur.end_note {
+                            referenced.insert(en.clone());
+                        }
+                    }
+                }
+                for note in &ev.notes {
+                    if let Some(ties) = &note.ties {
+                        for tie in ties {
+                            referenced.insert(tie.target.clone());
+                        }
+                    }
+                    if let Some(h) = &note.ext.harmonic {
+                        if let Some(ties) = &h.sounding_note.ties {
+                            for tie in ties {
+                                referenced.insert(tie.target.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut changed = false;
+        for part in &mut self.parts {
+            for ev in part.events_mut() {
+                if let Some(eid) = &ev.id {
+                    if is_auto_generated_id(eid) && !referenced.contains(eid) {
+                        ev.id = None;
+                        changed = true;
+                    }
+                }
+                for note in &mut ev.notes {
+                    if let Some(nid) = &note.id {
+                        if is_auto_generated_id(nid) && !referenced.contains(nid) {
+                            note.id = None;
+                            changed = true;
+                        }
+                    }
+                    if let Some(h) = &mut note.ext.harmonic {
+                        if let Some(snid) = &h.sounding_note.id {
+                            if is_auto_generated_id(snid) && !referenced.contains(snid) {
+                                h.sounding_note.id = None;
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+                for kn in &mut ev.kit_notes {
+                    if let Some(kid) = &kn.id {
+                        if is_auto_generated_id(kid) && !referenced.contains(kid) {
+                            kn.id = None;
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+        changed
+    }
+
     /// Runs the canonical normalization pipeline across `MnxDocument` in a deterministic order.
     /// Returns `true` if structural auto-healing (missing EDO detection or duplicate ID repair)
     /// modified the document.
@@ -2531,6 +2645,7 @@ impl MnxDocument {
         }
         self.clean_dangling_slides();
         let ids_fixed = self.ensure_unique_ids();
+        self.clean_unneeded_auto_ids();
         had_missing_edo || ids_fixed
     }
 

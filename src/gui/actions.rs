@@ -1063,15 +1063,6 @@ impl MnxEditorApp {
                 None => return,
             };
 
-            let target_ev_id = if let Some(ev_next) = doc.get_event_mut_at_part_path(p_idx, next_path) {
-                if ev_next.id.is_none() {
-                    ev_next.id = Some(crate::rebar::generate_event_id());
-                }
-                ev_next.id.clone().unwrap()
-            } else {
-                return;
-            };
-
             if ev_cur_clone.notes.len() == 1 {
                 let cur_string = ev_cur_clone.notes[0].string.unwrap_or(1);
                 let mut next_target = None;
@@ -1085,24 +1076,19 @@ impl MnxEditorApp {
                 }
 
                 if let Some((target_path, next_n_idx)) = next_target {
-                    let end_note_id = if let Some(ev_target) = doc.get_event_mut_at_part_path(p_idx, target_path) {
-                        let n_tgt = &mut ev_target.notes[next_n_idx];
-                        if n_tgt.id.is_none() {
-                            n_tgt.id = Some(crate::rebar::generate_note_id());
-                        }
-                        n_tgt.id.clone()
-                    } else {
-                        None
-                    };
-
-                    let target_id = if let Some(ev_target) = doc.get_event_mut_at_part_path(p_idx, target_path) {
-                        if ev_target.id.is_none() {
-                            ev_target.id = Some(crate::rebar::generate_event_id());
-                        }
-                        ev_target.id.clone().unwrap()
-                    } else {
-                        target_ev_id
-                    };
+                    let (target_id, end_note_id) =
+                        if let Some(ev_target) = doc.get_event_mut_at_part_path(p_idx, target_path) {
+                            if ev_target.id.is_none() {
+                                ev_target.id = Some(crate::rebar::generate_event_id());
+                            }
+                            let n_tgt = &mut ev_target.notes[next_n_idx];
+                            if n_tgt.id.is_none() {
+                                n_tgt.id = Some(crate::rebar::generate_note_id());
+                            }
+                            (ev_target.id.clone().unwrap(), n_tgt.id.clone())
+                        } else {
+                            return;
+                        };
 
                     if let Some(ev_cur) = doc.get_event_mut_at_part_path(p_idx, cur_path) {
                         let n_cur = &mut ev_cur.notes[0];
@@ -1129,6 +1115,14 @@ impl MnxEditorApp {
             }
 
             // Chord case in Blue Mode:
+            let target_ev_id = if let Some(ev_next) = doc.get_event_mut_at_part_path(p_idx, next_path) {
+                if ev_next.id.is_none() {
+                    ev_next.id = Some(crate::rebar::generate_event_id());
+                }
+                ev_next.id.clone().unwrap()
+            } else {
+                return;
+            };
             let mut slurs_to_add = Vec::new();
             for n_cur in &ev_cur_clone.notes {
                 let s_str = n_cur.string.unwrap_or(0);
@@ -1408,15 +1402,6 @@ impl MnxEditorApp {
                     None => return,
                 };
 
-                let target_ev_id = if let Some(ev_next) = doc.get_event_mut_at_part_path(p_idx, next_path) {
-                    if ev_next.id.is_none() {
-                        ev_next.id = Some(crate::rebar::generate_event_id());
-                    }
-                    ev_next.id.clone().unwrap()
-                } else {
-                    return;
-                };
-
                 let mut note_targets = Vec::new();
                 for (cur_n_idx, n_cur) in ev_cur_clone.notes.iter().enumerate() {
                     let s_str = n_cur.string.unwrap_or(0);
@@ -1436,7 +1421,15 @@ impl MnxEditorApp {
                     }
                 }
 
+                let needs_event_target = note_targets.iter().any(|(_, _, opt_tgt)| opt_tgt.is_none());
+                let mut target_ev_id = None;
                 if let Some(ev_next) = doc.get_event_mut_at_part_path(p_idx, next_path) {
+                    if needs_event_target {
+                        if ev_next.id.is_none() {
+                            ev_next.id = Some(crate::rebar::generate_event_id());
+                        }
+                        target_ev_id = ev_next.id.clone();
+                    }
                     for (_, _, opt_tgt) in &note_targets {
                         if let Some((next_n_idx, tgt_nid)) = opt_tgt {
                             if ev_next.notes[*next_n_idx].id.is_none() {
@@ -1444,13 +1437,17 @@ impl MnxEditorApp {
                             }
                         }
                     }
+                } else {
+                    return;
                 }
 
                 if let Some(ev_cur) = doc.get_event_mut_at_part_path(p_idx, cur_path) {
                     for (cur_n_idx, _, opt_tgt) in note_targets {
-                        let target_id = match opt_tgt {
-                            Some((_, tgt_nid)) => tgt_nid,
+                        let Some(target_id) = (match opt_tgt {
+                            Some((_, tgt_nid)) => Some(tgt_nid),
                             None => target_ev_id.clone(),
+                        }) else {
+                            continue;
                         };
                         let n_cur = &mut ev_cur.notes[cur_n_idx];
                         if n_cur.ties.is_none() {
@@ -1649,13 +1646,6 @@ impl MnxEditorApp {
 
         let available_beats = (measure_total_beats - used_beats).max(0.0);
         let eps = 0.001;
-
-        if let Some(ev_cur) = doc.get_event_mut_at_part_path(p_idx, cur_path) {
-            let note_cur = &mut ev_cur.notes[note_idx];
-            if note_cur.id.is_none() {
-                note_cur.id = Some(crate::rebar::generate_note_id());
-            }
-        }
 
         let next_target_id;
 
@@ -2283,38 +2273,27 @@ impl crate::gui::MnxEditorApp {
         }
         let arp_position = Some(crate::mnx::Position::from_quarter_beats_including_zero(beat_offset_in_measure));
 
-        let mut first_id = String::new();
-        let mut last_id = String::new();
-        if let Some(ev) = doc.get_event_mut_at_part_path(p_idx, path) {
-            if ev.notes.len() < 2 {
-                return;
-            }
-            let f_note = ev.notes.first_mut().unwrap();
-            if f_note.id.is_none() {
-                f_note.id = Some(crate::rebar::generate_note_id());
-            }
-            first_id = f_note.id.clone().unwrap();
+        let (existing_first_id, existing_last_id) = match doc.get_event_at_part_path(p_idx, path) {
+            Some(ev) if ev.notes.len() >= 2 => (
+                ev.notes.first().and_then(|n| n.id.clone()),
+                ev.notes.last().and_then(|n| n.id.clone()),
+            ),
+            _ => return,
+        };
 
-            let l_note = ev.notes.last_mut().unwrap();
-            if l_note.id.is_none() {
-                l_note.id = Some(crate::rebar::generate_note_id());
-            }
-            last_id = l_note.id.clone().unwrap();
-        }
-
-        let part = doc.parts.get_mut(p_idx).unwrap();
-        let measure = part.measures.get_mut(m_idx).unwrap();
-        let mut existing_idx = None;
-        if let Some(arps) = &mut measure.arpeggios {
-            for (i, arp) in arps.iter().enumerate() {
-                if arp.span.start == first_id && arp.span.end == last_id {
-                    existing_idx = Some(i);
-                    break;
-                }
-            }
-        }
+        let existing_idx = match (&existing_first_id, &existing_last_id) {
+            (Some(fid), Some(lid)) => doc.parts[p_idx].measures[m_idx]
+                .arpeggios
+                .as_ref()
+                .and_then(|arps| {
+                    arps.iter()
+                        .position(|arp| arp.span.start == *fid && arp.span.end == *lid)
+                }),
+            _ => None,
+        };
 
         if let Some(idx) = existing_idx {
+            let measure = doc.parts.get_mut(p_idx).unwrap().measures.get_mut(m_idx).unwrap();
             let arps = measure.arpeggios.as_mut().unwrap();
             if arps[idx].direction.as_deref() == Some(dir) {
                 arps.remove(idx);
@@ -2326,6 +2305,27 @@ impl crate::gui::MnxEditorApp {
                 arps[idx].position = arp_position;
             }
         } else {
+            let (first_id, last_id) = if let Some(ev) = doc.get_event_mut_at_part_path(p_idx, path) {
+                if ev.notes.len() < 2 {
+                    return;
+                }
+                let f_note = ev.notes.first_mut().unwrap();
+                if f_note.id.is_none() {
+                    f_note.id = Some(crate::rebar::generate_note_id());
+                }
+                let fid = f_note.id.clone().unwrap();
+
+                let l_note = ev.notes.last_mut().unwrap();
+                if l_note.id.is_none() {
+                    l_note.id = Some(crate::rebar::generate_note_id());
+                }
+                let lid = l_note.id.clone().unwrap();
+                (fid, lid)
+            } else {
+                return;
+            };
+
+            let measure = doc.parts.get_mut(p_idx).unwrap().measures.get_mut(m_idx).unwrap();
             if measure.arpeggios.is_none() {
                 measure.arpeggios = Some(Vec::new());
             }
@@ -3440,7 +3440,7 @@ impl MnxEditorApp {
                         base_items.push(crate::mnx::SequenceItem::Event(rem_ev));
 
                         let mut mov_ev = ev.clone();
-                        mov_ev.id = Some(crate::rebar::generate_event_id());
+                        mov_ev.id = None;
                         mov_ev.notes = vec![moved_note];
                         mov_ev.rest = None;
                         raw_moved_items.push(crate::mnx::SequenceItem::Event(mov_ev));
@@ -3573,9 +3573,12 @@ impl MnxEditorApp {
                     match &item {
                         crate::mnx::SequenceItem::Event(ev) => {
                             let mut post_ev = ev.clone();
-                            post_ev.id = Some(crate::rebar::generate_event_id());
+                            post_ev.id = None;
                             for n in &mut post_ev.notes {
-                                n.id = Some(crate::rebar::generate_note_id());
+                                n.id = None;
+                            }
+                            for kn in &mut post_ev.kit_notes {
+                                kn.id = None;
                             }
                             for chunk in
                                 crate::rebar::greedy_split_event_duration(post_ev, post_beats)
