@@ -45,6 +45,27 @@ impl MnxEditorApp {
         };
     }
 
+    pub(crate) fn open_page_setup_dialog(&mut self) {
+        let layout_cfg = self.parsed_mnx.as_ref().and_then(|d| d.layout.as_ref());
+        let page_size = layout_cfg
+            .map(|l| l.page_size.clone())
+            .unwrap_or_else(|| "letter".to_string());
+        let orientation = layout_cfg
+            .map(|l| l.orientation.clone())
+            .unwrap_or_else(|| "portrait".to_string());
+        let margins = layout_cfg.map(|l| l.margins.clone()).unwrap_or_default();
+        let use_mm = page_size.eq_ignore_ascii_case("a4");
+        self.active_dialog = ActiveDialog::PageSetup {
+            page_size,
+            orientation,
+            margin_top: margins.top,
+            margin_bottom: margins.bottom,
+            margin_left: margins.left,
+            margin_right: margins.right,
+            use_mm,
+        };
+    }
+
     fn open_insert_time_signature_dialog(&mut self) {
         let mut m_idx = 0;
         if let Some(doc) = &self.parsed_mnx {
@@ -1378,6 +1399,39 @@ impl MnxEditorApp {
                                     {
                                         rest_clicked = true;
                                     }
+                                    let tie_tip = if is_perc_active {
+                                        "Tie (not available on drum tabs)"
+                                    } else {
+                                        "Tie"
+                                    };
+                                    if pill_icon_button(
+                                        ui,
+                                        btn_size,
+                                        is_tie,
+                                        !is_perc_active,
+                                        tie_tip,
+                                        if is_perc_active {
+                                            None
+                                        } else {
+                                            Some("Shift+T")
+                                        },
+                                        |ui, rect, tint| {
+                                            let img_rect = egui::Rect::from_center_size(
+                                                rect.center(),
+                                                icon_size,
+                                            );
+                                            egui::Image::new(egui::include_image!(
+                                                "../../assets/tie.svg"
+                                            ))
+                                            .fit_to_exact_size(icon_size)
+                                            .tint(tint)
+                                            .paint_at(ui, img_rect);
+                                        },
+                                    )
+                                    .clicked()
+                                    {
+                                        tie_clicked = true;
+                                    }
                                 });
                                 ui.horizontal(|ui| {
                                     if pill_icon_button(
@@ -1461,41 +1515,6 @@ impl MnxEditorApp {
                                     .clicked()
                                     {
                                         grace_clicked = true;
-                                    }
-                                });
-                                ui.horizontal(|ui| {
-                                    let tie_tip = if is_perc_active {
-                                        "Tie (not available on drum tabs)"
-                                    } else {
-                                        "Tie"
-                                    };
-                                    if pill_icon_button(
-                                        ui,
-                                        btn_size,
-                                        is_tie,
-                                        !is_perc_active,
-                                        tie_tip,
-                                        if is_perc_active {
-                                            None
-                                        } else {
-                                            Some("Shift+T")
-                                        },
-                                        |ui, rect, tint| {
-                                            let img_rect = egui::Rect::from_center_size(
-                                                rect.center(),
-                                                icon_size,
-                                            );
-                                            egui::Image::new(egui::include_image!(
-                                                "../../assets/tie.svg"
-                                            ))
-                                            .fit_to_exact_size(icon_size)
-                                            .tint(tint)
-                                            .paint_at(ui, img_rect);
-                                        },
-                                    )
-                                    .clicked()
-                                    {
-                                        tie_clicked = true;
                                     }
                                 });
                             });
@@ -1606,54 +1625,28 @@ impl MnxEditorApp {
                                     if pill_icon_button(
                                         ui,
                                         btn_size,
-                                        is_slur,
-                                        !is_perc_active,
-                                        disabled_tip(
-                                            "Hammer / Pull-off",
-                                            "Hammer / Pull-off (not available on drum tabs)",
-                                        ),
-                                        if is_perc_active { None } else { Some("S") },
+                                        is_accent,
+                                        true,
+                                        "Accent",
+                                        Some("> / Shift+."),
                                         |ui, rect, tint| {
-                                            let hp_size = egui::vec2(24.0, 24.0 * (71.644_21 / 88.687_58));
-                                            let img_rect = egui::Rect::from_center_size(
-                                                rect.center(),
-                                                hp_size,
+                                            let font_id = egui::FontId::new(
+                                                30.0,
+                                                egui::FontFamily::Name("Bravura".into()),
                                             );
-                                            egui::Image::new(egui::include_image!(
-                                                "../../assets/hammer_pulloff.svg"
-                                            ))
-                                            .fit_to_exact_size(hp_size)
-                                            .tint(tint)
-                                            .paint_at(ui, img_rect);
-                                        },
-                                    )
-                                    .clicked()
-                                    {
-                                        slur_clicked = true;
-                                    }
-                                    if pill_icon_button(
-                                        ui,
-                                        btn_size,
-                                        is_tap,
-                                        !is_perc_active,
-                                        disabled_tip("Tap", "Tap (not available on drum tabs)"),
-                                        if is_perc_active { None } else { Some("T") },
-                                        |ui, rect, tint| {
                                             ui.painter().text(
                                                 rect.center(),
                                                 egui::Align2::CENTER_CENTER,
-                                                "T",
-                                                egui::FontId::proportional(16.0),
+                                                "\u{E4A0}",
+                                                font_id,
                                                 tint,
                                             );
                                         },
                                     )
                                     .clicked()
                                     {
-                                        tap_clicked = true;
+                                        accent_clicked = true;
                                     }
-                                });
-                                ui.horizontal(|ui| {
                                     if pill_icon_button(
                                         ui,
                                         btn_size,
@@ -1683,54 +1676,6 @@ impl MnxEditorApp {
                                     if pill_icon_button(
                                         ui,
                                         btn_size,
-                                        is_bend,
-                                        !is_perc_active,
-                                        disabled_tip("Bend", "Bend (not available on drum tabs)"),
-                                        if is_perc_active { None } else { Some("B") },
-                                        |ui, rect, tint| {
-                                            ui.painter().text(
-                                                rect.center(),
-                                                egui::Align2::CENTER_CENTER,
-                                                "Bnd",
-                                                egui::FontId::proportional(11.0),
-                                                tint,
-                                            );
-                                        },
-                                    )
-                                    .clicked()
-                                    {
-                                        bend_clicked = true;
-                                    }
-                                });
-                                ui.horizontal(|ui| {
-                                    if pill_icon_button(
-                                        ui,
-                                        btn_size,
-                                        is_accent,
-                                        true,
-                                        "Accent",
-                                        Some("> / Shift+."),
-                                        |ui, rect, tint| {
-                                            let font_id = egui::FontId::new(
-                                                30.0,
-                                                egui::FontFamily::Name("Bravura".into()),
-                                            );
-                                            ui.painter().text(
-                                                rect.center(),
-                                                egui::Align2::CENTER_CENTER,
-                                                "\u{E4A0}",
-                                                font_id,
-                                                tint,
-                                            );
-                                        },
-                                    )
-                                    .clicked()
-                                    {
-                                        accent_clicked = true;
-                                    }
-                                    if pill_icon_button(
-                                        ui,
-                                        btn_size,
                                         is_harmonic,
                                         !is_perc_active,
                                         disabled_tip(
@@ -1751,6 +1696,78 @@ impl MnxEditorApp {
                                     .clicked()
                                     {
                                         harmonic_clicked = true;
+                                    }
+                                });
+                                ui.horizontal(|ui| {
+                                    if pill_icon_button(
+                                        ui,
+                                        btn_size,
+                                        is_slur,
+                                        !is_perc_active,
+                                        disabled_tip(
+                                            "Hammer / Pull-off",
+                                            "Hammer / Pull-off (not available on drum tabs)",
+                                        ),
+                                        if is_perc_active { None } else { Some("S") },
+                                        |ui, rect, tint| {
+                                            let hp_size = egui::vec2(24.0, 24.0 * (71.644_21 / 88.687_58));
+                                            let img_rect = egui::Rect::from_center_size(
+                                                rect.center(),
+                                                hp_size,
+                                            );
+                                            egui::Image::new(egui::include_image!(
+                                                "../../assets/hammer_pulloff.svg"
+                                            ))
+                                            .fit_to_exact_size(hp_size)
+                                            .tint(tint)
+                                            .paint_at(ui, img_rect);
+                                        },
+                                    )
+                                    .clicked()
+                                    {
+                                        slur_clicked = true;
+                                    }
+                                    if pill_icon_button(
+                                        ui,
+                                        btn_size,
+                                        is_bend,
+                                        !is_perc_active,
+                                        disabled_tip("Bend", "Bend (not available on drum tabs)"),
+                                        if is_perc_active { None } else { Some("B") },
+                                        |ui, rect, tint| {
+                                            ui.painter().text(
+                                                rect.center(),
+                                                egui::Align2::CENTER_CENTER,
+                                                "Bnd",
+                                                egui::FontId::proportional(11.0),
+                                                tint,
+                                            );
+                                        },
+                                    )
+                                    .clicked()
+                                    {
+                                        bend_clicked = true;
+                                    }
+                                    if pill_icon_button(
+                                        ui,
+                                        btn_size,
+                                        is_tap,
+                                        !is_perc_active,
+                                        disabled_tip("Tap", "Tap (not available on drum tabs)"),
+                                        if is_perc_active { None } else { Some("T") },
+                                        |ui, rect, tint| {
+                                            ui.painter().text(
+                                                rect.center(),
+                                                egui::Align2::CENTER_CENTER,
+                                                "T",
+                                                egui::FontId::proportional(16.0),
+                                                tint,
+                                            );
+                                        },
+                                    )
+                                    .clicked()
+                                    {
+                                        tap_clicked = true;
                                     }
                                 });
                                 ui.horizontal(|ui| {
@@ -1995,40 +2012,6 @@ impl MnxEditorApp {
                                             Some(())
                                         });
                                     }
-                                });
-                                ui.horizontal(|ui| {
-                                    if pill_icon_button(
-                                        ui,
-                                        btn_size,
-                                        is_already_double,
-                                        true,
-                                        "Double Barline",
-                                        None,
-                                        |ui, rect, tint| {
-                                            ui.painter().text(
-                                                rect.center(),
-                                                egui::Align2::CENTER_CENTER,
-                                                "\u{E031}",
-                                                bravura_font.clone(),
-                                                tint,
-                                            );
-                                        },
-                                    )
-                                    .clicked()
-                                    {
-                                        self.mutate_doc(|doc| {
-                                            Self::ensure_global_measure_up_to(doc, m_idx);
-                                            doc.global.measures[m_idx].barline =
-                                                if is_already_double {
-                                                    None
-                                                } else {
-                                                    Some(crate::mnx::Barline {
-                                                        barline_type: "double".to_string(),
-                                                    })
-                                                };
-                                            Some(())
-                                        });
-                                    }
                                     if pill_icon_button(
                                         ui,
                                         btn_size,
@@ -2148,6 +2131,38 @@ impl MnxEditorApp {
                                                 Some(())
                                             });
                                         }
+                                    }
+                                    if pill_icon_button(
+                                        ui,
+                                        btn_size,
+                                        is_already_double,
+                                        true,
+                                        "Double Barline",
+                                        None,
+                                        |ui, rect, tint| {
+                                            ui.painter().text(
+                                                rect.center(),
+                                                egui::Align2::CENTER_CENTER,
+                                                "\u{E031}",
+                                                bravura_font.clone(),
+                                                tint,
+                                            );
+                                        },
+                                    )
+                                    .clicked()
+                                    {
+                                        self.mutate_doc(|doc| {
+                                            Self::ensure_global_measure_up_to(doc, m_idx);
+                                            doc.global.measures[m_idx].barline =
+                                                if is_already_double {
+                                                    None
+                                                } else {
+                                                    Some(crate::mnx::Barline {
+                                                        barline_type: "double".to_string(),
+                                                    })
+                                                };
+                                            Some(())
+                                        });
                                     }
                                 });
 
@@ -2386,47 +2401,38 @@ impl MnxEditorApp {
     }
 
     /// Renders the dedicated Dorico-style `Setup` workspace for score metadata, instruments,
-    /// tunings, audio/MIDI routing, latency sync, and Grid Controllers.
+    /// and full-height embedded `Instrument Setup`.
     pub(crate) fn render_setup_workspace(&mut self, ui: &mut egui::Ui) {
         let theme = self.active_theme(ui);
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.heading(
-                        egui::RichText::new("Score & Instrument Setup")
-                            .color(theme.text_primary.to_color32()),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let add_btn = egui::Button::new(
-                            egui::RichText::new("+ Add Instrument")
-                                .color(theme.icon_active.to_color32())
-                                .strong(),
-                        )
-                        .fill(theme.accent_royal.to_color32())
-                        .stroke(egui::Stroke::new(1.0, theme.accent_neon.to_color32()));
-                        if ui.add(add_btn).clicked() {
-                            self.open_add_instrument_dialog();
-                        }
-                    });
-                });
-                ui.add_space(8.0);
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.heading(
+                egui::RichText::new("Score & Instrument Setup")
+                    .color(theme.text_primary.to_color32()),
+            );
+        });
+        ui.add_space(6.0);
 
-                let avail_w = ui.available_width();
-                let gap = 12.0;
-                let left_w = ((avail_w - gap) * 0.44)
-                    .clamp(280.0, 460.0)
-                    .min((avail_w - gap - 260.0).max(240.0));
-                let right_w = (avail_w - left_w - gap).clamp(260.0, 620.0);
+        let body_h = (ui.available_height() - 4.0).max(320.0);
+        let avail_w = ui.available_width();
+        let gap = 12.0;
+        let left_w = ((avail_w - gap) * 0.36)
+            .clamp(280.0, 420.0)
+            .min((avail_w - gap - 360.0).max(240.0));
+        let right_w = (avail_w - left_w - gap).max(300.0);
 
-                ui.horizontal_top(|ui| {
-                    // Left column: Score Instruments + Score Metadata (bounded width)
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(left_w, 0.0),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| {
-                            ui.set_max_width(left_w);
+        ui.horizontal_top(|ui| {
+            // Left column: Score Instruments + Score Metadata (bounded width, scrollable if tall)
+            ui.allocate_ui_with_layout(
+                egui::vec2(left_w, body_h),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_max_width(left_w);
+                    egui::ScrollArea::vertical()
+                        .id_salt("setup_left_col_scroll")
+                        .max_height(body_h)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
                             inspector_section_card(ui, "Instruments in Score", |ui| {
                                 let part_rows: Vec<(usize, String, String)> = self
                                     .parsed_mnx
@@ -2438,10 +2444,23 @@ impl MnxEditorApp {
                                             .map(|(i, p)| {
                                                 let kind = if p.is_percussion() {
                                                     format!("Percussion ({} lines)", p.num_strings())
-                                                } else if p.ext.custom_frets.as_ref().is_some_and(|c| !c.is_empty()) {
-                                                    format!("{} strings · Custom Fretboard ({} EDO)", p.num_strings(), p.edo())
+                                                } else if p
+                                                    .ext
+                                                    .custom_frets
+                                                    .as_ref()
+                                                    .is_some_and(|c| !c.is_empty())
+                                                {
+                                                    format!(
+                                                        "{} strings · Custom Fretboard ({} EDO)",
+                                                        p.num_strings(),
+                                                        p.edo()
+                                                    )
                                                 } else {
-                                                    format!("{} strings · {} EDO", p.num_strings(), p.edo())
+                                                    format!(
+                                                        "{} strings · {} EDO",
+                                                        p.num_strings(),
+                                                        p.edo()
+                                                    )
                                                 };
                                                 (i, p.display_name(i), kind)
                                             })
@@ -2451,6 +2470,8 @@ impl MnxEditorApp {
 
                                 let num_parts = part_rows.len();
                                 let mut clicked_part = None;
+                                let mut open_synth_for = None;
+                                let mut open_midi_for = None;
                                 for (idx, name, subtitle) in &part_rows {
                                     let is_sel = *idx == self.selected_part_idx;
                                     let row_fill = if is_sel {
@@ -2463,7 +2484,8 @@ impl MnxEditorApp {
                                     } else {
                                         egui::Stroke::new(1.0, theme.border_subtle.to_color32())
                                     };
-                                    let resp = egui::Frame::new()
+                                    let mut icon_hovered = false;
+                                    let frame_resp = egui::Frame::new()
                                         .fill(row_fill)
                                         .stroke(row_stroke)
                                         .corner_radius(egui::CornerRadius::same(6))
@@ -2471,22 +2493,42 @@ impl MnxEditorApp {
                                         .show(ui, |ui| {
                                             ui.horizontal(|ui| {
                                                 ui.vertical(|ui| {
-                                                    ui.label(egui::RichText::new(name).strong().color(
-                                                        if is_sel {
-                                                            theme.accent_neon.to_color32()
-                                                        } else {
-                                                            theme.text_primary.to_color32()
-                                                        },
-                                                    ));
+                                                    ui.label(
+                                                        egui::RichText::new(name).strong().color(
+                                                            if is_sel {
+                                                                theme.accent_neon.to_color32()
+                                                            } else {
+                                                                theme.text_primary.to_color32()
+                                                            },
+                                                        ),
+                                                    );
                                                     ui.label(
                                                         egui::RichText::new(subtitle)
                                                             .small()
-                                                            .color(theme.text_secondary.to_color32()),
+                                                            .color(
+                                                                theme.text_secondary.to_color32(),
+                                                            ),
                                                     );
                                                 });
                                                 ui.with_layout(
-                                                    egui::Layout::right_to_left(egui::Align::Center),
+                                                    egui::Layout::right_to_left(
+                                                        egui::Align::Center,
+                                                    ),
                                                     |ui| {
+                                                        let kb_resp =
+                                                            Self::paint_faint_keyboard_button(
+                                                                ui,
+                                                                *idx,
+                                                                &theme,
+                                                                "Open MIDI Routing in Inspector",
+                                                            );
+                                                        if kb_resp.hovered() {
+                                                            icon_hovered = true;
+                                                        }
+                                                        if kb_resp.clicked() {
+                                                            open_midi_for = Some(*idx);
+                                                        }
+
                                                         let internal =
                                                             self.is_part_internal_synth_enabled(*idx);
                                                         let external =
@@ -2500,38 +2542,93 @@ impl MnxEditorApp {
                                                         ui.label(
                                                             egui::RichText::new(tag)
                                                                 .small()
-                                                                .color(theme.text_muted.to_color32()),
+                                                                .color(
+                                                                    theme.text_muted.to_color32(),
+                                                                ),
                                                         );
+
+                                                        if internal {
+                                                            let gear_resp =
+                                                                Self::paint_faint_gear_button(
+                                                                    ui,
+                                                                    *idx,
+                                                                    &theme,
+                                                                    "Open Synth Lab for this instrument",
+                                                                );
+                                                            if gear_resp.hovered() {
+                                                                icon_hovered = true;
+                                                            }
+                                                            if gear_resp.clicked() {
+                                                                open_synth_for = Some(*idx);
+                                                            }
+                                                        }
                                                     },
                                                 );
                                             });
                                         })
-                                        .response
-                                        .interact(egui::Sense::click());
-                                    if resp.clicked() && !is_sel {
-                                        clicked_part = Some(*idx);
+                                        .response;
+                                    let row_rect = frame_resp.rect;
+                                    let pointer_on_row =
+                                        ui.is_enabled() && ui.rect_contains_pointer(row_rect);
+                                    if pointer_on_row && !icon_hovered {
+                                        if !is_sel {
+                                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                        }
+                                        if ui.input(|i| i.pointer.primary_clicked())
+                                            && !is_sel
+                                            && open_synth_for != Some(*idx)
+                                            && open_midi_for != Some(*idx)
+                                        {
+                                            clicked_part = Some(*idx);
+                                        }
                                     }
                                     ui.add_space(4.0);
                                 }
-                                if let Some(new_idx) = clicked_part {
+                                if let Some(p) = open_synth_for {
+                                    self.stop_sync_test();
+                                    self.select_part(p);
+                                    self.synth_lab.open = true;
+                                    self.synth_lab.target_part_idx = p;
+                                    let preset = self.get_part_synth_preset(p);
+                                    self.synth_lab.preset = preset.clone();
+                                    self.synth_lab.profile = preset.body_params.profile_base;
+                                    let _ = self.ensure_synth_engine();
+                                } else if let Some(p) = open_midi_for {
+                                    self.stop_sync_test();
+                                    self.select_part(p);
+                                    self.show_yaml_panel = true;
+                                    self.inspector_tab = InspectorTab::Midi;
+                                    self.string_channel_dialog_part_idx = p;
+                                } else if let Some(new_idx) = clicked_part {
                                     self.stop_sync_test();
                                     self.select_part(new_idx);
                                 }
 
                                 ui.add_space(4.0);
-                                ui.horizontal_wrapped(|ui| {
-                                    if ui
-                                        .button("Instrument & Tuning Setup...")
-                                        .on_hover_text("Configure active instrument tuning, EDO, custom fretboard, or drum kit")
-                                        .clicked()
-                                    {
-                                        self.open_instrument_setup_dialog(false);
-                                    }
+                                ui.horizontal(|ui| {
                                     if num_parts > 1 && ui.button("Remove Instrument").clicked() {
                                         self.active_dialog = ActiveDialog::ConfirmRemoveInstrument {
                                             part_idx: self.selected_part_idx,
                                         };
                                     }
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            let add_btn = egui::Button::new(
+                                                egui::RichText::new("+ Add Instrument")
+                                                    .color(theme.icon_active.to_color32())
+                                                    .strong(),
+                                            )
+                                            .fill(theme.accent_royal.to_color32())
+                                            .stroke(egui::Stroke::new(
+                                                1.0,
+                                                theme.accent_neon.to_color32(),
+                                            ));
+                                            if ui.add(add_btn).clicked() {
+                                                self.open_add_instrument_dialog();
+                                            }
+                                        },
+                                    );
                                 });
                             });
 
@@ -2567,42 +2664,123 @@ impl MnxEditorApp {
                                     self.open_score_info_dialog();
                                 }
                             });
-                        },
-                    );
+                        });
+                },
+            );
 
-                    ui.add_space(gap);
+            ui.add_space(gap);
 
-                    // Right column: Audio & MIDI Routing
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(right_w, 0.0),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| {
-                            ui.set_max_width(right_w);
-                            let sel_part = self.selected_part_idx;
-                            inspector_section_card(ui, "Audio & MIDI Routing", |ui| {
-                                let preset_name = self.get_part_synth_preset(sel_part).name;
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        egui::RichText::new(format!("Synth Sound: {}", preset_name))
-                                            .color(theme.text_secondary.to_color32()),
-                                    );
-                                    if ui.small_button("Open Synth Lab").clicked() {
-                                        self.synth_lab.open = true;
-                                        self.synth_lab.target_part_idx = sel_part;
-                                        let target_preset = self.get_part_synth_preset(sel_part);
-                                        self.synth_lab.preset = target_preset.clone();
-                                        self.synth_lab.profile =
-                                            target_preset.body_params.profile_base;
-                                        let _ = self.ensure_synth_engine();
-                                    }
-                                });
-                                ui.separator();
-                                self.render_midi_routing_contents(ui, sel_part, false);
-                            });
-                        },
-                    );
-                });
-            });
+            // Right column: Full-height embedded Instrument Setup
+            ui.allocate_ui_with_layout(
+                egui::vec2(right_w, body_h),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_max_width(right_w);
+                    ui.set_min_height(body_h - 4.0);
+                    inspector_section_card(ui, "Instrument Setup", |ui| {
+                        ui.set_min_height((body_h - 44.0).max(260.0));
+                        self.render_embedded_instrument_setup(ui, body_h - 32.0);
+                    });
+                },
+            );
+        });
+    }
+
+    /// Procedurally paints a crisp faint gear icon button that brightens on hover.
+    fn paint_faint_gear_button(
+        ui: &mut egui::Ui,
+        part_idx: usize,
+        theme: &UiThemeTokens,
+        tooltip: &str,
+    ) -> egui::Response {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(20.0, 18.0), egui::Sense::hover());
+        let resp = ui.interact(
+            rect,
+            egui::Id::new(("setup_part_gear", part_idx)),
+            egui::Sense::click(),
+        );
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if ui.is_rect_visible(rect) {
+            let color = if resp.hovered() {
+                theme.text_primary.to_color32()
+            } else {
+                theme.icon_default.with_alpha(110).to_color32()
+            };
+            let c = rect.center();
+            ui.painter()
+                .circle_stroke(c, 3.8, egui::Stroke::new(1.5, color));
+            ui.painter()
+                .circle_stroke(c, 1.4, egui::Stroke::new(1.1, color));
+            for step in 0..8 {
+                let angle = (step as f32) * std::f32::consts::FRAC_PI_4;
+                let cos = angle.cos();
+                let sin = angle.sin();
+                ui.painter().line_segment(
+                    [
+                        egui::pos2(c.x + cos * 4.2, c.y + sin * 4.2),
+                        egui::pos2(c.x + cos * 6.2, c.y + sin * 6.2),
+                    ],
+                    egui::Stroke::new(1.6, color),
+                );
+            }
+        }
+        resp.on_hover_text(tooltip)
+    }
+
+    /// Procedurally paints a crisp faint piano keyboard icon button that brightens on hover.
+    fn paint_faint_keyboard_button(
+        ui: &mut egui::Ui,
+        part_idx: usize,
+        theme: &UiThemeTokens,
+        tooltip: &str,
+    ) -> egui::Response {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(20.0, 18.0), egui::Sense::hover());
+        let resp = ui.interact(
+            rect,
+            egui::Id::new(("setup_part_midi", part_idx)),
+            egui::Sense::click(),
+        );
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if ui.is_rect_visible(rect) {
+            let color = if resp.hovered() {
+                theme.text_primary.to_color32()
+            } else {
+                theme.icon_default.with_alpha(110).to_color32()
+            };
+            let inner = egui::Rect::from_center_size(rect.center(), egui::vec2(16.0, 12.0));
+            ui.painter().rect_stroke(
+                inner,
+                egui::CornerRadius::same(1),
+                egui::Stroke::new(1.1, color),
+                egui::StrokeKind::Inside,
+            );
+            let w = inner.width();
+            let h = inner.height();
+            // White key dividers
+            for frac in [1.0 / 3.0, 2.0 / 3.0] {
+                let x = inner.left() + w * frac;
+                ui.painter().line_segment(
+                    [egui::pos2(x, inner.top()), egui::pos2(x, inner.bottom())],
+                    egui::Stroke::new(0.9, color),
+                );
+            }
+            // Filled black keys in the top ~56% centered on key dividers
+            let bk_w = (w * 0.22).max(2.2);
+            let bk_h = h * 0.56;
+            for frac in [1.0 / 3.0, 2.0 / 3.0] {
+                let cx = inner.left() + w * frac;
+                let bk_rect = egui::Rect::from_min_size(
+                    egui::pos2(cx - bk_w * 0.5, inner.top()),
+                    egui::vec2(bk_w, bk_h),
+                );
+                ui.painter().rect_filled(bk_rect, 0.5, color);
+            }
+        }
+        resp.on_hover_text(tooltip)
     }
 
     /// Procedurally paints a crisp checkmark icon inside a 12x12 box (no unicode fallback boxes).

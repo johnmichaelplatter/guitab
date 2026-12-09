@@ -743,6 +743,10 @@ impl MnxEditorApp {
                         self.open_score_info_dialog();
                         ui.close();
                     }
+                    if ui.button("Page Setup...").clicked() {
+                        self.open_page_setup_dialog();
+                        ui.close();
+                    }
                 });
 
                 // 3. View Menu
@@ -832,25 +836,6 @@ impl MnxEditorApp {
                             .clicked()
                         {
                             self.theme.studio_open = !self.theme.studio_open;
-                            ui.close();
-                        }
-                    });
-
-                    let current_page_size = self
-                        .parsed_mnx
-                        .as_ref()
-                        .and_then(|d| d.layout.as_ref())
-                        .map(|l| l.page_size.as_str())
-                        .unwrap_or("letter");
-                    let is_a4 = current_page_size.eq_ignore_ascii_case("a4");
-
-                    ui.menu_button("Page Size", |ui| {
-                        if ui.selectable_label(!is_a4, "Letter (8.5 x 11)").clicked() {
-                            self.action_set_layout_page_size("letter");
-                            ui.close();
-                        }
-                        if ui.selectable_label(is_a4, "A4").clicked() {
-                            self.action_set_layout_page_size("a4");
                             ui.close();
                         }
                     });

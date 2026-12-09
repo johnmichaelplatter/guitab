@@ -72,14 +72,34 @@ pub fn compute_score_layout_for_parts(
 ) -> Vec<PageLayout> {
     let layout_cfg = doc.layout.as_ref();
     let page_size_str = layout_cfg.map(|l| l.page_size.as_str()).unwrap_or("letter");
-    let (page_w, page_h) = match page_size_str.to_lowercase().as_str() {
-        "a4" => (794.0, 1123.0), // A4 in standard points @ 96DPI approx
-        _ => (816.0, 1056.0),    // US Letter @ 96DPI (8.5 x 11 in)
+    let orientation_str = layout_cfg
+        .map(|l| l.orientation.as_str())
+        .unwrap_or("portrait");
+    let (base_w, base_h) = match page_size_str.to_lowercase().as_str() {
+        "a4" => (794.0_f32, 1123.0_f32), // A4 in standard points @ 96DPI approx
+        _ => (816.0_f32, 1056.0_f32),    // US Letter @ 96DPI (8.5 x 11 in)
+    };
+    let (page_w, page_h) = if orientation_str.eq_ignore_ascii_case("landscape") {
+        (base_h, base_w)
+    } else {
+        (base_w, base_h)
     };
 
-    let margins = layout_cfg
+    let mut margins = layout_cfg
         .map(|l| l.margins.clone())
         .unwrap_or_else(PageMargins::default);
+    if margins.left + margins.right > page_w - 200.0 {
+        let max_lr = (page_w - 200.0).max(20.0);
+        let scale = max_lr / (margins.left + margins.right).max(1.0);
+        margins.left *= scale;
+        margins.right *= scale;
+    }
+    if margins.top + margins.bottom > page_h - 160.0 {
+        let max_tb = (page_h - 160.0).max(20.0);
+        let scale = max_tb / (margins.top + margins.bottom).max(1.0);
+        margins.top *= scale;
+        margins.bottom *= scale;
+    }
     let justify_last = layout_cfg.map(|l| l.justify_last_system).unwrap_or(false);
 
     let valid_parts: Vec<usize> = active_parts

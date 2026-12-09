@@ -2669,6 +2669,7 @@ impl crate::gui::MnxEditorApp {
         });
     }
 
+    #[allow(dead_code)]
     pub(crate) fn action_set_layout_page_size(&mut self, page_size: &str) {
         self.mutate_doc(|doc| {
             let layout = doc.layout.get_or_insert_with(Default::default);
@@ -2711,6 +2712,21 @@ impl crate::gui::MnxEditorApp {
             Some(())
         });
         self.selected_layout_measures.clear();
+    }
+
+    pub(crate) fn action_apply_page_setup(
+        &mut self,
+        page_size: String,
+        orientation: String,
+        margins: crate::mnx::PageMargins,
+    ) {
+        self.mutate_doc(|doc| {
+            let layout = doc.layout.get_or_insert_with(Default::default);
+            layout.page_size = page_size;
+            layout.orientation = orientation;
+            layout.margins = margins;
+            Some(())
+        });
     }
 
     pub(crate) fn action_unlock_system(&mut self, start_m: usize, end_m: usize) {

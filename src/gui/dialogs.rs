@@ -105,123 +105,1143 @@ pub fn sanitize_tab_letter_mapping_input(raw: &str, prev: &str) -> String {
         .unwrap_or_default()
 }
 
-impl MnxEditorApp {
-    pub(crate) fn render_dialogs(&mut self, ctx: &egui::Context) {
-        enum DialogAction {
-            InsertTempo {
-                bpm: f64,
-                duration_value: String,
-                dots: u32,
-                event_idx: usize,
-            },
-            RemoveTempo {
-                measure_idx: usize,
-                tempo_idx: usize,
-            },
-            ApplyBend {
-                event_idx: usize,
-                string: u8,
-                bend_str: String,
-            },
+enum DialogAction {
+    InsertTempo {
+        bpm: f64,
+        duration_value: String,
+        dots: u32,
+        event_idx: usize,
+    },
+    RemoveTempo {
+        measure_idx: usize,
+        tempo_idx: usize,
+    },
+    ApplyBend {
+        event_idx: usize,
+        string: u8,
+        bend_str: String,
+    },
+    InsertTempoChange {
+        event_idx: usize,
+        end_bpm: f64,
+        dur_beats: f64,
+        bend_str: String,
+        existing_target_id: Option<String>,
+    },
+    RemoveTempoChange {
+        target_id: String,
+    },
+    InsertTimeSignature {
+        count: u32,
+        unit: u32,
+        m_idx: usize,
+        rebar_mode: u8,
+    },
+    CreateTuplet {
+        inner: u32,
+        outer: u32,
+        base: String,
+        from_select_mode: bool,
+        event_idx: usize,
+    },
+    RemoveTuplet {
+        event_idx: usize,
+    },
+    RemoveInstrument {
+        part_idx: usize,
+    },
+    ApplyInstrumentSetup(Box<InstrumentSetupForm>),
+    ApplyPercussionSetup {
+        is_new_tab: bool,
+    },
+    TranslateInstrumentSetup {
+        new_num_strings: u8,
+        new_edo: u8,
+        new_step_multiplier: u8,
+        new_tunings: Vec<crate::mnx::StringTuning>,
+    },
+    StartNewTab {
+        num_strings: u8,
+        edo: u8,
+        step_multiplier: u8,
+        tunings: Vec<crate::mnx::StringTuning>,
+    },
+    OpenSavePresetDialog(Box<InstrumentSetupForm>),
+    SaveInstrumentPreset {
+        preset_name: String,
+        form: Box<InstrumentSetupForm>,
+    },
+    ReturnToInstrumentSetup(Box<InstrumentSetupForm>),
+    ImportPresetsYaml(Box<InstrumentSetupForm>),
+    ExportSinglePresetYaml(Box<InstrumentSetupForm>),
+    ExportAllPresetsYaml,
+    OpenSaveDrumPresetDialog(Box<InstrumentSetupForm>),
+    SaveDrumKitPreset {
+        preset_name: String,
+        form: Box<InstrumentSetupForm>,
+    },
+    ImportDrumPresetsYaml(Box<InstrumentSetupForm>),
+    ExportSingleDrumPresetYaml,
+    ExportAllDrumPresetsYaml,
+    DiscardChangesSave {
+        target: DiscardTarget,
+    },
+    DiscardChangesSaveAs {
+        target: DiscardTarget,
+    },
+    DiscardChangesProceed {
+        target: DiscardTarget,
+    },
+    ApplyScoreInfo {
+        title: String,
+        subtitle: String,
+        composer: String,
+    },
+    ApplyPageSetup {
+        page_size: String,
+        orientation: String,
+        margins: crate::mnx::PageMargins,
+    },
+    ApplyNaturalHarmonic {
+        event_idx: usize,
+        string: u8,
+        touch: f64,
+        sounding_pitch: crate::mnx::Pitch,
+    },
+    InsertEnding {
+        start_m: usize,
+        end_m: usize,
+        times: u32,
+    },
+    RemoveEnding {
+        start_m: usize,
+    },
+    StartupNewTab,
+    StartupOpenFile,
+    ApplyTextMarking {
+        event_idx: usize,
+        marking: Option<crate::mnx::TextMarking>,
+    },
+    StartWavExport(crate::wav_export::WavExportOptions),
+}
 
-            InsertTempoChange { event_idx: usize, end_bpm: f64, dur_beats: f64, bend_str: String, existing_target_id: Option<String> },
-            RemoveTempoChange { target_id: String },
-            InsertTimeSignature {
-                count: u32,
-                unit: u32,
-                m_idx: usize,
-                rebar_mode: u8,
-            },
-            CreateTuplet {
-                inner: u32,
-                outer: u32,
-                base: String,
-                from_select_mode: bool,
-                event_idx: usize,
-            },
-            RemoveTuplet {
-                event_idx: usize,
-            },
-            RemoveInstrument {
-                part_idx: usize,
-            },
-            ApplyInstrumentSetup(Box<InstrumentSetupForm>),
-            ApplyPercussionSetup {
-                is_new_tab: bool,
-            },
-            TranslateInstrumentSetup {
-                new_num_strings: u8,
-                new_edo: u8,
-                new_step_multiplier: u8,
-                new_tunings: Vec<crate::mnx::StringTuning>,
-            },
-            StartNewTab {
-                num_strings: u8,
-                edo: u8,
-                step_multiplier: u8,
-                tunings: Vec<crate::mnx::StringTuning>,
-            },
-            OpenSavePresetDialog(Box<InstrumentSetupForm>),
-            SaveInstrumentPreset {
-                preset_name: String,
-                form: Box<InstrumentSetupForm>,
-            },
-            ReturnToInstrumentSetup(Box<InstrumentSetupForm>),
-            ImportPresetsYaml(Box<InstrumentSetupForm>),
-            ExportSinglePresetYaml(Box<InstrumentSetupForm>),
-            ExportAllPresetsYaml,
-            OpenSaveDrumPresetDialog(Box<InstrumentSetupForm>),
-            SaveDrumKitPreset {
-                preset_name: String,
-                form: Box<InstrumentSetupForm>,
-            },
-            ImportDrumPresetsYaml(Box<InstrumentSetupForm>),
-            ExportSingleDrumPresetYaml,
-            ExportAllDrumPresetsYaml,
-            DiscardChangesSave {
-                target: DiscardTarget,
-            },
-            DiscardChangesSaveAs {
-                target: DiscardTarget,
-            },
-            DiscardChangesProceed {
-                target: DiscardTarget,
-            },
-            ApplyScoreInfo {
-                title: String,
-                subtitle: String,
-                composer: String,
-            },
-            ApplyNaturalHarmonic {
-                event_idx: usize,
-                string: u8,
-                touch: f64,
-                sounding_pitch: crate::mnx::Pitch,
-            },
-            InsertEnding {
-                start_m: usize,
-                end_m: usize,
-                times: u32,
-            },
-            RemoveEnding {
-                start_m: usize,
-            },
-            StartupNewTab,
-            StartupOpenFile,
-            ApplyTextMarking {
-                event_idx: usize,
-                marking: Option<crate::mnx::TextMarking>,
-            },
-            StartWavExport(crate::wav_export::WavExportOptions),
+#[allow(clippy::too_many_arguments)]
+fn render_instrument_setup_contents(
+    ui: &mut egui::Ui,
+    theme: &crate::gui::theme::UiThemeTokens,
+    presets_snapshot: &[crate::presets::InstrumentPreset],
+    drum_presets_snapshot: &[crate::presets::DrumKitPreset],
+    preset_status_snapshot: Option<&str>,
+    is_adding_instrument: &mut bool,
+    form: &mut InstrumentSetupForm,
+    is_percussion: &mut bool,
+    name_buf: &mut String,
+    percussion_lines: &mut Vec<crate::presets::PercussionLineConfig>,
+    can_toggle_type: bool,
+    embedded: bool,
+    body_scroll_max_h: f32,
+) -> (Option<DialogAction>, bool, bool) {
+    let InstrumentSetupForm {
+        num_strings,
+        edo,
+        step_multiplier,
+        tuning_mode,
+        tunings_text,
+        tunings_name,
+        tunings_octave,
+        show_custom_fretboard,
+        fretboard_editor,
+        is_new_tab,
+    } = form;
+
+    let mut apply_action: Option<DialogAction> = None;
+    let mut close_dialog = false;
+    let mut reset_embedded = false;
+
+    ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("Instrument Type:").strong());
+        let type_label = if *is_percussion {
+            "Drum / Percussion"
+        } else {
+            "🎸 Stringed / Fretted"
+        };
+        if can_toggle_type {
+            if ui
+                .selectable_label(!*is_percussion, "🎸 Stringed / Fretted")
+                .clicked()
+                && *is_percussion
+            {
+                *is_percussion = false;
+                if name_buf.trim() == "Drum Kit" {
+                    *name_buf = "Guitar".to_string();
+                }
+            }
+            if ui
+                .selectable_label(*is_percussion, "Drum / Percussion")
+                .clicked()
+                && !*is_percussion
+            {
+                *is_percussion = true;
+                *show_custom_fretboard = false;
+                let trimmed = name_buf.trim();
+                if trimmed.is_empty() || trimmed == "Guitar" || trimmed.starts_with("Guitar ") {
+                    *name_buf = "Drum Kit".to_string();
+                }
+                if percussion_lines.is_empty() {
+                    *percussion_lines = crate::presets::standard_6_line_kit_configs();
+                }
+            }
+        } else {
+            egui::Frame::new()
+                .fill(theme.bg_toolbar_group.to_color32())
+                .stroke(egui::Stroke::new(1.0, theme.border_subtle.to_color32()))
+                .corner_radius(egui::CornerRadius::same(4))
+                .inner_margin(egui::Margin::symmetric(8, 3))
+                .show(ui, |ui| {
+                    ui.label(
+                        egui::RichText::new(type_label)
+                            .strong()
+                            .color(theme.text_secondary.to_color32()),
+                    );
+                });
         }
+    });
+
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("Instrument Name:").strong());
+        let hint = if *is_percussion {
+            "e.g. Drum Kit, Jazz Kit, Aux Percussion..."
+        } else {
+            "e.g. Electric Guitar, Bass, 19-EDO Guitar..."
+        };
+        ui.add(
+            egui::TextEdit::singleline(name_buf)
+                .desired_width(240.0)
+                .hint_text(hint),
+        );
+    });
+
+    let snapshot_form = |num_strings: u8,
+                         edo: u8,
+                         step_multiplier: u8,
+                         tuning_mode: InstrumentTuningMode,
+                         tunings_text: &[String],
+                         tunings_name: &[String],
+                         tunings_octave: &[i32],
+                         show_custom_fretboard: bool,
+                         fretboard_editor: &crate::fretboard_editor::FretboardEditorState,
+                         is_new_tab: bool| {
+        InstrumentSetupForm {
+            num_strings,
+            edo,
+            step_multiplier,
+            tuning_mode,
+            tunings_text: tunings_text.to_vec(),
+            tunings_name: tunings_name.to_vec(),
+            tunings_octave: tunings_octave.to_vec(),
+            show_custom_fretboard,
+            fretboard_editor: fretboard_editor.clone(),
+            is_new_tab,
+        }
+    };
+
+    if *is_percussion {
+        let matched_kit_preset = drum_presets_snapshot
+            .iter()
+            .find(|p| p.lines == *percussion_lines)
+            .map(|p| p.display_label())
+            .unwrap_or_else(|| "Custom Drum Kit / Select Preset...".to_string());
+
+        ui.horizontal_wrapped(|ui| {
+            ui.label(egui::RichText::new("Kit Preset:").strong());
+            egui::ComboBox::from_id_salt("drum_kit_preset_combo")
+                .selected_text(matched_kit_preset)
+                .width(240.0)
+                .show_ui(ui, |ui| {
+                    for preset in drum_presets_snapshot {
+                        if ui
+                            .selectable_label(false, preset.display_label())
+                            .clicked()
+                        {
+                            *percussion_lines = preset.lines.clone();
+                        }
+                    }
+                });
+
+            if ui.button("Save Preset").clicked() {
+                apply_action = Some(DialogAction::OpenSaveDrumPresetDialog(Box::new(
+                    snapshot_form(
+                        *num_strings,
+                        *edo,
+                        *step_multiplier,
+                        *tuning_mode,
+                        tunings_text,
+                        tunings_name,
+                        tunings_octave,
+                        *show_custom_fretboard,
+                        fretboard_editor,
+                        *is_new_tab,
+                    ),
+                )));
+            }
+
+            ui.separator();
+            ui.label(egui::RichText::new("Lines:").strong());
+            let mut num_lines = percussion_lines.len().clamp(1, 15);
+            if ui
+                .add(egui::DragValue::new(&mut num_lines).range(1..=15))
+                .changed()
+            {
+                while percussion_lines.len() < num_lines {
+                    let next_i = (percussion_lines.len() + 1) as u8;
+                    percussion_lines.push(crate::presets::default_percussion_line_for_index(next_i));
+                }
+                percussion_lines.truncate(num_lines);
+            }
+            if ui
+                .add_enabled(percussion_lines.len() < 15, egui::Button::new("+ Add Line"))
+                .clicked()
+            {
+                let next_i = (percussion_lines.len() + 1) as u8;
+                percussion_lines.push(crate::presets::default_percussion_line_for_index(next_i));
+            }
+        });
+
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .button("Import Kit Preset(s)...")
+                .on_hover_text(
+                    "Import a single drum kit preset or a list of kit presets from a YAML file",
+                )
+                .clicked()
+            {
+                apply_action = Some(DialogAction::ImportDrumPresetsYaml(Box::new(snapshot_form(
+                    *num_strings,
+                    *edo,
+                    *step_multiplier,
+                    *tuning_mode,
+                    tunings_text,
+                    tunings_name,
+                    tunings_octave,
+                    *show_custom_fretboard,
+                    fretboard_editor,
+                    *is_new_tab,
+                ))));
+            }
+            if ui
+                .button("Export Current Kit...")
+                .on_hover_text("Export the current drum kit setup as a YAML preset file")
+                .clicked()
+            {
+                apply_action = Some(DialogAction::ExportSingleDrumPresetYaml);
+            }
+            if ui
+                .button("Export Kit Preset List...")
+                .on_hover_text("Export all saved drum kit presets to a YAML file")
+                .clicked()
+            {
+                apply_action = Some(DialogAction::ExportAllDrumPresetsYaml);
+            }
+        });
+
+        if let Some(status) = preset_status_snapshot {
+            ui.label(
+                egui::RichText::new(status)
+                    .size(11.5)
+                    .color(egui::Color32::from_rgb(120, 210, 140)),
+            );
+        }
+
+        ui.separator();
+        ui.label(
+            egui::RichText::new(
+                "Configure each staff line (top to bottom), its primary General MIDI percussion note, and Tab Letter Mappings (e.g. 'b' for Bell, 'r' for Rim):",
+            )
+            .size(11.5)
+            .weak(),
+        );
+
+        let mut line_to_remove: Option<usize> = None;
+        let mut line_to_swap: Option<(usize, usize)> = None;
+        let total_lines = percussion_lines.len();
+        let can_remove_line = total_lines > 1;
+        let scroll_h = if embedded {
+            (ui.available_height() - 42.0).max(160.0)
+        } else {
+            body_scroll_max_h
+        };
+        egui::ScrollArea::vertical()
+            .id_salt(if embedded {
+                "embedded_drum_lines_scroll"
+            } else {
+                "modal_drum_lines_scroll"
+            })
+            .max_height(scroll_h)
+            .auto_shrink([false, !embedded])
+            .show(ui, |ui| {
+                for (idx, line) in percussion_lines.iter_mut().enumerate() {
+                    egui::Frame::group(ui.style())
+                        .inner_margin(egui::Margin::same(6))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(38.0, 18.0),
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        ui.spacing_mut().item_spacing.x = 2.0;
+                                        ui.spacing_mut().button_padding = egui::vec2(2.0, 2.0);
+                                        if small_vertical_arrow_button(
+                                            ui,
+                                            true,
+                                            idx > 0,
+                                            "Move this line up",
+                                        ) {
+                                            line_to_swap = Some((idx, idx - 1));
+                                        }
+                                        if small_vertical_arrow_button(
+                                            ui,
+                                            false,
+                                            idx + 1 < total_lines,
+                                            "Move this line down",
+                                        ) {
+                                            line_to_swap = Some((idx, idx + 1));
+                                        }
+                                    },
+                                );
+
+                                egui::Frame::new()
+                                    .fill(theme.bg_highlight.to_color32())
+                                    .stroke(egui::Stroke::new(
+                                        1.0,
+                                        theme.border_subtle.to_color32(),
+                                    ))
+                                    .corner_radius(egui::CornerRadius::same(4))
+                                    .inner_margin(egui::Margin::symmetric(6, 2))
+                                    .show(ui, |ui| {
+                                        ui.label(
+                                            egui::RichText::new(format!("Line {}", idx + 1))
+                                                .strong()
+                                                .color(theme.text_primary.to_color32()),
+                                        );
+                                    });
+                                ui.label("Label:");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut line.short_name)
+                                        .desired_width(36.0)
+                                        .hint_text("HH"),
+                                )
+                                .on_hover_text(
+                                    "2-4 character label displayed at the left of the staff line",
+                                );
+
+                                ui.label("Name:");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut line.name)
+                                        .desired_width(110.0)
+                                        .hint_text("Component Name"),
+                                );
+
+                                ui.label("Main Symbol:");
+                                if ui
+                                    .selectable_label(line.default_symbol == "o", "o")
+                                    .clicked()
+                                {
+                                    line.default_symbol = "o".to_string();
+                                }
+                                if ui
+                                    .selectable_label(line.default_symbol == "x", "x")
+                                    .clicked()
+                                {
+                                    line.default_symbol = "x".to_string();
+                                }
+
+                                ui.label("GM Sound:");
+                                egui::ComboBox::from_id_salt(format!("perc_line_gm_{}", idx))
+                                    .selected_text(crate::presets::format_gm_percussion_label(
+                                        line.sound,
+                                    ))
+                                    .width(175.0)
+                                    .show_ui(ui, |ui| {
+                                        for &(note_num, note_name) in
+                                            crate::presets::GM_PERCUSSION_NOTES
+                                        {
+                                            let lbl = format!("{} - {}", note_num, note_name);
+                                            ui.selectable_value(&mut line.sound, note_num, lbl);
+                                        }
+                                    });
+
+                                ui.label("MIDI Note:");
+                                ui.add(egui::DragValue::new(&mut line.sound).range(0..=127))
+                                    .on_hover_text("Custom MIDI note number (0-127)");
+
+                                if can_remove_line
+                                    && ui
+                                        .small_button("🗑")
+                                        .on_hover_text("Remove this line")
+                                        .clicked()
+                                {
+                                    line_to_remove = Some(idx);
+                                }
+                            });
+
+                            // 4D: Align "Tab Letter Mappings:" and symbol rows under the "Line N" badge
+                            // (arrows box width 38.0 + item_spacing.x 8.0 = 46.0)
+                            ui.horizontal(|ui| {
+                                ui.add_space(46.0);
+                                ui.vertical(|ui| {
+                                    ui.label(
+                                        egui::RichText::new("Tab Letter Mappings:")
+                                            .size(11.5)
+                                            .weak(),
+                                    );
+                                    let mut sym_to_remove = None;
+                                    for (sym_i, (sym_str, sym_sound)) in
+                                        line.symbol_sounds.iter_mut().enumerate()
+                                    {
+                                        ui.horizontal(|ui| {
+                                            let prev_sym = sym_str.clone();
+                                            let resp = ui
+                                                .add(
+                                                    egui::TextEdit::singleline(sym_str)
+                                                        .desired_width(24.0),
+                                                )
+                                                .on_hover_text(
+                                                    "Single lowercase letter symbol (a-z) typed on this line (e.g. b, r, o, x, p)",
+                                                );
+                                            if resp.changed() {
+                                                *sym_str = sanitize_tab_letter_mapping_input(
+                                                    sym_str,
+                                                    &prev_sym,
+                                                );
+                                            }
+                                            ui.label("->");
+                                            egui::ComboBox::from_id_salt(format!(
+                                                "perc_sym_gm_{}_{}",
+                                                idx, sym_i
+                                            ))
+                                            .selected_text(
+                                                crate::presets::format_gm_percussion_label(
+                                                    *sym_sound,
+                                                ),
+                                            )
+                                            .width(175.0)
+                                            .show_ui(ui, |ui| {
+                                                for &(note_num, note_name) in
+                                                    crate::presets::GM_PERCUSSION_NOTES
+                                                {
+                                                    let lbl =
+                                                        format!("{} - {}", note_num, note_name);
+                                                    ui.selectable_value(sym_sound, note_num, lbl);
+                                                }
+                                            });
+                                            ui.label("MIDI Note:");
+                                            ui.add(
+                                                egui::DragValue::new(sym_sound).range(0..=127),
+                                            );
+                                            if ui
+                                                .small_button("🗑")
+                                                .on_hover_text("Remove tab letter mapping")
+                                                .clicked()
+                                            {
+                                                sym_to_remove = Some(sym_i);
+                                            }
+                                        });
+                                    }
+                                    if let Some(rem_i) = sym_to_remove {
+                                        line.symbol_sounds.remove(rem_i);
+                                    }
+
+                                    ui.horizontal(|ui| {
+                                        if ui
+                                            .small_button("+ Add Tab Letter Mapping")
+                                            .on_hover_text(
+                                                "Add a letter symbol (e.g. 'b' for Bell, 'r' for Rim, 'o' for Open) that triggers a specific MIDI note on this line",
+                                            )
+                                            .clicked()
+                                        {
+                                            let candidates =
+                                                ["b", "r", "o", "x", "p", "c", "s", "m"];
+                                            let next_sym = candidates
+                                                .iter()
+                                                .find(|&&c| {
+                                                    c != line.default_symbol
+                                                        && !line
+                                                            .symbol_sounds
+                                                            .iter()
+                                                            .any(|(s, _)| s == c)
+                                                })
+                                                .copied()
+                                                .unwrap_or("a");
+                                            let default_override_sound = match next_sym {
+                                                "b" => 53,
+                                                "r" => 37,
+                                                "o" => 46,
+                                                "p" => 44,
+                                                _ => line.sound,
+                                            };
+                                            line.symbol_sounds
+                                                .push((next_sym.to_string(), default_override_sound));
+                                        }
+                                    });
+                                });
+                            });
+                        });
+                }
+            });
+
+        if let Some((from_i, to_i)) = line_to_swap {
+            if from_i < percussion_lines.len() && to_i < percussion_lines.len() {
+                percussion_lines.swap(from_i, to_i);
+            }
+        }
+        if let Some(rem_idx) = line_to_remove {
+            percussion_lines.remove(rem_idx);
+        }
+
+        ui.separator();
+        ui.horizontal(|ui| {
+            if ui.button("Accept").clicked() {
+                apply_action = Some(DialogAction::ApplyPercussionSetup {
+                    is_new_tab: *is_new_tab,
+                });
+                if !embedded {
+                    close_dialog = true;
+                }
+            }
+            if embedded {
+                if ui.button("Reset").clicked() {
+                    reset_embedded = true;
+                }
+            } else if ui.button("Cancel").clicked() {
+                *is_adding_instrument = false;
+                close_dialog = true;
+            }
+        });
+        return (apply_action, close_dialog, reset_embedded);
+    }
+
+    // ── Preset Selector & Save Preset Row (Stringed) ────────────────────────
+    let current_probe = crate::presets::InstrumentPreset::from_dialog_state(
+        "probe",
+        *num_strings,
+        *edo,
+        *step_multiplier,
+        *tuning_mode,
+        tunings_text,
+        tunings_name,
+        tunings_octave,
+        fretboard_editor,
+    )
+    .ok();
+
+    let matched_preset_label = current_probe
+        .as_ref()
+        .and_then(|probe| {
+            presets_snapshot.iter().find(|p| {
+                p.edo == probe.edo
+                    && p.step_multiplier == probe.step_multiplier
+                    && p.tuning == probe.tuning
+                    && p.custom_frets == probe.custom_frets
+            })
+        })
+        .map(|p| p.display_label())
+        .unwrap_or_else(|| "Custom / Select Preset...".to_string());
+
+    ui.horizontal_wrapped(|ui| {
+        ui.label(egui::RichText::new("Preset:").strong());
+        egui::ComboBox::from_id_salt("instrument_preset_combo")
+            .selected_text(matched_preset_label)
+            .width(240.0)
+            .show_ui(ui, |ui| {
+                let mut last_group: Option<Option<u8>> = None;
+                for preset in presets_snapshot {
+                    let current_group = if preset.has_custom_frets() || preset.has_non_edo_tuning()
+                    {
+                        None
+                    } else {
+                        Some(preset.edo())
+                    };
+                    if last_group.is_some() && last_group != Some(current_group) {
+                        ui.separator();
+                    }
+                    last_group = Some(current_group);
+                    if ui
+                        .selectable_label(false, preset.display_label())
+                        .clicked()
+                    {
+                        preset.apply_to_dialog_state(
+                            num_strings,
+                            edo,
+                            step_multiplier,
+                            tuning_mode,
+                            tunings_text,
+                            tunings_name,
+                            tunings_octave,
+                            fretboard_editor,
+                            show_custom_fretboard,
+                        );
+                    }
+                }
+            });
+
+        if ui.button("Save Preset").clicked() {
+            apply_action = Some(DialogAction::OpenSavePresetDialog(Box::new(snapshot_form(
+                *num_strings,
+                *edo,
+                *step_multiplier,
+                *tuning_mode,
+                tunings_text,
+                tunings_name,
+                tunings_octave,
+                *show_custom_fretboard,
+                fretboard_editor,
+                *is_new_tab,
+            ))));
+        }
+    });
+
+    ui.horizontal_wrapped(|ui| {
+        if ui
+            .button("Import Preset(s)...")
+            .on_hover_text("Import a single preset or a list of presets from a YAML file")
+            .clicked()
+        {
+            apply_action = Some(DialogAction::ImportPresetsYaml(Box::new(snapshot_form(
+                *num_strings,
+                *edo,
+                *step_multiplier,
+                *tuning_mode,
+                tunings_text,
+                tunings_name,
+                tunings_octave,
+                *show_custom_fretboard,
+                fretboard_editor,
+                *is_new_tab,
+            ))));
+        }
+        if ui
+            .button("Export Current...")
+            .on_hover_text("Export the current instrument setup as a YAML preset file")
+            .clicked()
+        {
+            apply_action = Some(DialogAction::ExportSinglePresetYaml(Box::new(snapshot_form(
+                *num_strings,
+                *edo,
+                *step_multiplier,
+                *tuning_mode,
+                tunings_text,
+                tunings_name,
+                tunings_octave,
+                *show_custom_fretboard,
+                fretboard_editor,
+                *is_new_tab,
+            ))));
+        }
+        if ui
+            .button("Export Preset List...")
+            .on_hover_text("Export all saved presets (ordered by EDO) to a YAML file")
+            .clicked()
+        {
+            apply_action = Some(DialogAction::ExportAllPresetsYaml);
+        }
+    });
+
+    if let Some(status) = preset_status_snapshot {
+        ui.label(
+            egui::RichText::new(status)
+                .size(11.5)
+                .color(egui::Color32::from_rgb(120, 210, 140)),
+        );
+    }
+
+    ui.separator();
+
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Number of strings:");
+        if ui.add(egui::DragValue::new(num_strings).range(1..=15)).changed() {
+            fretboard_editor.sync_num_strings(*num_strings);
+        }
+        ui.separator();
+        ui.label(egui::RichText::new("String Tuning Mode:").strong());
+        if ui
+            .selectable_label(*tuning_mode == InstrumentTuningMode::Edo, "EDO Tuning")
+            .clicked()
+            && *tuning_mode != InstrumentTuningMode::Edo
+        {
+            *tuning_mode = InstrumentTuningMode::Edo;
+            for s in 0..15 {
+                if crate::fretboard_editor::parse_ratio_or_cents_to_cents(&tunings_text[s])
+                    .is_some()
+                {
+                    tunings_text[s] = tunings_name[s].clone();
+                }
+            }
+        }
+        if ui
+            .selectable_label(
+                *tuning_mode == InstrumentTuningMode::RatioCents,
+                "Ratio / Cents (JI)",
+            )
+            .clicked()
+            && *tuning_mode != InstrumentTuningMode::RatioCents
+        {
+            *tuning_mode = InstrumentTuningMode::RatioCents;
+            for s in 0..15 {
+                if crate::fretboard_editor::parse_ratio_or_cents_to_cents(&tunings_text[s])
+                    .is_none()
+                {
+                    tunings_name[s] = tunings_text[s].clone();
+                    tunings_text[s] = "1/1".to_string();
+                    tunings_name[s] = fretboard_editor.reference_note_step.clone();
+                }
+            }
+        }
+    });
+
+    let scroll_h = if embedded {
+        (ui.available_height() - 42.0).max(160.0)
+    } else {
+        body_scroll_max_h
+    };
+    egui::ScrollArea::vertical()
+        .id_salt(if embedded {
+            "embedded_stringed_body_scroll"
+        } else {
+            "instrument_setup_stringed_body_scroll"
+        })
+        .max_height(scroll_h)
+        .auto_shrink([false, !embedded])
+        .show(ui, |ui| {
+            if *tuning_mode == InstrumentTuningMode::Edo {
+                ui.horizontal(|ui| {
+                    ui.label("Equal Divisions of the Octave:");
+                    ui.add(egui::DragValue::new(edo).range(1..=100));
+                    ui.label("EDO steps per fret:");
+                    ui.add(egui::DragValue::new(step_multiplier).range(1..=10));
+                });
+            } else {
+                egui::Frame::new()
+                    .fill(theme.bg_highlight.to_color32())
+                    .stroke(egui::Stroke::new(1.0, theme.border_subtle.to_color32()))
+                    .corner_radius(egui::CornerRadius::same(6))
+                    .inner_margin(egui::Margin::symmetric(10, 6))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                egui::RichText::new("Reference Pitch (1/1):")
+                                    .strong()
+                                    .color(theme.text_primary.to_color32()),
+                            );
+                            ui.label("Pitch Class:");
+                            let ref_valid = crate::fretboard_editor::is_valid_ups_downs_name(
+                                &fretboard_editor.reference_note_step,
+                            );
+                            let ref_color = if ref_valid {
+                                ui.visuals().text_color()
+                            } else {
+                                egui::Color32::RED
+                            };
+                            let ref_resp = ui.add(
+                                egui::TextEdit::singleline(
+                                    &mut fretboard_editor.reference_note_step,
+                                )
+                                .text_color(ref_color)
+                                .desired_width(45.0)
+                                .hint_text("e.g. D"),
+                            );
+                            if ref_resp.changed() && ref_valid {
+                                for s in 0..15 {
+                                    if let Some((_, cents)) =
+                                        crate::fretboard_editor::parse_ratio_or_cents_to_cents(
+                                            &tunings_text[s],
+                                        )
+                                    {
+                                        tunings_name[s] =
+                                            crate::fretboard_editor::recommend_53edo_name_from_reference(
+                                                &fretboard_editor.reference_note_step,
+                                                cents,
+                                            );
+                                    }
+                                }
+                            }
+                            ui.label("Octave:");
+                            ui.add(
+                                egui::DragValue::new(&mut fretboard_editor.reference_note_octave)
+                                    .range(-2..=8),
+                            );
+                            ui.label("Frequency:");
+                            ui.add(
+                                egui::DragValue::new(&mut fretboard_editor.reference_frequency_hz)
+                                    .range(20.0..=2000.0)
+                                    .speed(0.5)
+                                    .suffix(" Hz"),
+                            );
+                        });
+                    });
+            }
+
+            let edo_val = *edo as u32;
+            let edo_scale = crate::edo::generate_edo_scale(edo_val);
+
+            ui.separator();
+            if *tuning_mode == InstrumentTuningMode::Edo {
+                egui::Grid::new("instrument_setup_edo_grid")
+                    .num_columns(4)
+                    .spacing([14.0, 6.0])
+                    .striped(true)
+                    .show(ui, |ui| {
+                        ui.label(egui::RichText::new("String Number").strong());
+                        ui.label(egui::RichText::new("EDO Step").strong());
+                        ui.label(egui::RichText::new("Note Name").strong());
+                        ui.label(egui::RichText::new("Octave").strong());
+                        ui.end_row();
+
+                        for s in 0..*num_strings as usize {
+                            ui.label(egui::RichText::new(format!("{}", s + 1)).strong());
+
+                            let tuning_calc = crate::edo::EdoTuning::new(edo_val);
+                            let mut current_step = 0;
+                            let parsed_pitch = tuning_calc
+                                .parse_pitch_string(&tunings_text[s], tunings_octave[s]);
+                            let is_valid = parsed_pitch.is_some();
+
+                            if let Some(pitch) = &parsed_pitch {
+                                current_step = tuning_calc
+                                    .pitch_to_steps(pitch)
+                                    .rem_euclid(edo_val as i32);
+                            }
+
+                            let prev_step = current_step;
+                            ui.add(egui::Slider::new(&mut current_step, 0..=(edo_val as i32 - 1)));
+                            if current_step != prev_step {
+                                tunings_text[s] = edo_scale
+                                    .iter()
+                                    .find(|(st, _, _, _)| *st == current_step)
+                                    .map(|(_, n, _, _)| n.clone())
+                                    .unwrap_or_else(|| "C".to_string());
+                                tunings_name[s] = tunings_text[s].clone();
+                            }
+
+                            let text_color = if is_valid {
+                                ui.visuals().text_color()
+                            } else {
+                                egui::Color32::RED
+                            };
+                            if ui
+                                .add(
+                                    egui::TextEdit::singleline(&mut tunings_text[s])
+                                        .text_color(text_color)
+                                        .desired_width(52.0),
+                                )
+                                .changed()
+                            {
+                                tunings_name[s] = tunings_text[s].clone();
+                            }
+                            ui.add(egui::DragValue::new(&mut tunings_octave[s]).range(-2..=9));
+                            ui.end_row();
+                        }
+                    });
+            } else {
+                egui::Grid::new("instrument_setup_ratio_grid")
+                    .num_columns(4)
+                    .spacing([14.0, 6.0])
+                    .striped(true)
+                    .show(ui, |ui| {
+                        ui.label(egui::RichText::new("String Number").strong());
+                        ui.label(egui::RichText::new("Ratio / Cents").strong());
+                        ui.label(egui::RichText::new("Note Name").strong());
+                        ui.label(egui::RichText::new("Octave").strong());
+                        ui.end_row();
+
+                        for s in 0..*num_strings as usize {
+                            ui.label(egui::RichText::new(format!("{}", s + 1)).strong());
+
+                            let parsed_rc = crate::fretboard_editor::parse_ratio_or_cents_to_cents(
+                                &tunings_text[s],
+                            );
+                            let rc_valid = parsed_rc.is_some();
+                            let rc_color = if rc_valid {
+                                ui.visuals().text_color()
+                            } else {
+                                egui::Color32::RED
+                            };
+                            let rc_resp = ui.add(
+                                egui::TextEdit::singleline(&mut tunings_text[s])
+                                    .text_color(rc_color)
+                                    .desired_width(84.0)
+                                    .hint_text("e.g. 4/3 or 498.0"),
+                            );
+                            if rc_resp.changed() {
+                                if let Some((_, cents)) =
+                                    crate::fretboard_editor::parse_ratio_or_cents_to_cents(
+                                        &tunings_text[s],
+                                    )
+                                {
+                                    tunings_name[s] =
+                                        crate::fretboard_editor::recommend_53edo_name_from_reference(
+                                            &fretboard_editor.reference_note_step,
+                                            cents,
+                                        );
+                                }
+                            }
+
+                            let name_valid =
+                                crate::fretboard_editor::is_valid_ups_downs_name(&tunings_name[s]);
+                            let name_color = if name_valid {
+                                ui.visuals().text_color()
+                            } else {
+                                egui::Color32::RED
+                            };
+                            ui.add(
+                                egui::TextEdit::singleline(&mut tunings_name[s])
+                                    .text_color(name_color)
+                                    .desired_width(52.0)
+                                    .hint_text("e.g. G"),
+                            );
+
+                            ui.add(egui::DragValue::new(&mut tunings_octave[s]).range(-2..=9));
+                            ui.end_row();
+                        }
+                    });
+            }
+
+            if *show_custom_fretboard {
+                ui.separator();
+                ui.heading("Add Custom Frets / Fretlets");
+                fretboard_editor.sync_num_strings(*num_strings);
+                fretboard_editor.ui(ui);
+            }
+        });
+
+    ui.separator();
+    ui.horizontal_wrapped(|ui| {
+        if ui.button("Accept").clicked() {
+            apply_action = Some(DialogAction::ApplyInstrumentSetup(Box::new(snapshot_form(
+                *num_strings,
+                *edo,
+                *step_multiplier,
+                *tuning_mode,
+                tunings_text,
+                tunings_name,
+                tunings_octave,
+                *show_custom_fretboard,
+                fretboard_editor,
+                *is_new_tab,
+            ))));
+            if !embedded {
+                close_dialog = true;
+            }
+        }
+        let toggle_label = if *show_custom_fretboard {
+            "Hide Custom Fretboard Editor    "
+        } else {
+            "Custom Fretboard Editor    "
+        };
+        let resp = ui.button(toggle_label).on_hover_text(
+            "Pop out / collapse the visual editor for custom fretlets, Just Intonation ratios, cents, or EDO steps",
+        );
+        paint_directional_triangle(ui, &resp, *show_custom_fretboard);
+        if resp.clicked() {
+            *show_custom_fretboard = !*show_custom_fretboard;
+            fretboard_editor.sync_num_strings(*num_strings);
+        }
+        if *show_custom_fretboard
+            && !fretboard_editor.frets.is_empty()
+            && ui
+                .button("Revert to Standard EDO Frets")
+                .on_hover_text("Clear custom frets and return to standard EDO fret spacing")
+                .clicked()
+        {
+            fretboard_editor.frets.clear();
+            fretboard_editor.selected_fret_idx = None;
+            fretboard_editor.editing_badge = None;
+        }
+        if embedded {
+            if ui.button("Reset").clicked() {
+                reset_embedded = true;
+            }
+        } else if ui.button("Cancel").clicked() {
+            *is_adding_instrument = false;
+            close_dialog = true;
+        }
+    });
+
+    (apply_action, close_dialog, reset_embedded)
+}
+
+impl MnxEditorApp {
+    pub(crate) fn render_embedded_instrument_setup(
+        &mut self,
+        ui: &mut egui::Ui,
+        body_height: f32,
+    ) {
+        self.sync_embedded_setup_if_needed(false);
+        let Some(mut form) = self.setup_embedded_form.take() else {
+            return;
+        };
+        let theme = self.theme.tokens.clone();
+        let presets_snapshot = self.instrument_presets.clone();
+        let drum_presets_snapshot = self.drum_kit_presets.clone();
+        let preset_status_snapshot = self.preset_status_msg.clone();
+
+        let mut is_adding_dummy = false;
+        let mut is_perc = self.setup_embedded_is_percussion;
+        let mut name_buf = self.setup_embedded_name_buf.clone();
+        let mut perc_lines = self.setup_embedded_percussion_lines.clone();
+        let body_scroll_max_h = (body_height - 230.0).max(200.0);
+
+        let (action_opt, _close_ignored, reset_embedded) = render_instrument_setup_contents(
+            ui,
+            &theme,
+            &presets_snapshot,
+            &drum_presets_snapshot,
+            preset_status_snapshot.as_deref(),
+            &mut is_adding_dummy,
+            &mut form,
+            &mut is_perc,
+            &mut name_buf,
+            &mut perc_lines,
+            false,
+            true,
+            body_scroll_max_h,
+        );
+
+        self.setup_embedded_is_percussion = is_perc;
+        self.setup_embedded_name_buf = name_buf;
+        self.setup_embedded_percussion_lines = perc_lines;
+        self.setup_embedded_form = Some(form);
+
+        if reset_embedded {
+            self.sync_embedded_setup_if_needed(true);
+            return;
+        }
+
+        if let Some(action) = action_opt {
+            self.instrument_setup_name_buf = self.setup_embedded_name_buf.clone();
+            self.instrument_setup_is_percussion = self.setup_embedded_is_percussion;
+            self.instrument_setup_percussion_lines = self.setup_embedded_percussion_lines.clone();
+            match &action {
+                DialogAction::OpenSavePresetDialog(_)
+                | DialogAction::ImportPresetsYaml(_)
+                | DialogAction::OpenSaveDrumPresetDialog(_)
+                | DialogAction::ImportDrumPresetsYaml(_) => {
+                    self.preset_dialog_return_to_embedded = true;
+                }
+                _ => {}
+            }
+            self.execute_dialog_action(action);
+        }
+    }
+
+    pub(crate) fn render_dialogs(&mut self, ctx: &egui::Context) {
 
         let mut close_dialog = false;
         let mut apply_action = None;
         let mut lyric_action: Option<(usize, usize, String, Option<String>, Option<bool>)> = None;
         let mut lyric_advance: Option<(usize, usize, bool)> = None;
-        let presets_snapshot = self.instrument_presets.clone();
-        let drum_presets_snapshot = self.drum_kit_presets.clone();
-        let preset_status_snapshot = self.preset_status_msg.clone();
 
         match &mut self.active_dialog {
             ActiveDialog::None => {}
@@ -613,6 +1633,167 @@ impl MnxEditorApp {
                         });
                     });
             }
+            ActiveDialog::PageSetup {
+                page_size,
+                orientation,
+                margin_top,
+                margin_bottom,
+                margin_left,
+                margin_right,
+                use_mm,
+            } => {
+                let mut window_open = true;
+                egui::Window::new("Page Setup")
+                    .open(&mut window_open)
+                    .collapsible(false)
+                    .resizable(false)
+                    .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                    .show(ctx, |ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+
+                        egui::Grid::new("page_setup_options_grid")
+                            .num_columns(2)
+                            .spacing([12.0, 8.0])
+                            .show(ui, |ui| {
+                                ui.label(egui::RichText::new("Page Size:").strong());
+                                ui.horizontal(|ui| {
+                                    if ui
+                                        .selectable_label(
+                                            !page_size.eq_ignore_ascii_case("a4"),
+                                            "Letter (8.5 × 11 in)",
+                                        )
+                                        .clicked()
+                                    {
+                                        *page_size = "letter".to_string();
+                                    }
+                                    if ui
+                                        .selectable_label(
+                                            page_size.eq_ignore_ascii_case("a4"),
+                                            "A4 (210 × 297 mm)",
+                                        )
+                                        .clicked()
+                                    {
+                                        *page_size = "a4".to_string();
+                                    }
+                                });
+                                ui.end_row();
+
+                                ui.label(egui::RichText::new("Orientation:").strong());
+                                ui.horizontal(|ui| {
+                                    if ui
+                                        .selectable_label(
+                                            !orientation.eq_ignore_ascii_case("landscape"),
+                                            "Portrait",
+                                        )
+                                        .clicked()
+                                    {
+                                        *orientation = "portrait".to_string();
+                                    }
+                                    if ui
+                                        .selectable_label(
+                                            orientation.eq_ignore_ascii_case("landscape"),
+                                            "Landscape",
+                                        )
+                                        .clicked()
+                                    {
+                                        *orientation = "landscape".to_string();
+                                    }
+                                });
+                                ui.end_row();
+
+                                ui.label(egui::RichText::new("Margin Units:").strong());
+                                ui.horizontal(|ui| {
+                                    if ui.selectable_label(!*use_mm, "Inches (in)").clicked() {
+                                        *use_mm = false;
+                                    }
+                                    if ui.selectable_label(*use_mm, "Millimeters (mm)").clicked() {
+                                        *use_mm = true;
+                                    }
+                                });
+                                ui.end_row();
+                            });
+
+                        ui.separator();
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("Margins").strong());
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.small_button("Reset Defaults").clicked() {
+                                    let def = crate::mnx::PageMargins::default();
+                                    *margin_top = def.top;
+                                    *margin_bottom = def.bottom;
+                                    *margin_left = def.left;
+                                    *margin_right = def.right;
+                                }
+                            });
+                        });
+
+                        let margin_drag = |ui: &mut egui::Ui, val_px: &mut f32, in_mm: bool| {
+                            let factor = if in_mm { 25.4_f32 / 96.0_f32 } else { 1.0_f32 / 96.0_f32 };
+                            let mut disp = (*val_px * factor) as f64;
+                            let (min_u, max_u, speed, suffix, decimals) = if in_mm {
+                                (4.0_f64, 76.2_f64, 0.4_f64, " mm", 1usize)
+                            } else {
+                                (0.15_f64, 3.0_f64, 0.015_f64, " in", 2usize)
+                            };
+                            if ui
+                                .add(
+                                    egui::DragValue::new(&mut disp)
+                                        .range(min_u..=max_u)
+                                        .speed(speed)
+                                        .fixed_decimals(decimals)
+                                        .suffix(suffix),
+                                )
+                                .changed()
+                            {
+                                *val_px = (disp as f32 / factor).clamp(14.4, 288.0);
+                            }
+                        };
+
+                        egui::Grid::new("page_setup_margins_grid")
+                            .num_columns(4)
+                            .spacing([10.0, 6.0])
+                            .show(ui, |ui| {
+                                ui.label("Top:");
+                                margin_drag(ui, margin_top, *use_mm);
+                                ui.label("Bottom:");
+                                margin_drag(ui, margin_bottom, *use_mm);
+                                ui.end_row();
+
+                                ui.label("Left:");
+                                margin_drag(ui, margin_left, *use_mm);
+                                ui.label("Right:");
+                                margin_drag(ui, margin_right, *use_mm);
+                                ui.end_row();
+                            });
+
+                        ui.separator();
+                        ui.horizontal(|ui| {
+                            if ui.button("Accept").clicked()
+                                || ui.input(|i| i.key_pressed(egui::Key::Enter))
+                            {
+                                apply_action = Some(DialogAction::ApplyPageSetup {
+                                    page_size: page_size.clone(),
+                                    orientation: orientation.clone(),
+                                    margins: crate::mnx::PageMargins {
+                                        top: *margin_top,
+                                        bottom: *margin_bottom,
+                                        left: *margin_left,
+                                        right: *margin_right,
+                                    },
+                                });
+                                close_dialog = true;
+                            }
+                            if ui.button("Cancel").clicked()
+                                || ui.input(|i| i.key_pressed(egui::Key::Escape))
+                            {
+                                close_dialog = true;
+                            }
+                        });
+                    });
+                if !window_open {
+                    close_dialog = true;
+                }
+            }
             ActiveDialog::InsertTimeSignature {
                 count,
                 unit,
@@ -812,28 +1993,19 @@ impl MnxEditorApp {
                     });
             }
             ActiveDialog::InstrumentSetup(form) => {
-                let InstrumentSetupForm {
-                    num_strings,
-                    edo,
-                    step_multiplier,
-                    tuning_mode,
-                    tunings_text,
-                    tunings_name,
-                    tunings_octave,
-                    show_custom_fretboard,
-                    fretboard_editor,
-                    is_new_tab,
-                } = &mut **form;
                 let theme = self.theme.tokens.clone();
-                let can_toggle_type = *is_new_tab || self.is_adding_instrument_in_dialog;
+                let presets_snapshot = self.instrument_presets.clone();
+                let drum_presets_snapshot = self.drum_kit_presets.clone();
+                let preset_status_snapshot = self.preset_status_msg.clone();
+                let can_toggle_type = form.is_new_tab || self.is_adding_instrument_in_dialog;
                 let max_win_h = (ctx.content_rect().height() - 32.0).max(360.0);
                 let win_title = if self.is_adding_instrument_in_dialog {
-                    if *show_custom_fretboard {
+                    if form.show_custom_fretboard {
                         "Add Instrument & Custom Fretboard Editor"
                     } else {
                         "Add Instrument"
                     }
-                } else if *show_custom_fretboard {
+                } else if form.show_custom_fretboard {
                     "Instrument Setup & Custom Fretboard Editor"
                 } else {
                     "Instrument Setup"
@@ -841,8 +2013,8 @@ impl MnxEditorApp {
                 let mut window_open = true;
                 let mut win = egui::Window::new(win_title)
                     .collapsible(false)
-                    .resizable(*show_custom_fretboard || self.instrument_setup_is_percussion)
-                    .default_width(if *show_custom_fretboard {
+                    .resizable(form.show_custom_fretboard || self.instrument_setup_is_percussion)
+                    .default_width(if form.show_custom_fretboard {
                         900.0
                     } else if self.instrument_setup_is_percussion {
                         720.0
@@ -851,965 +2023,33 @@ impl MnxEditorApp {
                     })
                     .max_height(max_win_h)
                     .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0));
-                if !*is_new_tab {
+                if !form.is_new_tab {
                     win = win.open(&mut window_open);
                 }
                 win.show(ctx, |ui| {
-                        ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
-
-                        ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new("Instrument Type:").strong());
-                            let type_label = if self.instrument_setup_is_percussion {
-                                "Drum / Percussion"
-                            } else {
-                                "🎸 Stringed / Fretted"
-                            };
-                            if can_toggle_type {
-                                if ui
-                                    .selectable_label(
-                                        !self.instrument_setup_is_percussion,
-                                        "🎸 Stringed / Fretted",
-                                    )
-                                    .clicked()
-                                    && self.instrument_setup_is_percussion
-                                {
-                                    self.instrument_setup_is_percussion = false;
-                                    if self.instrument_setup_name_buf.trim() == "Drum Kit" {
-                                        self.instrument_setup_name_buf = "Guitar".to_string();
-                                    }
-                                }
-                                if ui
-                                    .selectable_label(
-                                        self.instrument_setup_is_percussion,
-                                        "Drum / Percussion",
-                                    )
-                                    .clicked()
-                                    && !self.instrument_setup_is_percussion
-                                {
-                                    self.instrument_setup_is_percussion = true;
-                                    *show_custom_fretboard = false;
-                                    let trimmed = self.instrument_setup_name_buf.trim();
-                                    if trimmed.is_empty()
-                                        || trimmed == "Guitar"
-                                        || trimmed.starts_with("Guitar ")
-                                    {
-                                        self.instrument_setup_name_buf = "Drum Kit".to_string();
-                                    }
-                                    if self.instrument_setup_percussion_lines.is_empty() {
-                                        self.instrument_setup_percussion_lines =
-                                            crate::presets::standard_6_line_kit_configs();
-                                    }
-                                }
-                            } else {
-                                egui::Frame::new()
-                                    .fill(theme.bg_toolbar_group.to_color32())
-                                    .stroke(egui::Stroke::new(
-                                        1.0,
-                                        theme.border_subtle.to_color32(),
-                                    ))
-                                    .corner_radius(egui::CornerRadius::same(4))
-                                    .inner_margin(egui::Margin::symmetric(8, 3))
-                                    .show(ui, |ui| {
-                                        ui.label(
-                                            egui::RichText::new(type_label)
-                                                .strong()
-                                                .color(theme.text_secondary.to_color32()),
-                                        );
-                                    });
-                            }
-                        });
-
-                        ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new("Instrument Name:").strong());
-                            let hint = if self.instrument_setup_is_percussion {
-                                "e.g. Drum Kit, Jazz Kit, Aux Percussion..."
-                            } else {
-                                "e.g. Electric Guitar, Bass, 19-EDO Guitar..."
-                            };
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.instrument_setup_name_buf)
-                                    .desired_width(240.0)
-                                    .hint_text(hint),
-                            );
-                        });
-
-                        if self.instrument_setup_is_percussion {
-                            let matched_kit_preset = drum_presets_snapshot
-                                .iter()
-                                .find(|p| p.lines == self.instrument_setup_percussion_lines)
-                                .map(|p| p.display_label())
-                                .unwrap_or_else(|| "Custom Drum Kit / Select Preset...".to_string());
-
-                            ui.horizontal(|ui| {
-                                ui.label(egui::RichText::new("Kit Preset:").strong());
-                                egui::ComboBox::from_id_salt("drum_kit_preset_combo")
-                                    .selected_text(matched_kit_preset)
-                                    .width(260.0)
-                                    .show_ui(ui, |ui| {
-                                        for preset in &drum_presets_snapshot {
-                                            if ui
-                                                .selectable_label(false, preset.display_label())
-                                                .clicked()
-                                            {
-                                                self.instrument_setup_percussion_lines =
-                                                    preset.lines.clone();
-                                            }
-                                        }
-                                    });
-
-                                if ui.button("Save Preset").clicked() {
-                                    apply_action = Some(DialogAction::OpenSaveDrumPresetDialog(
-                                        Box::new(InstrumentSetupForm {
-                                            num_strings: *num_strings,
-                                            edo: *edo,
-                                            step_multiplier: *step_multiplier,
-                                            tuning_mode: *tuning_mode,
-                                            tunings_text: tunings_text.clone(),
-                                            tunings_name: tunings_name.clone(),
-                                            tunings_octave: tunings_octave.clone(),
-                                            show_custom_fretboard: *show_custom_fretboard,
-                                            fretboard_editor: fretboard_editor.clone(),
-                                            is_new_tab: *is_new_tab,
-                                        }),
-                                    ));
-                                }
-
-                                ui.separator();
-                                ui.label(egui::RichText::new("Lines:").strong());
-                                let mut num_lines =
-                                    self.instrument_setup_percussion_lines.len().clamp(1, 15);
-                                if ui
-                                    .add(egui::DragValue::new(&mut num_lines).range(1..=15))
-                                    .changed()
-                                {
-                                    while self.instrument_setup_percussion_lines.len() < num_lines {
-                                        let next_i = (self.instrument_setup_percussion_lines.len() + 1) as u8;
-                                        self.instrument_setup_percussion_lines.push(
-                                            crate::presets::default_percussion_line_for_index(
-                                                next_i,
-                                            ),
-                                        );
-                                    }
-                                    self.instrument_setup_percussion_lines.truncate(num_lines);
-                                }
-                                if ui
-                                    .add_enabled(
-                                        self.instrument_setup_percussion_lines.len() < 15,
-                                        egui::Button::new("+ Add Line"),
-                                    )
-                                    .clicked()
-                                {
-                                    let next_i = (self.instrument_setup_percussion_lines.len() + 1) as u8;
-                                    self.instrument_setup_percussion_lines.push(
-                                        crate::presets::default_percussion_line_for_index(next_i),
-                                    );
-                                }
-                            });
-
-                            ui.horizontal(|ui| {
-                                if ui
-                                    .button("Import Kit Preset(s)...")
-                                    .on_hover_text("Import a single drum kit preset or a list of kit presets from a YAML file")
-                                    .clicked()
-                                {
-                                    apply_action = Some(DialogAction::ImportDrumPresetsYaml(
-                                        Box::new(InstrumentSetupForm {
-                                            num_strings: *num_strings,
-                                            edo: *edo,
-                                            step_multiplier: *step_multiplier,
-                                            tuning_mode: *tuning_mode,
-                                            tunings_text: tunings_text.clone(),
-                                            tunings_name: tunings_name.clone(),
-                                            tunings_octave: tunings_octave.clone(),
-                                            show_custom_fretboard: *show_custom_fretboard,
-                                            fretboard_editor: fretboard_editor.clone(),
-                                            is_new_tab: *is_new_tab,
-                                        }),
-                                    ));
-                                }
-                                if ui
-                                    .button("Export Current Kit...")
-                                    .on_hover_text("Export the current drum kit setup as a YAML preset file")
-                                    .clicked()
-                                {
-                                    apply_action = Some(DialogAction::ExportSingleDrumPresetYaml);
-                                }
-                                if ui
-                                    .button("Export Kit Preset List...")
-                                    .on_hover_text("Export all saved drum kit presets to a YAML file")
-                                    .clicked()
-                                {
-                                    apply_action = Some(DialogAction::ExportAllDrumPresetsYaml);
-                                }
-                            });
-
-                            if let Some(status) = &preset_status_snapshot {
-                                ui.label(
-                                    egui::RichText::new(status)
-                                        .size(11.5)
-                                        .color(egui::Color32::from_rgb(120, 210, 140)),
-                                );
-                            }
-
-                            ui.separator();
-                            ui.label(
-                                egui::RichText::new(
-                                    "Configure each staff line (top to bottom), its primary General MIDI percussion note, and Tab Letter Mappings (e.g. 'b' for Bell, 'r' for Rim):",
-                                )
-                                .size(11.5)
-                                .weak(),
-                            );
-
-                            let mut line_to_remove: Option<usize> = None;
-                            let mut line_to_swap: Option<(usize, usize)> = None;
-                            let total_lines = self.instrument_setup_percussion_lines.len();
-                            let can_remove_line = total_lines > 1;
-                            egui::ScrollArea::vertical()
-                                .max_height((max_win_h - 240.0).clamp(160.0, 360.0))
-                                .show(ui, |ui| {
-                                    for (idx, line) in self
-                                        .instrument_setup_percussion_lines
-                                        .iter_mut()
-                                        .enumerate()
-                                    {
-                                        egui::Frame::group(ui.style())
-                                            .inner_margin(egui::Margin::same(6))
-                                            .show(ui, |ui| {
-                                                ui.horizontal(|ui| {
-                                                    ui.horizontal(|ui| {
-                                                        ui.spacing_mut().item_spacing.x = 2.0;
-                                                        ui.spacing_mut().button_padding =
-                                                            egui::vec2(2.0, 2.0);
-                                                        if small_vertical_arrow_button(
-                                                            ui,
-                                                            true,
-                                                            idx > 0,
-                                                            "Move this line up",
-                                                        ) {
-                                                            line_to_swap = Some((idx, idx - 1));
-                                                        }
-                                                        if small_vertical_arrow_button(
-                                                            ui,
-                                                            false,
-                                                            idx + 1 < total_lines,
-                                                            "Move this line down",
-                                                        ) {
-                                                            line_to_swap = Some((idx, idx + 1));
-                                                        }
-                                                    });
-
-                                                    egui::Frame::new()
-                                                        .fill(theme.bg_highlight.to_color32())
-                                                        .stroke(egui::Stroke::new(
-                                                            1.0,
-                                                            theme.border_subtle.to_color32(),
-                                                        ))
-                                                        .corner_radius(egui::CornerRadius::same(4))
-                                                        .inner_margin(egui::Margin::symmetric(6, 2))
-                                                        .show(ui, |ui| {
-                                                            ui.label(
-                                                                egui::RichText::new(format!(
-                                                                    "Line {}",
-                                                                    idx + 1
-                                                                ))
-                                                                .strong()
-                                                                .color(theme.text_primary.to_color32()),
-                                                            );
-                                                        });
-                                                    ui.label("Label:");
-                                                    ui.add(
-                                                        egui::TextEdit::singleline(
-                                                            &mut line.short_name,
-                                                        )
-                                                        .desired_width(36.0)
-                                                        .hint_text("HH"),
-                                                    )
-                                                    .on_hover_text(
-                                                        "2-4 character label displayed at the left of the staff line",
-                                                    );
-
-                                                    ui.label("Name:");
-                                                    ui.add(
-                                                        egui::TextEdit::singleline(&mut line.name)
-                                                            .desired_width(110.0)
-                                                            .hint_text("Component Name"),
-                                                    );
-
-                                                    ui.label("Main Symbol:");
-                                                    if ui
-                                                        .selectable_label(
-                                                            line.default_symbol == "o",
-                                                            "o",
-                                                        )
-                                                        .clicked()
-                                                    {
-                                                        line.default_symbol = "o".to_string();
-                                                    }
-                                                    if ui
-                                                        .selectable_label(
-                                                            line.default_symbol == "x",
-                                                            "x",
-                                                        )
-                                                        .clicked()
-                                                    {
-                                                        line.default_symbol = "x".to_string();
-                                                    }
-
-                                                    ui.label("GM Sound:");
-                                                    egui::ComboBox::from_id_salt(format!(
-                                                        "perc_line_gm_{}",
-                                                        idx
-                                                    ))
-                                                    .selected_text(
-                                                        crate::presets::format_gm_percussion_label(
-                                                            line.sound,
-                                                        ),
-                                                    )
-                                                    .width(175.0)
-                                                    .show_ui(ui, |ui| {
-                                                        for &(note_num, note_name) in
-                                                            crate::presets::GM_PERCUSSION_NOTES
-                                                        {
-                                                            let lbl = format!(
-                                                                "{} - {}",
-                                                                note_num, note_name
-                                                            );
-                                                            ui.selectable_value(
-                                                                &mut line.sound,
-                                                                note_num,
-                                                                lbl,
-                                                            );
-                                                        }
-                                                    });
-
-                                                    ui.label("MIDI Note:");
-                                                    ui.add(
-                                                        egui::DragValue::new(&mut line.sound)
-                                                            .range(0..=127),
-                                                    )
-                                                    .on_hover_text(
-                                                        "Custom MIDI note number (0-127)",
-                                                    );
-
-                                                    if can_remove_line
-                                                        && ui
-                                                            .small_button("🗑")
-                                                            .on_hover_text("Remove this line")
-                                                            .clicked()
-                                                    {
-                                                        line_to_remove = Some(idx);
-                                                    }
-                                                });
-
-                                                // Tab Letter Mappings (each on its own row, with "+ Add Tab Letter Mapping" at the bottom)
-                                                ui.label(
-                                                    egui::RichText::new("Tab Letter Mappings:")
-                                                        .size(11.5)
-                                                        .weak(),
-                                                );
-                                                let mut sym_to_remove = None;
-                                                for (sym_i, (sym_str, sym_sound)) in
-                                                    line.symbol_sounds.iter_mut().enumerate()
-                                                {
-                                                    ui.horizontal(|ui| {
-                                                        ui.add_space(16.0);
-                                                        let prev_sym = sym_str.clone();
-                                                        let resp = ui
-                                                            .add(
-                                                                egui::TextEdit::singleline(sym_str)
-                                                                    .desired_width(24.0),
-                                                            )
-                                                            .on_hover_text(
-                                                                "Single lowercase letter symbol (a-z) typed on this line (e.g. b, r, o, x, p)",
-                                                            );
-                                                        if resp.changed() {
-                                                            *sym_str =
-                                                                sanitize_tab_letter_mapping_input(
-                                                                    sym_str,
-                                                                    &prev_sym,
-                                                                );
-                                                        }
-                                                        ui.label("->");
-                                                        egui::ComboBox::from_id_salt(format!(
-                                                            "perc_sym_gm_{}_{}",
-                                                            idx, sym_i
-                                                        ))
-                                                        .selected_text(
-                                                            crate::presets::format_gm_percussion_label(
-                                                                *sym_sound,
-                                                            ),
-                                                        )
-                                                        .width(175.0)
-                                                        .show_ui(ui, |ui| {
-                                                            for &(note_num, note_name) in
-                                                                crate::presets::GM_PERCUSSION_NOTES
-                                                            {
-                                                                let lbl = format!(
-                                                                    "{} - {}",
-                                                                    note_num, note_name
-                                                                );
-                                                                ui.selectable_value(
-                                                                    sym_sound,
-                                                                    note_num,
-                                                                    lbl,
-                                                                );
-                                                            }
-                                                        });
-                                                        ui.label("MIDI Note:");
-                                                        ui.add(
-                                                            egui::DragValue::new(sym_sound)
-                                                                .range(0..=127),
-                                                        );
-                                                        if ui
-                                                            .small_button("🗑")
-                                                            .on_hover_text(
-                                                                "Remove tab letter mapping",
-                                                            )
-                                                            .clicked()
-                                                        {
-                                                            sym_to_remove = Some(sym_i);
-                                                        }
-                                                    });
-                                                }
-                                                if let Some(rem_i) = sym_to_remove {
-                                                    line.symbol_sounds.remove(rem_i);
-                                                }
-
-                                                ui.horizontal(|ui| {
-                                                    ui.add_space(16.0);
-                                                    if ui
-                                                        .small_button("+ Add Tab Letter Mapping")
-                                                        .on_hover_text(
-                                                            "Add a letter symbol (e.g. 'b' for Bell, 'r' for Rim, 'o' for Open) that triggers a specific MIDI note on this line",
-                                                        )
-                                                        .clicked()
-                                                    {
-                                                        let candidates =
-                                                            ["b", "r", "o", "x", "p", "c", "s", "m"];
-                                                        let next_sym = candidates
-                                                            .iter()
-                                                            .find(|&&c| {
-                                                                c != line.default_symbol
-                                                                    && !line
-                                                                        .symbol_sounds
-                                                                        .iter()
-                                                                        .any(|(s, _)| s == c)
-                                                            })
-                                                            .copied()
-                                                            .unwrap_or("a");
-                                                        let default_override_sound = match next_sym
-                                                        {
-                                                            "b" => 53, // Ride Bell
-                                                            "r" => 37, // Side Stick / Rim
-                                                            "o" => 46, // Open Hi-Hat
-                                                            "p" => 44, // Pedal Hi-Hat
-                                                            _ => line.sound,
-                                                        };
-                                                        line.symbol_sounds.push((
-                                                            next_sym.to_string(),
-                                                            default_override_sound,
-                                                        ));
-                                                    }
-                                                });
-                                            });
-                                    }
-                                });
-
-                            if let Some((from_i, to_i)) = line_to_swap {
-                                if from_i < self.instrument_setup_percussion_lines.len()
-                                    && to_i < self.instrument_setup_percussion_lines.len()
-                                {
-                                    self.instrument_setup_percussion_lines.swap(from_i, to_i);
-                                }
-                            }
-                            if let Some(rem_idx) = line_to_remove {
-                                self.instrument_setup_percussion_lines.remove(rem_idx);
-                            }
-
-                            ui.separator();
-                            ui.horizontal(|ui| {
-                                if ui.button("Accept").clicked() {
-                                    apply_action = Some(DialogAction::ApplyPercussionSetup {
-                                        is_new_tab: *is_new_tab,
-                                    });
-                                    close_dialog = true;
-                                }
-                                if ui.button("Cancel").clicked() {
-                                    self.is_adding_instrument_in_dialog = false;
-                                    close_dialog = true;
-                                }
-                            });
-                            return;
-                        }
-
-                        // ── Preset Selector & Save as Preset Row ─────────────────────
-                        let current_probe = crate::presets::InstrumentPreset::from_dialog_state(
-                            "probe",
-                            *num_strings,
-                            *edo,
-                            *step_multiplier,
-                            *tuning_mode,
-                            tunings_text,
-                            tunings_name,
-                            tunings_octave,
-                            fretboard_editor,
-                        )
-                        .ok();
-
-                        let matched_preset_label = current_probe
-                            .as_ref()
-                            .and_then(|probe| {
-                                presets_snapshot.iter().find(|p| {
-                                    p.edo == probe.edo
-                                        && p.step_multiplier == probe.step_multiplier
-                                        && p.tuning == probe.tuning
-                                        && p.custom_frets == probe.custom_frets
-                                })
-                            })
-                            .map(|p| p.display_label())
-                            .unwrap_or_else(|| "Custom / Select Preset...".to_string());
-
-                        ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new("Preset:").strong());
-                            egui::ComboBox::from_id_salt("instrument_preset_combo")
-                                .selected_text(matched_preset_label)
-                                .width(240.0)
-                                .show_ui(ui, |ui| {
-                                    let mut last_group: Option<Option<u8>> = None;
-                                    for preset in &presets_snapshot {
-                                        let current_group = if preset.has_custom_frets() || preset.has_non_edo_tuning() {
-                                            None
-                                        } else {
-                                            Some(preset.edo())
-                                        };
-                                        if last_group.is_some() && last_group != Some(current_group) {
-                                            ui.separator();
-                                        }
-                                        last_group = Some(current_group);
-                                        if ui
-                                            .selectable_label(false, preset.display_label())
-                                            .clicked()
-                                        {
-                                            preset.apply_to_dialog_state(
-                                                num_strings,
-                                                edo,
-                                                step_multiplier,
-                                                tuning_mode,
-                                                tunings_text,
-                                                tunings_name,
-                                                tunings_octave,
-                                                fretboard_editor,
-                                                show_custom_fretboard,
-                                            );
-                                        }
-                                    }
-                                });
-
-                            if ui.button("Save Preset").clicked() {
-                                apply_action = Some(DialogAction::OpenSavePresetDialog(Box::new(
-                                    InstrumentSetupForm {
-                                        num_strings: *num_strings,
-                                        edo: *edo,
-                                        step_multiplier: *step_multiplier,
-                                        tuning_mode: *tuning_mode,
-                                        tunings_text: tunings_text.clone(),
-                                        tunings_name: tunings_name.clone(),
-                                        tunings_octave: tunings_octave.clone(),
-                                        show_custom_fretboard: *show_custom_fretboard,
-                                        fretboard_editor: fretboard_editor.clone(),
-                                        is_new_tab: *is_new_tab,
-                                    },
-                                )));
-                            }
-                        });
-
-                        ui.horizontal(|ui| {
-                            if ui
-                                .button("Import Preset(s)...")
-                                .on_hover_text("Import a single preset or a list of presets from a YAML file")
-                                .clicked()
-                            {
-                                apply_action = Some(DialogAction::ImportPresetsYaml(Box::new(
-                                    InstrumentSetupForm {
-                                        num_strings: *num_strings,
-                                        edo: *edo,
-                                        step_multiplier: *step_multiplier,
-                                        tuning_mode: *tuning_mode,
-                                        tunings_text: tunings_text.clone(),
-                                        tunings_name: tunings_name.clone(),
-                                        tunings_octave: tunings_octave.clone(),
-                                        show_custom_fretboard: *show_custom_fretboard,
-                                        fretboard_editor: fretboard_editor.clone(),
-                                        is_new_tab: *is_new_tab,
-                                    },
-                                )));
-                            }
-                            if ui
-                                .button("Export Current...")
-                                .on_hover_text("Export the current instrument setup as a YAML preset file")
-                                .clicked()
-                            {
-                                apply_action =
-                                    Some(DialogAction::ExportSinglePresetYaml(Box::new(
-                                        InstrumentSetupForm {
-                                            num_strings: *num_strings,
-                                            edo: *edo,
-                                            step_multiplier: *step_multiplier,
-                                            tuning_mode: *tuning_mode,
-                                            tunings_text: tunings_text.clone(),
-                                            tunings_name: tunings_name.clone(),
-                                            tunings_octave: tunings_octave.clone(),
-                                            show_custom_fretboard: *show_custom_fretboard,
-                                            fretboard_editor: fretboard_editor.clone(),
-                                            is_new_tab: *is_new_tab,
-                                        },
-                                    )));
-                            }
-                            if ui
-                                .button("Export Preset List...")
-                                .on_hover_text("Export all saved presets (ordered by EDO) to a YAML file")
-                                .clicked()
-                            {
-                                apply_action = Some(DialogAction::ExportAllPresetsYaml);
-                            }
-                        });
-
-                        if let Some(status) = &preset_status_snapshot {
-                            ui.label(
-                                egui::RichText::new(status)
-                                    .size(11.5)
-                                    .color(egui::Color32::from_rgb(120, 210, 140)),
-                            );
-                        }
-
-                        ui.separator();
-
-                        ui.horizontal(|ui| {
-                            ui.label("Number of strings:");
-                            if ui.add(egui::DragValue::new(num_strings).range(1..=15)).changed() {
-                                fretboard_editor.sync_num_strings(*num_strings);
-                            }
-                            ui.separator();
-                            ui.label(egui::RichText::new("String Tuning Mode:").strong());
-                            if ui
-                                .selectable_label(
-                                    *tuning_mode == InstrumentTuningMode::Edo,
-                                    "EDO Tuning",
-                                )
-                                .clicked()
-                                && *tuning_mode != InstrumentTuningMode::Edo
-                            {
-                                *tuning_mode = InstrumentTuningMode::Edo;
-                                for s in 0..15 {
-                                    if crate::fretboard_editor::parse_ratio_or_cents_to_cents(
-                                        &tunings_text[s],
-                                    )
-                                    .is_some()
-                                    {
-                                        tunings_text[s] = tunings_name[s].clone();
-                                    }
-                                }
-                            }
-                            if ui
-                                .selectable_label(
-                                    *tuning_mode == InstrumentTuningMode::RatioCents,
-                                    "Ratio / Cents (JI)",
-                                )
-                                .clicked()
-                                && *tuning_mode != InstrumentTuningMode::RatioCents
-                            {
-                                *tuning_mode = InstrumentTuningMode::RatioCents;
-                                for s in 0..15 {
-                                    if crate::fretboard_editor::parse_ratio_or_cents_to_cents(
-                                        &tunings_text[s],
-                                    )
-                                    .is_none()
-                                    {
-                                        tunings_name[s] = tunings_text[s].clone();
-                                        tunings_text[s] = "1/1".to_string();
-                                        tunings_name[s] =
-                                            fretboard_editor.reference_note_step.clone();
-                                    }
-                                }
-                            }
-                        });
-
-                        let body_max_h = (max_win_h - 190.0).max(180.0);
-                        egui::ScrollArea::vertical()
-                            .id_salt("instrument_setup_stringed_body_scroll")
-                            .max_height(body_max_h)
-                            .auto_shrink([false, true])
-                            .show(ui, |ui| {
-                                if *tuning_mode == InstrumentTuningMode::Edo {
-                                    ui.horizontal(|ui| {
-                                        ui.label("Equal Divisions of the Octave:");
-                                        ui.add(egui::DragValue::new(edo).range(1..=100));
-                                        ui.label("EDO steps per fret:");
-                                        ui.add(egui::DragValue::new(step_multiplier).range(1..=10));
-                                    });
-                                } else {
-                                    egui::Frame::new()
-                                        .fill(theme.bg_highlight.to_color32())
-                                        .stroke(egui::Stroke::new(
-                                            1.0,
-                                            theme.border_subtle.to_color32(),
-                                        ))
-                                        .corner_radius(egui::CornerRadius::same(6))
-                                        .inner_margin(egui::Margin::symmetric(10, 6))
-                                        .show(ui, |ui| {
-                                            ui.set_min_width(ui.available_width());
-                                            ui.horizontal(|ui| {
-                                                ui.label(
-                                                    egui::RichText::new("Reference Pitch (1/1):")
-                                                        .strong()
-                                                        .color(theme.text_primary.to_color32()),
-                                                );
-                                                ui.label("Pitch Class:");
-                                                let ref_valid = crate::fretboard_editor::is_valid_ups_downs_name(
-                                                    &fretboard_editor.reference_note_step,
-                                                );
-                                                let ref_color = if ref_valid {
-                                                    ui.visuals().text_color()
-                                                } else {
-                                                    egui::Color32::RED
-                                                };
-                                                let ref_resp = ui.add(
-                                                    egui::TextEdit::singleline(
-                                                        &mut fretboard_editor.reference_note_step,
-                                                    )
-                                                    .text_color(ref_color)
-                                                    .desired_width(45.0)
-                                                    .hint_text("e.g. D"),
-                                                );
-                                                if ref_resp.changed() && ref_valid {
-                                                    for s in 0..15 {
-                                                        if let Some((_, cents)) =
-                                                            crate::fretboard_editor::parse_ratio_or_cents_to_cents(
-                                                                &tunings_text[s],
-                                                            )
-                                                        {
-                                                            tunings_name[s] = crate::fretboard_editor::recommend_53edo_name_from_reference(
-                                                                &fretboard_editor.reference_note_step,
-                                                                cents,
-                                                            );
-                                                        }
-                                                    }
-                                                }
-                                                ui.label("Octave:");
-                                                ui.add(
-                                                    egui::DragValue::new(
-                                                        &mut fretboard_editor.reference_note_octave,
-                                                    )
-                                                    .range(-2..=8),
-                                                );
-                                                ui.label("Frequency:");
-                                                ui.add(
-                                                    egui::DragValue::new(
-                                                        &mut fretboard_editor.reference_frequency_hz,
-                                                    )
-                                                    .range(20.0..=2000.0)
-                                                    .speed(0.5)
-                                                    .suffix(" Hz"),
-                                                );
-                                            });
-                                        });
-                                }
-
-                                let edo_val = *edo as u32;
-                                let edo_scale = crate::edo::generate_edo_scale(edo_val);
-
-                                ui.separator();
-                                if *tuning_mode == InstrumentTuningMode::Edo {
-                                    egui::Grid::new("instrument_setup_edo_grid")
-                                        .num_columns(4)
-                                        .spacing([14.0, 6.0])
-                                        .striped(true)
-                                        .show(ui, |ui| {
-                                            ui.label(egui::RichText::new("String Number").strong());
-                                            ui.label(egui::RichText::new("EDO Step").strong());
-                                            ui.label(egui::RichText::new("Note Name").strong());
-                                            ui.label(egui::RichText::new("Octave").strong());
-                                            ui.end_row();
-
-                                            for s in 0..*num_strings as usize {
-                                                ui.label(egui::RichText::new(format!("{}", s + 1)).strong());
-
-                                                let tuning_calc = crate::edo::EdoTuning::new(edo_val);
-                                                let mut current_step = 0;
-                                                let parsed_pitch = tuning_calc
-                                                    .parse_pitch_string(&tunings_text[s], tunings_octave[s]);
-                                                let is_valid = parsed_pitch.is_some();
-
-                                                if let Some(pitch) = &parsed_pitch {
-                                                    current_step = tuning_calc
-                                                        .pitch_to_steps(pitch)
-                                                        .rem_euclid(edo_val as i32);
-                                                }
-
-                                                let prev_step = current_step;
-                                                ui.add(
-                                                    egui::Slider::new(&mut current_step, 0..=(edo_val as i32 - 1)),
-                                                );
-                                                if current_step != prev_step {
-                                                    tunings_text[s] = edo_scale
-                                                        .iter()
-                                                        .find(|(st, _, _, _)| *st == current_step)
-                                                        .map(|(_, n, _, _)| n.clone())
-                                                        .unwrap_or_else(|| "C".to_string());
-                                                    tunings_name[s] = tunings_text[s].clone();
-                                                }
-
-                                                let text_color = if is_valid {
-                                                    ui.visuals().text_color()
-                                                } else {
-                                                    egui::Color32::RED
-                                                };
-                                                if ui
-                                                    .add(
-                                                        egui::TextEdit::singleline(&mut tunings_text[s])
-                                                            .text_color(text_color)
-                                                            .desired_width(52.0),
-                                                    )
-                                                    .changed()
-                                                {
-                                                    tunings_name[s] = tunings_text[s].clone();
-                                                }
-                                                ui.add(
-                                                    egui::DragValue::new(&mut tunings_octave[s])
-                                                        .range(-2..=9),
-                                                );
-                                                ui.end_row();
-                                            }
-                                        });
-                                } else {
-                                    egui::Grid::new("instrument_setup_ratio_grid")
-                                        .num_columns(4)
-                                        .spacing([14.0, 6.0])
-                                        .striped(true)
-                                        .show(ui, |ui| {
-                                            ui.label(egui::RichText::new("String Number").strong());
-                                            ui.label(egui::RichText::new("Ratio / Cents").strong());
-                                            ui.label(egui::RichText::new("Note Name").strong());
-                                            ui.label(egui::RichText::new("Octave").strong());
-                                            ui.end_row();
-
-                                            for s in 0..*num_strings as usize {
-                                                ui.label(egui::RichText::new(format!("{}", s + 1)).strong());
-
-                                                let parsed_rc =
-                                                    crate::fretboard_editor::parse_ratio_or_cents_to_cents(
-                                                        &tunings_text[s],
-                                                    );
-                                                let rc_valid = parsed_rc.is_some();
-                                                let rc_color = if rc_valid {
-                                                    ui.visuals().text_color()
-                                                } else {
-                                                    egui::Color32::RED
-                                                };
-                                                let rc_resp = ui.add(
-                                                    egui::TextEdit::singleline(&mut tunings_text[s])
-                                                        .text_color(rc_color)
-                                                        .desired_width(84.0)
-                                                        .hint_text("e.g. 4/3 or 498.0"),
-                                                );
-                                                if rc_resp.changed() {
-                                                    if let Some((_, cents)) =
-                                                        crate::fretboard_editor::parse_ratio_or_cents_to_cents(
-                                                            &tunings_text[s],
-                                                        )
-                                                    {
-                                                        tunings_name[s] = crate::fretboard_editor::recommend_53edo_name_from_reference(
-                                                            &fretboard_editor.reference_note_step,
-                                                            cents,
-                                                        );
-                                                    }
-                                                }
-
-                                                let name_valid =
-                                                    crate::fretboard_editor::is_valid_ups_downs_name(
-                                                        &tunings_name[s],
-                                                    );
-                                                let name_color = if name_valid {
-                                                    ui.visuals().text_color()
-                                                } else {
-                                                    egui::Color32::RED
-                                                };
-                                                ui.add(
-                                                    egui::TextEdit::singleline(&mut tunings_name[s])
-                                                        .text_color(name_color)
-                                                        .desired_width(52.0)
-                                                        .hint_text("e.g. G"),
-                                                );
-
-                                                ui.add(
-                                                    egui::DragValue::new(&mut tunings_octave[s])
-                                                        .range(-2..=9),
-                                                );
-                                                ui.end_row();
-                                            }
-                                        });
-                                }
-
-                                if *show_custom_fretboard {
-                                    ui.separator();
-                                    ui.heading("Add Custom Frets / Fretlets");
-                                    fretboard_editor.sync_num_strings(*num_strings);
-                                    fretboard_editor.ui(ui);
-                                }
-                            });
-
-                        ui.separator();
-                        ui.horizontal(|ui| {
-                            if ui.button("Accept").clicked() {
-                                apply_action = Some(DialogAction::ApplyInstrumentSetup(Box::new(
-                                    InstrumentSetupForm {
-                                        num_strings: *num_strings,
-                                        edo: *edo,
-                                        step_multiplier: *step_multiplier,
-                                        tuning_mode: *tuning_mode,
-                                        tunings_text: tunings_text.clone(),
-                                        tunings_name: tunings_name.clone(),
-                                        tunings_octave: tunings_octave.clone(),
-                                        show_custom_fretboard: *show_custom_fretboard,
-                                        fretboard_editor: fretboard_editor.clone(),
-                                        is_new_tab: *is_new_tab,
-                                    },
-                                )));
-                                close_dialog = true;
-                            }
-                            let toggle_label = if *show_custom_fretboard {
-                                "Hide Custom Fretboard Editor    "
-                            } else {
-                                "Custom Fretboard Editor    "
-                            };
-                            let resp = ui.button(toggle_label).on_hover_text(
-                                "Pop out / collapse the visual editor for custom fretlets, Just Intonation ratios, cents, or EDO steps",
-                            );
-                            paint_directional_triangle(ui, &resp, *show_custom_fretboard);
-                            if resp.clicked() {
-                                *show_custom_fretboard = !*show_custom_fretboard;
-                                fretboard_editor.sync_num_strings(*num_strings);
-                            }
-                            if *show_custom_fretboard
-                                && !fretboard_editor.frets.is_empty()
-                                && ui
-                                    .button("Revert to Standard EDO Frets")
-                                    .on_hover_text(
-                                        "Clear custom frets and return to standard EDO fret spacing",
-                                    )
-                                    .clicked()
-                            {
-                                fretboard_editor.frets.clear();
-                                fretboard_editor.selected_fret_idx = None;
-                                fretboard_editor.editing_badge = None;
-                            }
-                            if ui.button("Cancel").clicked() {
-                                self.is_adding_instrument_in_dialog = false;
-                                close_dialog = true;
-                            }
-                        });
-                    });
-                if !*is_new_tab && !window_open {
+                    let (act, close, _) = render_instrument_setup_contents(
+                        ui,
+                        &theme,
+                        &presets_snapshot,
+                        &drum_presets_snapshot,
+                        preset_status_snapshot.as_deref(),
+                        &mut self.is_adding_instrument_in_dialog,
+                        form,
+                        &mut self.instrument_setup_is_percussion,
+                        &mut self.instrument_setup_name_buf,
+                        &mut self.instrument_setup_percussion_lines,
+                        can_toggle_type,
+                        false,
+                        (max_win_h - 140.0).max(200.0),
+                    );
+                    if let Some(a) = act {
+                        apply_action = Some(a);
+                    }
+                    if close {
+                        close_dialog = true;
+                    }
+                });
+                if !form.is_new_tab && !window_open {
                     self.is_adding_instrument_in_dialog = false;
                     close_dialog = true;
                 }
@@ -2580,8 +2820,55 @@ impl MnxEditorApp {
         }
 
         if let Some(action) = apply_action {
-            match action {
+            self.execute_dialog_action(action);
+        }
 
+        if let Some(task) = &self.wav_export_task {
+            let frac = (task
+                .progress_permille
+                .load(std::sync::atomic::Ordering::Relaxed) as f32)
+                / 1000.0;
+            let file_label = task
+                .target_path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("score.wav")
+                .to_string();
+            let cancel_flag = std::sync::Arc::clone(&task.cancel_flag);
+            let is_cancelling = cancel_flag.load(std::sync::atomic::Ordering::Relaxed);
+
+            egui::Window::new("Exporting WAV Audio")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                .default_width(320.0)
+                .show(ctx, |ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+                    ui.label(format!("Rendering {}...", file_label));
+                    ui.add(
+                        egui::ProgressBar::new(frac.clamp(0.0, 1.0))
+                            .show_percentage()
+                            .animate(true),
+                    );
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(!is_cancelling, egui::Button::new("Cancel"))
+                            .clicked()
+                        {
+                            cancel_flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                        }
+                        if is_cancelling {
+                            ui.label("Cancelling...");
+                        }
+                    });
+                });
+        }
+
+        self.render_synth_lab_window(ctx);
+    }
+
+    fn execute_dialog_action(&mut self, action: DialogAction) {
+        match action {
                 DialogAction::InsertTempoChange { event_idx, end_bpm, dur_beats, bend_str, existing_target_id } => {
                     self.action_insert_tempo_change(event_idx, end_bpm, dur_beats, &bend_str, existing_target_id);
                 }
@@ -2939,7 +3226,13 @@ impl MnxEditorApp {
                             );
                             self.preset_status_msg =
                                 Some(format!("Saved preset: {}", saved_label));
-                            self.active_dialog = ActiveDialog::InstrumentSetup(form);
+                            if self.preset_dialog_return_to_embedded {
+                                self.setup_embedded_form = Some(*form);
+                                self.active_dialog = ActiveDialog::None;
+                                self.preset_dialog_return_to_embedded = false;
+                            } else {
+                                self.active_dialog = ActiveDialog::InstrumentSetup(form);
+                            }
                         }
                         Err(err) => {
                             self.active_dialog = ActiveDialog::SaveInstrumentPreset {
@@ -2951,7 +3244,13 @@ impl MnxEditorApp {
                     }
                 }
                 DialogAction::ReturnToInstrumentSetup(form) => {
-                    self.active_dialog = ActiveDialog::InstrumentSetup(form);
+                    if self.preset_dialog_return_to_embedded {
+                        self.setup_embedded_form = Some(*form);
+                        self.active_dialog = ActiveDialog::None;
+                        self.preset_dialog_return_to_embedded = false;
+                    } else {
+                        self.active_dialog = ActiveDialog::InstrumentSetup(form);
+                    }
                 }
                 DialogAction::ImportPresetsYaml(mut form) => {
                     if let Some(path) = rfd::FileDialog::new()
@@ -2992,7 +3291,13 @@ impl MnxEditorApp {
                             }
                         }
                     }
-                    self.active_dialog = ActiveDialog::InstrumentSetup(form);
+                    if self.preset_dialog_return_to_embedded {
+                        self.setup_embedded_form = Some(*form);
+                        self.active_dialog = ActiveDialog::None;
+                        self.preset_dialog_return_to_embedded = false;
+                    } else {
+                        self.active_dialog = ActiveDialog::InstrumentSetup(form);
+                    }
                 }
                 DialogAction::ExportSinglePresetYaml(form) => {
                     let matched_name =
@@ -3101,7 +3406,13 @@ impl MnxEditorApp {
                         );
                         self.preset_status_msg =
                             Some(format!("Saved kit preset: {}", saved_label));
-                        self.active_dialog = ActiveDialog::InstrumentSetup(form);
+                        if self.preset_dialog_return_to_embedded {
+                            self.setup_embedded_form = Some(*form);
+                            self.active_dialog = ActiveDialog::None;
+                            self.preset_dialog_return_to_embedded = false;
+                        } else {
+                            self.active_dialog = ActiveDialog::InstrumentSetup(form);
+                        }
                     }
                 }
                 DialogAction::ImportDrumPresetsYaml(form) => {
@@ -3146,7 +3457,15 @@ impl MnxEditorApp {
                             }
                         }
                     }
-                    self.active_dialog = ActiveDialog::InstrumentSetup(form);
+                    if self.preset_dialog_return_to_embedded {
+                        self.setup_embedded_percussion_lines =
+                            self.instrument_setup_percussion_lines.clone();
+                        self.setup_embedded_form = Some(*form);
+                        self.active_dialog = ActiveDialog::None;
+                        self.preset_dialog_return_to_embedded = false;
+                    } else {
+                        self.active_dialog = ActiveDialog::InstrumentSetup(form);
+                    }
                 }
                 DialogAction::ExportSingleDrumPresetYaml => {
                     let matched_name = self
@@ -3245,6 +3564,13 @@ impl MnxEditorApp {
                         doc.global.composer = if composer.trim().is_empty() { None } else { Some(composer.trim().to_string()) };
                         Some(())
                     });
+                }
+                DialogAction::ApplyPageSetup {
+                    page_size,
+                    orientation,
+                    margins,
+                } => {
+                    self.action_apply_page_setup(page_size, orientation, margins);
                 }
                 DialogAction::ApplyNaturalHarmonic {
                     event_idx,
@@ -3368,51 +3694,7 @@ impl MnxEditorApp {
                 DialogAction::StartWavExport(opts) => {
                     self.start_wav_export_with_options(opts);
                 }
-            }
         }
-
-        if let Some(task) = &self.wav_export_task {
-            let frac = (task
-                .progress_permille
-                .load(std::sync::atomic::Ordering::Relaxed) as f32)
-                / 1000.0;
-            let file_label = task
-                .target_path
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("score.wav")
-                .to_string();
-            let cancel_flag = std::sync::Arc::clone(&task.cancel_flag);
-            let is_cancelling = cancel_flag.load(std::sync::atomic::Ordering::Relaxed);
-
-            egui::Window::new("Exporting WAV Audio")
-                .collapsible(false)
-                .resizable(false)
-                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-                .default_width(320.0)
-                .show(ctx, |ui| {
-                    ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
-                    ui.label(format!("Rendering {}...", file_label));
-                    ui.add(
-                        egui::ProgressBar::new(frac.clamp(0.0, 1.0))
-                            .show_percentage()
-                            .animate(true),
-                    );
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add_enabled(!is_cancelling, egui::Button::new("Cancel"))
-                            .clicked()
-                        {
-                            cancel_flag.store(true, std::sync::atomic::Ordering::Relaxed);
-                        }
-                        if is_cancelling {
-                            ui.label("Cancelling...");
-                        }
-                    });
-                });
-        }
-
-        self.render_synth_lab_window(ctx);
     }
 
     pub(crate) fn render_synth_lab_window(&mut self, ctx: &egui::Context) {

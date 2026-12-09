@@ -146,6 +146,12 @@ pub struct MnxEditorApp {
     pub(crate) instrument_setup_percussion_lines: Vec<crate::presets::PercussionLineConfig>, // Per-line config in InstrumentSetup
     pub(crate) instrument_setup_new_sym_bufs: Vec<String>, // Temp text buffers for adding custom symbol overrides
     pub(crate) is_adding_instrument_in_dialog: bool, // True when InstrumentSetup is adding a new part
+    pub(crate) setup_embedded_part_idx: Option<usize>,
+    pub(crate) setup_embedded_form: Option<InstrumentSetupForm>,
+    pub(crate) setup_embedded_is_percussion: bool,
+    pub(crate) setup_embedded_name_buf: String,
+    pub(crate) setup_embedded_percussion_lines: Vec<crate::presets::PercussionLineConfig>,
+    pub(crate) preset_dialog_return_to_embedded: bool,
     pub(crate) show_string_channels_popup: bool, // Toggle state for String Channels dropdown panel
     pub(crate) show_grid_controllers_popup: bool, // Toggle state for Grid Controllers dropdown panel
     pub(crate) undo_stack: std::collections::VecDeque<UndoSnapshot>,
@@ -347,6 +353,15 @@ pub enum ActiveDialog {
         title: String,
         subtitle: String,
         composer: String,
+    },
+    PageSetup {
+        page_size: String,
+        orientation: String,
+        margin_top: f32,
+        margin_bottom: f32,
+        margin_left: f32,
+        margin_right: f32,
+        use_mm: bool,
     },
     InsertTempoChange {
         event_idx: usize,
@@ -570,6 +585,12 @@ impl MnxEditorApp {
             instrument_setup_percussion_lines: crate::presets::standard_6_line_kit_configs(),
             instrument_setup_new_sym_bufs: vec![String::new(); 15],
             is_adding_instrument_in_dialog: false,
+            setup_embedded_part_idx: None,
+            setup_embedded_form: None,
+            setup_embedded_is_percussion: false,
+            setup_embedded_name_buf: String::from("Guitar"),
+            setup_embedded_percussion_lines: crate::presets::standard_6_line_kit_configs(),
+            preset_dialog_return_to_embedded: false,
             show_string_channels_popup: false,
             show_grid_controllers_popup: false,
             undo_stack: std::collections::VecDeque::new(),
@@ -2431,6 +2452,7 @@ impl MnxEditorApp {
         self.synth_lab.preset = target_preset.clone();
         self.synth_lab.profile = target_preset.body_params.profile_base;
         self.live_play_dirty = true;
+        self.setup_embedded_form = None;
         if (self.show_yaml_panel || cfg!(test)) && !self.yaml_dirty {
             self.refresh_cached_event_ranges();
         }
@@ -2942,21 +2964,27 @@ impl MnxEditorApp {
         }
     }
 
-    pub fn open_instrument_setup_dialog(&mut self, show_custom_fretboard: bool) {
-        self.is_adding_instrument_in_dialog = false;
-        let part_idx = self.selected_part_idx;
+    pub(crate) fn build_instrument_setup_state_for_part(
+        &self,
+        part_idx: usize,
+        show_custom_fretboard: bool,
+    ) -> (
+        String,
+        bool,
+        Vec<crate::presets::PercussionLineConfig>,
+        InstrumentSetupForm,
+    ) {
         let doc = self.parsed_mnx.as_ref();
         let part = doc.and_then(|d| d.parts.get(part_idx).or_else(|| d.parts.first()));
-        self.instrument_setup_name_buf = part
+        let name_buf = part
             .map(|p| p.display_name(part_idx))
             .unwrap_or_else(|| "Guitar".to_string());
-        self.instrument_setup_is_percussion = part.map(|p| p.is_percussion()).unwrap_or(false);
-        self.instrument_setup_percussion_lines = part
+        let is_percussion = part.map(|p| p.is_percussion()).unwrap_or(false);
+        let percussion_lines = part
             .and_then(|p| p.kit.as_ref())
             .map(crate::presets::kit_to_line_configs)
             .filter(|v| !v.is_empty())
             .unwrap_or_else(crate::presets::standard_6_line_kit_configs);
-        self.instrument_setup_new_sym_bufs = vec![String::new(); 15];
         let num_strings = part.map(|p| p.num_strings()).unwrap_or(6) as u8;
         let edo = part.map(|p| p.edo()).unwrap_or(12) as u8;
         let step_multiplier = part.map(|p| p.step_multiplier()).unwrap_or(1) as u8;
@@ -3028,7 +3056,7 @@ impl MnxEditorApp {
             }
         }
 
-        self.active_dialog = ActiveDialog::InstrumentSetup(Box::new(InstrumentSetupForm {
+        let form = InstrumentSetupForm {
             num_strings,
             edo,
             step_multiplier,
@@ -3039,11 +3067,57 @@ impl MnxEditorApp {
             show_custom_fretboard,
             fretboard_editor,
             is_new_tab: false,
-        }));
+        };
+        (name_buf, is_percussion, percussion_lines, form)
+    }
+
+    pub(crate) fn sync_embedded_setup_if_needed(&mut self, force: bool) {
+        let p_idx = self.selected_part_idx;
+        let part_perc = self
+            .parsed_mnx
+            .as_ref()
+            .and_then(|d| d.parts.get(p_idx).or_else(|| d.parts.first()))
+            .map(|p| p.is_percussion())
+            .unwrap_or(false);
+        let same_part = self.setup_embedded_part_idx == Some(p_idx);
+        let needs_rebuild = force
+            || self.setup_embedded_form.is_none()
+            || !same_part
+            || self.setup_embedded_is_percussion != part_perc;
+
+        if needs_rebuild {
+            let preserve_fb = same_part
+                && self
+                    .setup_embedded_form
+                    .as_ref()
+                    .is_some_and(|f| f.show_custom_fretboard);
+            let (name_buf, is_perc, lines, form) =
+                self.build_instrument_setup_state_for_part(p_idx, preserve_fb);
+            self.setup_embedded_part_idx = Some(p_idx);
+            self.setup_embedded_name_buf = name_buf;
+            self.setup_embedded_is_percussion = is_perc;
+            self.setup_embedded_percussion_lines = lines;
+            self.setup_embedded_form = Some(form);
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn open_instrument_setup_dialog(&mut self, show_custom_fretboard: bool) {
+        self.is_adding_instrument_in_dialog = false;
+        self.preset_dialog_return_to_embedded = false;
+        let part_idx = self.selected_part_idx;
+        let (name_buf, is_perc, lines, form) =
+            self.build_instrument_setup_state_for_part(part_idx, show_custom_fretboard);
+        self.instrument_setup_name_buf = name_buf;
+        self.instrument_setup_is_percussion = is_perc;
+        self.instrument_setup_percussion_lines = lines;
+        self.instrument_setup_new_sym_bufs = vec![String::new(); 15];
+        self.active_dialog = ActiveDialog::InstrumentSetup(Box::new(form));
     }
 
     pub fn open_add_instrument_dialog(&mut self) {
         self.is_adding_instrument_in_dialog = true;
+        self.preset_dialog_return_to_embedded = false;
         let next_num = self
             .parsed_mnx
             .as_ref()

@@ -8776,5 +8776,230 @@ parts:
         });
         out.textures_delta.clear();
     }
+
+    #[test]
+    fn test_page_setup_margins_and_landscape_pdf() {
+        let ctx = egui::Context::default();
+        crate::setup_custom_fonts(&ctx);
+
+        let mut app = MnxEditorApp::default();
+        let custom_margins = crate::mnx::PageMargins {
+            top: 36.0,
+            bottom: 48.0,
+            left: 72.0,
+            right: 60.0,
+        };
+        app.action_apply_page_setup(
+            "a4".to_string(),
+            "landscape".to_string(),
+            custom_margins.clone(),
+        );
+
+        let doc = app.parsed_mnx.as_ref().expect("parsed doc").clone();
+        let layout_cfg = doc.layout.as_ref().expect("score layout");
+        assert_eq!(layout_cfg.page_size, "a4");
+        assert_eq!(layout_cfg.orientation, "landscape");
+        assert_eq!(layout_cfg.margins, custom_margins);
+        assert!(
+            app.yaml_text.contains("orientation: landscape")
+                || app.yaml_text.contains("orientation: \"landscape\"")
+        );
+
+        // Verify compute_score_layout_for_parts uses landscape A4 dimensions (~1123 x 794)
+        let pages = crate::layout::compute_score_layout_for_parts(&doc, 30.0, &[0]);
+        assert!(!pages.is_empty());
+        assert!(pages[0].width > pages[0].height);
+        assert!((pages[0].width - 1123.0).abs() < 0.5);
+        assert!((pages[0].height - 794.0).abs() < 0.5);
+        assert!((pages[0].margins.left - 72.0).abs() < 0.1);
+        assert!((pages[0].margins.right - 60.0).abs() < 0.1);
+
+        // Verify PDF export renders valid bytes using page dimensions
+        let pdf_bytes = crate::pdf_export::generate_score_pdf_bytes_for_parts(&doc, &pages, &[0])
+            .expect("pdf export");
+        assert!(pdf_bytes.starts_with(b"%PDF-"));
+
+        // Verify open_page_setup_dialog populates ActiveDialog::PageSetup & renders cleanly
+        app.open_page_setup_dialog();
+        match &app.active_dialog {
+            ActiveDialog::PageSetup {
+                page_size,
+                orientation,
+                margin_left,
+                use_mm,
+                ..
+            } => {
+                assert_eq!(page_size, "a4");
+                assert_eq!(orientation, "landscape");
+                assert!((*margin_left - 72.0).abs() < 0.1);
+                assert!(*use_mm);
+            }
+            _ => panic!("Expected PageSetup dialog"),
+        }
+
+        let raw_input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw_input, |ui| {
+            app.render_dialogs(ui.ctx());
+        });
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn test_setup_workspace_embedded_instrument_setup_and_palette() {
+        let ctx = egui::Context::default();
+        crate::setup_custom_fonts(&ctx);
+        egui_extras::install_image_loaders(&ctx);
+
+        let mut app = MnxEditorApp::default();
+        let perc_lines = crate::presets::standard_6_line_kit_configs();
+        app.add_new_percussion_part("Drums".to_string(), perc_lines);
+        app.process_and_render();
+
+        // Test Setup workspace for pitched part 0 and percussion part 1
+        app.view_mode = ViewMode::Setup;
+        for part_idx in [0usize, 1usize] {
+            app.select_part(part_idx);
+            let raw_input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1360.0, 860.0),
+                )),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw_input, |ui| {
+                let ranges = std::sync::Arc::clone(&app.cached_event_ranges);
+                let total = app.active_part_event_count();
+                app.render_top_panel(ui, &ranges, total);
+                app.render_central_panel(ui);
+            });
+            out.textures_delta.clear();
+            assert_eq!(app.setup_embedded_part_idx, Some(part_idx));
+            assert!(app.setup_embedded_form.is_some());
+            assert_eq!(app.setup_embedded_is_percussion, part_idx == 1);
+        }
+
+        // Test Left Notation Palette (reordered 3-column Modifiers/Technique/Barlines) in Write & Engrave
+        app.select_part(0);
+        app.show_notation_palette = true;
+        for mode in [ViewMode::Continuous, ViewMode::Layout] {
+            app.view_mode = mode;
+            let raw_input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1360.0, 860.0),
+                )),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw_input, |ui| {
+                app.render_left_notation_palette(ui);
+                app.render_central_panel(ui);
+            });
+            out.textures_delta.clear();
+        }
+    }
+
+    #[test]
+    fn test_setup_workspace_gear_and_keyboard_icons_clickable() {
+        let ctx = egui::Context::default();
+        crate::setup_custom_fonts(&ctx);
+        egui_extras::install_image_loaders(&ctx);
+
+        let mut app = MnxEditorApp::default();
+        let perc_lines = crate::presets::standard_6_line_kit_configs();
+        app.add_new_percussion_part("Drums".to_string(), perc_lines);
+        app.process_and_render();
+
+        app.view_mode = ViewMode::Setup;
+        app.select_part(0);
+        app.synth_lab.open = false;
+        app.show_yaml_panel = false;
+
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1360.0, 860.0));
+        let run_frame = |app: &mut MnxEditorApp, events: Vec<egui::Event>| {
+            let raw_input = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw_input, |ui| {
+                app.render_central_panel(ui);
+            });
+            out.textures_delta.clear();
+        };
+
+        // Initial frame to lay out rows and register widget rects
+        run_frame(&mut app, vec![]);
+
+        let gear1_rect = ctx
+            .read_response(egui::Id::new(("setup_part_gear", 1usize)))
+            .expect("gear button for part 1 should be laid out")
+            .rect;
+        let gear1_pos = gear1_rect.center();
+
+        run_frame(&mut app, vec![egui::Event::PointerMoved(gear1_pos)]);
+        run_frame(
+            &mut app,
+            vec![egui::Event::PointerButton {
+                pos: gear1_pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        run_frame(
+            &mut app,
+            vec![egui::Event::PointerButton {
+                pos: gear1_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+
+        assert!(app.synth_lab.open, "Clicking gear icon should open Synth Lab");
+        assert_eq!(app.synth_lab.target_part_idx, 1);
+        assert_eq!(app.selected_part_idx, 1);
+
+        // Now click the keyboard icon on part 0
+        let midi0_rect = ctx
+            .read_response(egui::Id::new(("setup_part_midi", 0usize)))
+            .expect("keyboard button for part 0 should be laid out")
+            .rect;
+        let midi0_pos = midi0_rect.center();
+
+        run_frame(&mut app, vec![egui::Event::PointerMoved(midi0_pos)]);
+        run_frame(
+            &mut app,
+            vec![egui::Event::PointerButton {
+                pos: midi0_pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        run_frame(
+            &mut app,
+            vec![egui::Event::PointerButton {
+                pos: midi0_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+
+        assert!(
+            app.show_yaml_panel,
+            "Clicking keyboard icon should open the right Inspector drawer"
+        );
+        assert_eq!(app.inspector_tab, InspectorTab::Midi);
+        assert_eq!(app.string_channel_dialog_part_idx, 0);
+        assert_eq!(app.selected_part_idx, 0);
+    }
 }
 

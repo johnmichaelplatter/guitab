@@ -45,13 +45,11 @@ pub fn generate_score_pdf_bytes_for_parts(
     }
 
     let first_page = &pages[0];
-    let (page_w_mm, page_h_mm) = if first_page.width > 800.0 && first_page.height > 1100.0 {
-        // A4: 210 x 297 mm
-        (Mm(210.0), Mm(297.0))
-    } else {
-        // US Letter: 8.5 x 11 in = 215.9 x 279.4 mm
-        (Mm(215.9), Mm(279.4))
-    };
+    let mm_per_px = 25.4_f32 / 96.0_f32;
+    let (page_w_mm, page_h_mm) = (
+        Mm(first_page.width * mm_per_px),
+        Mm(first_page.height * mm_per_px),
+    );
 
     let first_part_idx = active_parts.first().copied().unwrap_or(0);
     let title = doc

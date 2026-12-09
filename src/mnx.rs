@@ -673,6 +673,12 @@ impl std::ops::DerefMut for MnxDocument {
 fn default_page_size() -> String {
     "letter".to_string()
 }
+fn default_page_orientation() -> String {
+    "portrait".to_string()
+}
+fn is_portrait_orientation(s: &String) -> bool {
+    s.eq_ignore_ascii_case("portrait") || s.is_empty()
+}
 fn default_margin_top_bottom() -> f32 {
     40.0
 }
@@ -690,6 +696,11 @@ fn default_false() -> bool {
 pub struct ScoreLayout {
     #[serde(default = "default_page_size", rename = "pageSize")]
     pub page_size: String,
+    #[serde(
+        default = "default_page_orientation",
+        skip_serializing_if = "is_portrait_orientation"
+    )]
+    pub orientation: String,
     #[serde(default)]
     pub margins: PageMargins,
     #[serde(default = "default_measure_numbers", rename = "measureNumbers")]
@@ -712,6 +723,7 @@ impl Default for ScoreLayout {
     fn default() -> Self {
         Self {
             page_size: default_page_size(),
+            orientation: default_page_orientation(),
             margins: PageMargins::default(),
             measure_numbers: default_measure_numbers(),
             justify_last_system: false,
