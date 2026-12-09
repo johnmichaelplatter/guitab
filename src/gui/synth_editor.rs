@@ -735,29 +735,48 @@ fn render_preset_bar(
     }
 
     // Master Gain & Output Level Slider
-    ui.horizontal(|ui| {
-        ui.label("Master Gain:");
-        let gain_resp = ui.add(
-            egui::Slider::new(&mut app.synth_lab.master_gain_db, -24.0..=12.0)
-                .suffix(" dB")
-                .clamping(egui::SliderClamping::Always),
-        );
-        if gain_resp.changed() {
-            app.synth_lab.preset.body_params.post_gain_db = app.synth_lab.master_gain_db;
-            app.set_part_synth_preset(app.synth_lab.target_part_idx, app.synth_lab.preset.clone());
-            commands.push(SynthCommand::UpdateBodyParams(app.synth_lab.preset.body_params));
-            commands.push(SynthCommand::UpdatePartBodyParams {
-                part_idx: app.synth_lab.target_part_idx as u8,
-                params: app.synth_lab.preset.body_params,
+    let theme = crate::gui::theme::UiThemeTokens::from_ui(ui);
+    egui::Frame::new()
+        .fill(theme.bg_highlight.to_color32())
+        .stroke(egui::Stroke::new(1.0, theme.border_subtle.to_color32()))
+        .corner_radius(egui::CornerRadius::same(6))
+        .inner_margin(egui::Margin::symmetric(8, 5))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Master Gain:").strong());
+                let gain_resp = ui.add(
+                    egui::Slider::new(&mut app.synth_lab.master_gain_db, -24.0..=12.0)
+                        .suffix(" dB")
+                        .clamping(egui::SliderClamping::Always),
+                );
+                if gain_resp.changed() {
+                    app.synth_lab.preset.body_params.post_gain_db = app.synth_lab.master_gain_db;
+                    app.set_part_synth_preset(
+                        app.synth_lab.target_part_idx,
+                        app.synth_lab.preset.clone(),
+                    );
+                    commands.push(SynthCommand::UpdateBodyParams(
+                        app.synth_lab.preset.body_params,
+                    ));
+                    commands.push(SynthCommand::UpdatePartBodyParams {
+                        part_idx: app.synth_lab.target_part_idx as u8,
+                        params: app.synth_lab.preset.body_params,
+                    });
+                }
+                if gain_resp.double_clicked() {
+                    app.synth_lab.master_gain_db = 0.0;
+                    app.synth_lab.preset.body_params.post_gain_db = 0.0;
+                    app.set_part_synth_preset(
+                        app.synth_lab.target_part_idx,
+                        app.synth_lab.preset.clone(),
+                    );
+                    commands.push(SynthCommand::UpdateBodyParams(
+                        app.synth_lab.preset.body_params,
+                    ));
+                }
             });
-        }
-        if gain_resp.double_clicked() {
-            app.synth_lab.master_gain_db = 0.0;
-            app.synth_lab.preset.body_params.post_gain_db = 0.0;
-            app.set_part_synth_preset(app.synth_lab.target_part_idx, app.synth_lab.preset.clone());
-            commands.push(SynthCommand::UpdateBodyParams(app.synth_lab.preset.body_params));
-        }
-    });
+        });
 }
 
 fn render_scoped_audition_strip(

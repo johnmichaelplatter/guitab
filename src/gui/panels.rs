@@ -924,7 +924,7 @@ impl MnxEditorApp {
                     file_name.to_string()
                 };
                 egui::Frame::new()
-                    .fill(theme.bg_input.to_color32())
+                    .fill(theme.bg_highlight.to_color32())
                     .stroke(egui::Stroke::new(1.0, theme.border_subtle.to_color32()))
                     .corner_radius(egui::CornerRadius {
                         nw: 5,
@@ -937,7 +937,7 @@ impl MnxEditorApp {
                         ui.label(
                             egui::RichText::new(tab_title)
                                 .size(11.5)
-                                .color(theme.text_muted.to_color32()),
+                                .color(theme.text_secondary.to_color32()),
                         );
                     });
 
@@ -1765,123 +1765,132 @@ impl MnxEditorApp {
         }
 
         // Layout Mode Toolbar & Ensemble / Part Tabs (#2c)
-        ui.horizontal_wrapped(|ui| {
-            ui.label(egui::RichText::new("View Layout:").strong());
-            ui.separator();
+        let theme = self.active_theme(ui);
+        egui::Frame::new()
+            .fill(theme.bg_highlight.to_color32())
+            .stroke(egui::Stroke::new(1.0, theme.border_subtle.to_color32()))
+            .corner_radius(egui::CornerRadius::same(6))
+            .inner_margin(egui::Margin::symmetric(8, 5))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(egui::RichText::new("View Layout:").strong());
+                    ui.separator();
 
-            // View Tabs: Ensemble Score vs Individual Part Tabs
-            if ui
-                .selectable_label(
-                    self.layout_view_tab == LayoutViewTab::Ensemble,
-                    "🎼 Ensemble Score",
-                )
-                .clicked()
-            {
-                self.layout_view_tab = LayoutViewTab::Ensemble;
-            }
-            for (idx, name) in part_names.iter().enumerate() {
-                let is_perc_part = self
-                    .parsed_mnx
-                    .as_ref()
-                    .and_then(|d| d.parts.get(idx))
-                    .map(|p| p.is_percussion())
-                    .unwrap_or(false);
-                let tab_label = if is_perc_part {
-                    name.clone()
-                } else {
-                    format!("🎸 {}", name)
-                };
-                if ui
-                    .selectable_label(
-                        self.layout_view_tab == LayoutViewTab::Part(idx),
-                        tab_label,
-                    )
-                    .clicked()
-                {
-                    self.layout_view_tab = LayoutViewTab::Part(idx);
-                    self.select_part(idx);
-                }
-            }
+                    // View Tabs: Ensemble Score vs Individual Part Tabs
+                    if ui
+                        .selectable_label(
+                            self.layout_view_tab == LayoutViewTab::Ensemble,
+                            "🎼 Ensemble Score",
+                        )
+                        .clicked()
+                    {
+                        self.layout_view_tab = LayoutViewTab::Ensemble;
+                    }
+                    for (idx, name) in part_names.iter().enumerate() {
+                        let is_perc_part = self
+                            .parsed_mnx
+                            .as_ref()
+                            .and_then(|d| d.parts.get(idx))
+                            .map(|p| p.is_percussion())
+                            .unwrap_or(false);
+                        let tab_label = if is_perc_part {
+                            name.clone()
+                        } else {
+                            format!("🎸 {}", name)
+                        };
+                        if ui
+                            .selectable_label(
+                                self.layout_view_tab == LayoutViewTab::Part(idx),
+                                tab_label,
+                            )
+                            .clicked()
+                        {
+                            self.layout_view_tab = LayoutViewTab::Part(idx);
+                            self.select_part(idx);
+                        }
+                    }
 
-            if self.layout_view_tab == LayoutViewTab::Ensemble && part_names.len() > 1 {
-                ui.separator();
-                while self.ensemble_visible_parts.len() < part_names.len() {
-                    self.ensemble_visible_parts.push(true);
-                }
-                let visible_count = self
-                    .ensemble_visible_parts
-                    .iter()
-                    .take(part_names.len())
-                    .filter(|&&v| v)
-                    .count();
-                egui::ComboBox::from_id_salt("engrave_include_parts_combo")
-                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                    .selected_text(format!("Include ({}/{})", visible_count, part_names.len()))
-                    .show_ui(ui, |ui| {
-                        for (idx, name) in part_names.iter().enumerate() {
-                            let mut vis = self.ensemble_visible_parts[idx];
-                            if ui.checkbox(&mut vis, name).changed() {
-                                self.ensemble_visible_parts[idx] = vis;
-                                // Ensure at least one instrument remains visible
-                                if !self.ensemble_visible_parts.iter().any(|&v| v) {
-                                    self.ensemble_visible_parts[idx] = true;
+                    if self.layout_view_tab == LayoutViewTab::Ensemble && part_names.len() > 1 {
+                        ui.separator();
+                        while self.ensemble_visible_parts.len() < part_names.len() {
+                            self.ensemble_visible_parts.push(true);
+                        }
+                        let visible_count = self
+                            .ensemble_visible_parts
+                            .iter()
+                            .take(part_names.len())
+                            .filter(|&&v| v)
+                            .count();
+                        egui::ComboBox::from_id_salt("engrave_include_parts_combo")
+                            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                            .selected_text(format!("Include ({}/{})", visible_count, part_names.len()))
+                            .show_ui(ui, |ui| {
+                                for (idx, name) in part_names.iter().enumerate() {
+                                    let mut vis = self.ensemble_visible_parts[idx];
+                                    if ui.checkbox(&mut vis, name).changed() {
+                                        self.ensemble_visible_parts[idx] = vis;
+                                        // Ensure at least one instrument remains visible
+                                        if !self.ensemble_visible_parts.iter().any(|&v| v) {
+                                            self.ensemble_visible_parts[idx] = true;
+                                        }
+                                    }
+                                }
+                            });
+                    }
+
+                    ui.separator();
+                    if ui
+                        .button("Export PDF...")
+                        .on_hover_text("Export the currently displayed Layout tab (Ensemble or Part) to PDF")
+                        .clicked()
+                    {
+                        self.export_pdf_file();
+                    }
+                    if ui
+                        .button("Export All Parts PDF...")
+                        .on_hover_text("Export each instrument part as its own PDF into a chosen folder")
+                        .clicked()
+                    {
+                        self.export_all_parts_pdf_files();
+                    }
+
+                    if self.selected_layout_measures.len() >= 2 {
+                        ui.separator();
+                        let start_m = *self.selected_layout_measures.iter().next().unwrap();
+                        let end_m = *self.selected_layout_measures.iter().last().unwrap();
+                        let btn_text = format!("Make into System (Bars {}..{})", start_m + 1, end_m + 1);
+                        if ui.button(btn_text).clicked() {
+                            self.action_make_into_system(start_m, end_m);
+                        }
+                    } else if !self.selected_layout_measures.is_empty() {
+                        ui.separator();
+                        let m = *self.selected_layout_measures.iter().next().unwrap();
+                        ui.label(format!("Bar {} selected (Shift+click another bar to make a system)", m + 1));
+                    }
+
+                    if let Some(sel_id) = &self.selected_layout_element_id {
+                        if sel_id.starts_with("sys_lock_") {
+                            let parts: Vec<&str> = sel_id.split('_').collect();
+                            if parts.len() >= 4 {
+                                if let (Ok(s), Ok(e)) = (parts[2].parse::<usize>(), parts[3].parse::<usize>()) {
+                                    if ui.button(format!("Unlock System (Bars {}..{})", s + 1, e + 1)).clicked() {
+                                        self.action_unlock_system(s, e);
+                                    }
+                                }
+                            }
+                        } else if !self.selected_layout_element_ids.is_empty() {
+                            if ui.button("Reset Selected Offset(s)").clicked() {
+                                let ids: Vec<String> = self.selected_layout_element_ids.iter().cloned().collect();
+                                for id in ids {
+                                    self.action_set_element_offset(&id, 0.0, 0.0);
                                 }
                             }
                         }
-                    });
-            }
-
-            ui.separator();
-            if ui
-                .button("Export PDF...")
-                .on_hover_text("Export the currently displayed Layout tab (Ensemble or Part) to PDF")
-                .clicked()
-            {
-                self.export_pdf_file();
-            }
-            if ui
-                .button("Export All Parts PDF...")
-                .on_hover_text("Export each instrument part as its own PDF into a chosen folder")
-                .clicked()
-            {
-                self.export_all_parts_pdf_files();
-            }
-
-            if self.selected_layout_measures.len() >= 2 {
-                ui.separator();
-                let start_m = *self.selected_layout_measures.iter().next().unwrap();
-                let end_m = *self.selected_layout_measures.iter().last().unwrap();
-                let btn_text = format!("Make into System (Bars {}..{})", start_m + 1, end_m + 1);
-                if ui.button(btn_text).clicked() {
-                    self.action_make_into_system(start_m, end_m);
-                }
-            } else if !self.selected_layout_measures.is_empty() {
-                ui.separator();
-                let m = *self.selected_layout_measures.iter().next().unwrap();
-                ui.label(format!("Bar {} selected (Shift+click another bar to make a system)", m + 1));
-            }
-
-            if let Some(sel_id) = &self.selected_layout_element_id {
-                if sel_id.starts_with("sys_lock_") {
-                    let parts: Vec<&str> = sel_id.split('_').collect();
-                    if parts.len() >= 4 {
-                        if let (Ok(s), Ok(e)) = (parts[2].parse::<usize>(), parts[3].parse::<usize>()) {
-                            if ui.button(format!("Unlock System (Bars {}..{})", s + 1, e + 1)).clicked() {
-                                self.action_unlock_system(s, e);
-                            }
-                        }
                     }
-                } else if !self.selected_layout_element_ids.is_empty() {
-                    if ui.button("Reset Selected Offset(s)").clicked() {
-                        let ids: Vec<String> = self.selected_layout_element_ids.iter().cloned().collect();
-                        for id in ids {
-                            self.action_set_element_offset(&id, 0.0, 0.0);
-                        }
-                    }
-                }
-            }
-        });
-        ui.separator();
+                });
+            });
+        ui.add_space(4.0);
 
         let mut offsets_to_apply: Vec<(String, f32, f32)> = Vec::new();
         let active_parts = self.active_layout_part_indices();

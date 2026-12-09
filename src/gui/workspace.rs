@@ -534,42 +534,50 @@ impl MnxEditorApp {
                             .unwrap_or_default();
 
                         let sym_font_family = theme.font_fret.family.to_egui_family();
-                        let sym_badge_fill = theme
-                            .accent_royal
-                            .with_alpha(if theme.dark_mode { 55 } else { 28 })
-                            .to_color32();
+                        let sym_badge_fill = theme.bg_highlight.to_color32();
                         let sym_badge_stroke =
-                            egui::Stroke::new(1.0, theme.accent_neon.with_alpha(150).to_color32());
-                        let sym_badge_fg = if theme.dark_mode {
-                            theme.accent_neon.to_color32()
-                        } else {
-                            theme.accent_royal.to_color32()
-                        };
+                            egui::Stroke::new(1.0, theme.border_subtle.to_color32());
+                        let sym_badge_fg = theme.text_primary.to_color32();
 
                         let render_perc_mapping_row =
                             |ui: &mut egui::Ui, line_label: Option<String>, sym: &str, midi_note: u8| {
                                 ui.horizontal(|ui| {
-                                    ui.allocate_ui_with_layout(
-                                        egui::vec2(54.0, 20.0),
-                                        egui::Layout::left_to_right(egui::Align::Center),
-                                        |ui| {
-                                            if let Some(lbl) = line_label {
+                                    if let Some(lbl) = line_label {
+                                        ui.allocate_ui_with_layout(
+                                            egui::vec2(54.0, 20.0),
+                                            egui::Layout::left_to_right(egui::Align::Center),
+                                            |ui| {
+                                                ui.set_min_size(egui::vec2(54.0, 20.0));
                                                 ui.label(egui::RichText::new(lbl).strong());
-                                            }
-                                        },
-                                    );
+                                            },
+                                        );
+                                    } else {
+                                        // Fixed indent spacer so additional symbols align cleanly under the 1st symbol
+                                        ui.allocate_exact_size(
+                                            egui::vec2(54.0, 20.0),
+                                            egui::Sense::hover(),
+                                        );
+                                    }
                                     egui::Frame::new()
                                         .fill(sym_badge_fill)
                                         .stroke(sym_badge_stroke)
                                         .corner_radius(egui::CornerRadius::same(4))
-                                        .inner_margin(egui::Margin::symmetric(7, 1))
+                                        .inner_margin(egui::Margin::symmetric(6, 1))
                                         .show(ui, |ui| {
-                                            ui.label(
-                                                egui::RichText::new(sym)
-                                                    .family(sym_font_family.clone())
-                                                    .size(13.5)
-                                                    .strong()
-                                                    .color(sym_badge_fg),
+                                            ui.allocate_ui_with_layout(
+                                                egui::vec2(16.0, 18.0),
+                                                egui::Layout::centered_and_justified(
+                                                    egui::Direction::LeftToRight,
+                                                ),
+                                                |ui| {
+                                                    ui.label(
+                                                        egui::RichText::new(sym)
+                                                            .family(sym_font_family.clone())
+                                                            .size(13.5)
+                                                            .strong()
+                                                            .color(sym_badge_fg),
+                                                    );
+                                                },
                                             );
                                         });
                                     ui.allocate_ui_with_layout(
@@ -595,7 +603,12 @@ impl MnxEditorApp {
                             };
 
                         ui.add_space(2.0);
-                        for (line_num, _cid, comp) in &ordered_lines {
+                        for (i, (line_num, _cid, comp)) in ordered_lines.iter().enumerate() {
+                            if i > 0 {
+                                ui.add_space(2.0);
+                                ui.separator();
+                            }
+
                             let def_sym = comp.effective_default_symbol();
                             let cur_sound = comp.sound.unwrap_or(38);
                             render_perc_mapping_row(
@@ -607,7 +620,6 @@ impl MnxEditorApp {
                             for (s, n) in &comp.ext.symbol_sounds {
                                 render_perc_mapping_row(ui, None, s, *n);
                             }
-                            ui.add_space(2.0);
                         }
                     } else {
                         // 2. Per-instrument PB Range
@@ -2857,11 +2869,41 @@ impl MnxEditorApp {
                     });
                 };
 
+                let hotkey_section_card =
+                    |ui: &mut egui::Ui,
+                     title: &str,
+                     add_contents: &dyn Fn(&mut egui::Ui)| {
+                        let r_md =
+                            egui::CornerRadius::same(theme.radius_md.round().clamp(0.0, 24.0) as u8);
+                        egui::Frame::new()
+                            .fill(theme.bg_panel.to_color32())
+                            .stroke(egui::Stroke::new(1.0, theme.border_subtle.to_color32()))
+                            .corner_radius(r_md)
+                            .inner_margin(egui::Margin::same(10))
+                            .show(ui, |ui| {
+                                egui::Frame::new()
+                                    .fill(theme.bg_highlight.to_color32())
+                                    .corner_radius(egui::CornerRadius::same(4))
+                                    .inner_margin(egui::Margin::symmetric(8, 4))
+                                    .show(ui, |ui| {
+                                        ui.set_min_width(ui.available_width());
+                                        ui.label(
+                                            egui::RichText::new(title)
+                                                .size(12.0)
+                                                .strong()
+                                                .color(theme.text_primary.to_color32()),
+                                        );
+                                    });
+                                ui.add_space(5.0);
+                                add_contents(ui);
+                            });
+                    };
+
                 egui::ScrollArea::vertical()
                     .max_height(480.0)
                     .show(ui, |ui| {
                         ui.columns(2, |cols| {
-                            inspector_section_card(&mut cols[0], "Playback", |ui| {
+                            hotkey_section_card(&mut cols[0], "Playback", &|ui| {
                                 row(ui, "P", "Play all parts from selection");
                                 row(ui, "Shift+P", "Play all parts from start");
                                 row(ui, &format!("{}+P", cmd), "Play active part from selection");
@@ -2873,7 +2915,7 @@ impl MnxEditorApp {
                                 row(ui, "Space / Esc", "Stop playback / silence notes");
                             });
                             cols[0].add_space(6.0);
-                            inspector_section_card(&mut cols[0], "Navigation & Multi-Select", |ui| {
+                            hotkey_section_card(&mut cols[0], "Navigation & Multi-Select", &|ui| {
                                 row(ui, "Left / Right", "Step events (adds bar/note at end)");
                                 row(ui, "Up / Down", "Cycle chord notes / strings in Edit");
                                 row(ui, "Shift+Left / Right", "Extend multi-event range selection");
@@ -2885,7 +2927,7 @@ impl MnxEditorApp {
                                 );
                             });
                             cols[0].add_space(6.0);
-                            inspector_section_card(&mut cols[0], "Pitch, Strings & Durations", |ui| {
+                            hotkey_section_card(&mut cols[0], "Pitch, Strings & Durations", &|ui| {
                                 row(ui, "Shift+Up / Down", "Transpose selected fret(s) ±1 step");
                                 row(ui, "Alt+Up / Down", "Move selected note(s) to adjacent string");
                                 row(ui, "Alt+Left / Right", "Slide selected notes by grid step");
@@ -2896,7 +2938,7 @@ impl MnxEditorApp {
                                 row(ui, "R", "Toggle rest / pitched note");
                             });
 
-                            inspector_section_card(&mut cols[1], "Fret, Drum & Lyric Entry", |ui| {
+                            hotkey_section_card(&mut cols[1], "Fret, Drum & Lyric Entry", &|ui| {
                                 row(ui, "Enter", "Enter Edit Fret mode on note");
                                 row(ui, "X", "Toggle muted / dead note (X)");
                                 row(ui, "Backspace / Del", "Delete note, string hit, or blank bar");
@@ -2904,7 +2946,7 @@ impl MnxEditorApp {
                                 row(ui, "Shift+L", "Edit lyrics (Space/Tab/-/ _ advances)");
                             });
                             cols[1].add_space(6.0);
-                            inspector_section_card(&mut cols[1], "Techniques & Markings", |ui| {
+                            hotkey_section_card(&mut cols[1], "Techniques & Markings", &|ui| {
                                 row(ui, "S", "Hammer-on / Pull-off (Slur)");
                                 row(ui, "Shift+T", "Tie note to next event");
                                 row(ui, "T", "Toggle Tap (T)");
@@ -2915,7 +2957,7 @@ impl MnxEditorApp {
                                 row(ui, "Shift+B", "Append new measure to score");
                             });
                             cols[1].add_space(6.0);
-                            inspector_section_card(&mut cols[1], "File, Clipboard, Engrave & Theme", |ui| {
+                            hotkey_section_card(&mut cols[1], "File, Clipboard, Engrave & Theme", &|ui| {
                                 row(ui, &format!("{cmd}+N / {cmd}+O"), "New / Open file");
                                 row(ui, &format!("{cmd}+S / {cmd}+Shift+S"), "Save / Save As");
                                 row(ui, &format!("{cmd}+Z / {cmd}+Shift+Z"), "Undo / Redo (+ Y on Win)");

@@ -248,6 +248,7 @@ pub struct UiThemeTokens {
     pub bg_toolbar_group: ThemeColor,
     pub bg_elevated: ThemeColor,
     pub bg_input: ThemeColor,
+    pub bg_highlight: ThemeColor,
     pub border_subtle: ThemeColor,
     pub border_strong: ThemeColor,
 
@@ -312,6 +313,7 @@ impl UiThemeTokens {
             bg_toolbar_group: ThemeColor::rgb(0x20, 0x22, 0x30),
             bg_elevated: ThemeColor::rgb(0x26, 0x29, 0x3A),
             bg_input: ThemeColor::rgb(0x14, 0x16, 0x20),
+            bg_highlight: ThemeColor::rgb(0x34, 0x36, 0x42),
             border_subtle: ThemeColor::rgb(0x2C, 0x2F, 0x44),
             border_strong: ThemeColor::rgb(0x4C, 0x3A, 0x7A),
             text_primary: ThemeColor::rgb(0xEC, 0xEA, 0xF6),
@@ -360,6 +362,7 @@ impl UiThemeTokens {
             bg_toolbar_group: ThemeColor::rgb(0xED, 0xE9, 0xF8),
             bg_elevated: ThemeColor::rgb(0xFF, 0xFF, 0xFF),
             bg_input: ThemeColor::rgb(0xF7, 0xF5, 0xFC),
+            bg_highlight: ThemeColor::rgb(0xEC, 0xED, 0xF0),
             border_subtle: ThemeColor::rgb(0xDD, 0xD6, 0xEE),
             border_strong: ThemeColor::rgb(0xB7, 0x9C, 0xED),
             text_primary: ThemeColor::rgb(0x18, 0x15, 0x26),
@@ -420,7 +423,7 @@ impl UiThemeTokens {
         visuals.panel_fill = self.bg_panel.to_color32();
         visuals.window_fill = self.bg_elevated.to_color32();
         visuals.extreme_bg_color = self.bg_input.to_color32();
-        visuals.faint_bg_color = self.bg_app.to_color32();
+        visuals.faint_bg_color = self.bg_highlight.to_color32();
         visuals.code_bg_color = self.bg_input.to_color32();
         visuals.override_text_color = Some(self.text_primary.to_color32());
         visuals.hyperlink_color = self.accent_neon.to_color32();
@@ -766,13 +769,14 @@ impl ThemeManager {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        let surface_rows: [(&str, &mut ThemeColor); 8] = [
+                        let surface_rows: [(&str, &mut ThemeColor); 9] = [
                             ("App BG", &mut self.tokens.bg_app),
                             ("Canvas BG", &mut self.tokens.bg_canvas),
                             ("Panel BG", &mut self.tokens.bg_panel),
                             ("Toolbar Pill BG", &mut self.tokens.bg_toolbar_group),
                             ("Elevated BG", &mut self.tokens.bg_elevated),
                             ("Input BG", &mut self.tokens.bg_input),
+                            ("Neutral Highlight", &mut self.tokens.bg_highlight),
                             ("Border Subtle", &mut self.tokens.border_subtle),
                             ("Border Strong", &mut self.tokens.border_strong),
                         ];
@@ -998,6 +1002,16 @@ mod tests {
                 fret_contrast
             );
 
+            assert_ne!(tokens.bg_highlight, tokens.bg_panel);
+            assert_ne!(tokens.bg_highlight, tokens.bg_elevated);
+            let hl_contrast = tokens.text_primary.contrast_ratio(tokens.bg_highlight);
+            assert!(
+                hl_contrast >= 4.5,
+                "Expected >= 4.5 WCAG AA contrast for {} text on neutral highlight, got {:.2}",
+                tokens.name,
+                hl_contrast
+            );
+
             for accent in [tokens.accent_royal, tokens.accent_neon] {
                 let [r, g, b, _] = accent.0;
                 assert!(
@@ -1019,12 +1033,20 @@ mod tests {
         mgr.apply_if_needed(&ctx);
         assert_eq!(ctx.theme(), egui::Theme::Dark);
         assert!(ctx.style_of(ctx.theme()).visuals.dark_mode);
+        assert_eq!(
+            ctx.style_of(ctx.theme()).visuals.faint_bg_color,
+            mgr.tokens.bg_highlight.to_color32()
+        );
         assert!(!mgr.dirty);
 
         mgr.set_preset(UiThemePreset::EditorialViolet);
         mgr.apply_if_needed(&ctx);
         assert_eq!(ctx.theme(), egui::Theme::Light);
         assert!(!ctx.style_of(ctx.theme()).visuals.dark_mode);
+        assert_eq!(
+            ctx.style_of(ctx.theme()).visuals.faint_bg_color,
+            mgr.tokens.bg_highlight.to_color32()
+        );
         assert!(!mgr.dirty);
 
         mgr.studio_open = true;

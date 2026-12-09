@@ -1099,22 +1099,10 @@ impl MnxEditorApp {
                                                     });
 
                                                     egui::Frame::new()
-                                                        .fill(
-                                                            theme
-                                                                .accent_royal
-                                                                .with_alpha(if theme.dark_mode {
-                                                                    55
-                                                                } else {
-                                                                    28
-                                                                })
-                                                                .to_color32(),
-                                                        )
+                                                        .fill(theme.bg_highlight.to_color32())
                                                         .stroke(egui::Stroke::new(
                                                             1.0,
-                                                            theme
-                                                                .accent_neon
-                                                                .with_alpha(150)
-                                                                .to_color32(),
+                                                            theme.border_subtle.to_color32(),
                                                         ))
                                                         .corner_radius(egui::CornerRadius::same(4))
                                                         .inner_margin(egui::Margin::symmetric(6, 2))
@@ -1125,11 +1113,7 @@ impl MnxEditorApp {
                                                                     idx + 1
                                                                 ))
                                                                 .strong()
-                                                                .color(if theme.dark_mode {
-                                                                    theme.accent_neon.to_color32()
-                                                                } else {
-                                                                    theme.accent_royal.to_color32()
-                                                                }),
+                                                                .color(theme.text_primary.to_color32()),
                                                             );
                                                         });
                                                     ui.label("Label:");
@@ -1155,7 +1139,7 @@ impl MnxEditorApp {
                                                     if ui
                                                         .selectable_label(
                                                             line.default_symbol == "o",
-                                                            "o (Drum)",
+                                                            "o",
                                                         )
                                                         .clicked()
                                                     {
@@ -1164,7 +1148,7 @@ impl MnxEditorApp {
                                                     if ui
                                                         .selectable_label(
                                                             line.default_symbol == "x",
-                                                            "x (Cymbal)",
+                                                            "x",
                                                         )
                                                         .clicked()
                                                     {
@@ -1564,31 +1548,21 @@ impl MnxEditorApp {
                                         ui.add(egui::DragValue::new(step_multiplier).range(1..=10));
                                     });
                                 } else {
-                                    let ref_bg = if theme.dark_mode {
-                                        theme.bg_elevated.to_color32()
-                                    } else {
-                                        theme.bg_toolbar_group.to_color32()
-                                    };
-                                    let ref_stroke = egui::Stroke::new(
-                                        1.0,
-                                        theme.accent_neon.with_alpha(140).to_color32(),
-                                    );
-                                    let ref_title_color = if theme.dark_mode {
-                                        theme.accent_neon.to_color32()
-                                    } else {
-                                        theme.accent_royal.to_color32()
-                                    };
                                     egui::Frame::new()
-                                        .fill(ref_bg)
-                                        .stroke(ref_stroke)
+                                        .fill(theme.bg_highlight.to_color32())
+                                        .stroke(egui::Stroke::new(
+                                            1.0,
+                                            theme.border_subtle.to_color32(),
+                                        ))
                                         .corner_radius(egui::CornerRadius::same(6))
                                         .inner_margin(egui::Margin::symmetric(10, 6))
                                         .show(ui, |ui| {
+                                            ui.set_min_width(ui.available_width());
                                             ui.horizontal(|ui| {
                                                 ui.label(
                                                     egui::RichText::new("Reference Pitch (1/1):")
                                                         .strong()
-                                                        .color(ref_title_color),
+                                                        .color(theme.text_primary.to_color32()),
                                                 );
                                                 ui.label("Pitch Class:");
                                                 let ref_valid = crate::fretboard_editor::is_valid_ups_downs_name(

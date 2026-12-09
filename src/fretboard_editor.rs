@@ -1558,30 +1558,47 @@ impl FretboardEditorState {
                         .color(ui.visuals().weak_text_color()),
                     );
                 }
+                let row_highlight = ui.visuals().faint_bg_color;
                 for (idx, fret) in self.frets.iter_mut().enumerate() {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new(format!("Fret {}", fret.formatted_fret_number()))
-                                .monospace()
-                                .strong(),
-                        );
-                        ui.label(format!(
-                            "({}) — {:.1}¢ — Strings {:?}",
-                            fret.spec.display_label(),
-                            fret.cents(),
-                            fret.strings
-                        ));
-                        ui.label("Note Name:");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut fret.note_name).desired_width(34.0),
-                        );
-                        if ui.small_button("Default").clicked() {
-                            fret.note_name = recommend_53edo_note_name_from_cents(fret.cents());
-                        }
-                        if ui.small_button("🗑").on_hover_text("Remove fret").clicked() {
-                            delete_idx = Some(idx);
-                        }
-                    });
+                    egui::Frame::new()
+                        .fill(if idx % 2 == 1 {
+                            row_highlight
+                        } else {
+                            Color32::TRANSPARENT
+                        })
+                        .corner_radius(egui::CornerRadius::same(4))
+                        .inner_margin(egui::Margin::symmetric(6, 2))
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "Fret {}",
+                                        fret.formatted_fret_number()
+                                    ))
+                                    .monospace()
+                                    .strong(),
+                                );
+                                ui.label(format!(
+                                    "({}) — {:.1}¢ — Strings {:?}",
+                                    fret.spec.display_label(),
+                                    fret.cents(),
+                                    fret.strings
+                                ));
+                                ui.label("Note Name:");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut fret.note_name)
+                                        .desired_width(34.0),
+                                );
+                                if ui.small_button("Default").clicked() {
+                                    fret.note_name =
+                                        recommend_53edo_note_name_from_cents(fret.cents());
+                                }
+                                if ui.small_button("🗑").on_hover_text("Remove fret").clicked() {
+                                    delete_idx = Some(idx);
+                                }
+                            });
+                        });
                 }
             });
 
