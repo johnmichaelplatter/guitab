@@ -32,8 +32,16 @@ pub(crate) fn setup_custom_fonts(ctx: &egui::Context) {
         egui::FontData::from_static(include_bytes!("../assets/BravuraText.otf")).into(),
     );
     fonts.font_data.insert(
+        "Jost Book".to_owned(),
+        egui::FontData::from_static(include_bytes!("../assets/Jost/Jost-400-Book.ttf")).into(),
+    );
+    fonts.font_data.insert(
         "Jost".to_owned(),
         egui::FontData::from_static(include_bytes!("../assets/Jost/Jost-500-Medium.ttf")).into(),
+    );
+    fonts.font_data.insert(
+        "Jost SemiBold".to_owned(),
+        egui::FontData::from_static(include_bytes!("../assets/Jost/Jost-600-Semi.ttf")).into(),
     );
     fonts
         .families
@@ -47,9 +55,19 @@ pub(crate) fn setup_custom_fonts(ctx: &egui::Context) {
         .insert(0, "BravuraText".to_owned());
     fonts
         .families
+        .entry(egui::FontFamily::Name("Jost Book".into()))
+        .or_default()
+        .insert(0, "Jost Book".to_owned());
+    fonts
+        .families
         .entry(egui::FontFamily::Name("Jost".into()))
         .or_default()
         .insert(0, "Jost".to_owned());
+    fonts
+        .families
+        .entry(egui::FontFamily::Name("Jost SemiBold".into()))
+        .or_default()
+        .insert(0, "Jost SemiBold".to_owned());
     fonts
         .families
         .entry(egui::FontFamily::Name("Serif".into()))

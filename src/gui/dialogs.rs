@@ -288,11 +288,11 @@ impl MnxEditorApp {
                         ui.label(egui::RichText::new("Quick Shortcuts:").strong());
                         ui.label("• Arrow Keys: Move across events and strings");
                         ui.label("• Enter / Number Keys: Edit fret on selected string");
-                        ui.label("• 1–6: Set note duration (Whole to 32nd)");
+                        ui.label("• 2–8: Set note duration (64th to Whole)");
                         ui.label("• . (Period): Toggle dotted duration");
                         ui.label("• R: Convert event to rest");
                         ui.label("• Shift+L: Open lyric syllable editor");
-                        ui.label("• Space (in Select mode): Play / Stop MIDI");
+                        ui.label("• P / Shift+P: Play · Space: Stop");
                         ui.add_space(12.0);
                         let esc_pressed = ui.input(|i| i.key_pressed(egui::Key::Escape));
                         if ui.button("Close").clicked() || esc_pressed {

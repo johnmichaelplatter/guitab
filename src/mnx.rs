@@ -991,8 +991,9 @@ pub enum NoteValue {
 }
 
 impl NoteValue {
-    /// Ordered duration values used when nudging/cycling note durations in the editor (`[` / `]`).
-    pub const EDITOR_CYCLE: [NoteValue; 6] = [
+    /// Ordered duration values used when nudging/cycling note durations in the editor (`[` / `]` or `Shift+Alt+Up/Down`).
+    pub const EDITOR_CYCLE: [NoteValue; 7] = [
+        NoteValue::SixtyFourth,
         NoteValue::ThirtySecond,
         NoteValue::Sixteenth,
         NoteValue::Eighth,
@@ -1058,7 +1059,7 @@ impl NoteValue {
         }
     }
 
-    /// Steps up (`+1`) or down (`-1`) within [`Self::EDITOR_CYCLE`], clamping at `32nd`..`whole`.
+    /// Steps up (`+1`) or down (`-1`) within [`Self::EDITOR_CYCLE`], clamping at `64th`..`whole`.
     pub fn nudged_in_editor_cycle(self, step: i32) -> Self {
         let cur_idx = Self::EDITOR_CYCLE
             .iter()
@@ -1066,7 +1067,7 @@ impl NoteValue {
             .unwrap_or(match self {
                 Self::SixtyFourth => 0,
                 Self::Breve => Self::EDITOR_CYCLE.len() - 1,
-                _ => 3,
+                _ => 4,
             });
         let new_idx =
             (cur_idx as i32 + step).clamp(0, (Self::EDITOR_CYCLE.len() - 1) as i32) as usize;

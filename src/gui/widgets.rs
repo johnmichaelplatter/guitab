@@ -185,11 +185,11 @@ pub fn mode_badge(ui: &mut egui::Ui, label: &str, accent: ThemeColor) -> egui::R
         .fill(accent.with_alpha(if theme.dark_mode { 38 } else { 30 }).to_color32())
         .stroke(Stroke::new(1.0, accent.with_alpha(175).to_color32()))
         .corner_radius(r_sm)
-        .inner_margin(Margin::symmetric(7, 2))
+        .inner_margin(Margin::symmetric(5, 1))
         .show(ui, |ui| {
             ui.label(
                 egui::RichText::new(label)
-                    .size(11.5)
+                    .size(10.0)
                     .strong()
                     .color(text_color),
             );

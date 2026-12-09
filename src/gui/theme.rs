@@ -153,6 +153,76 @@ pub enum UiThemePreset {
     Custom,
 }
 
+/// Selectable non-SMuFL font families bundled with `guitab`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum UiFontFamily {
+    #[default]
+    Proportional,
+    Monospace,
+    JostBook,
+    JostMedium,
+    JostSemiBold,
+}
+
+impl UiFontFamily {
+    /// All non-SMuFL font choices exposed in the Theme Studio.
+    pub const fn all() -> &'static [Self] {
+        &[
+            Self::Proportional,
+            Self::Monospace,
+            Self::JostBook,
+            Self::JostMedium,
+            Self::JostSemiBold,
+        ]
+    }
+
+    /// Display name shown in the Theme Studio font picker.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Proportional => "System UI (Sans)",
+            Self::Monospace => "Monospace",
+            Self::JostBook => "Jost Book",
+            Self::JostMedium => "Jost Medium",
+            Self::JostSemiBold => "Jost SemiBold",
+        }
+    }
+
+    /// Maps this choice to the matching `egui::FontFamily`.
+    pub fn to_egui_family(self) -> egui::FontFamily {
+        match self {
+            Self::Proportional => egui::FontFamily::Proportional,
+            Self::Monospace => egui::FontFamily::Monospace,
+            Self::JostBook => egui::FontFamily::Name("Jost Book".into()),
+            Self::JostMedium => egui::FontFamily::Name("Jost".into()),
+            Self::JostSemiBold => egui::FontFamily::Name("Jost SemiBold".into()),
+        }
+    }
+}
+
+/// Paired font family + base point size serialized to `ui_theme.yaml`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct FontToken {
+    pub family: UiFontFamily,
+    pub size: f32,
+}
+
+impl FontToken {
+    pub const fn new(family: UiFontFamily, size: f32) -> Self {
+        Self { family, size }
+    }
+
+    pub fn font_id(self) -> egui::FontId {
+        egui::FontId::new(self.size.clamp(7.0, 40.0), self.family.to_egui_family())
+    }
+
+    pub fn font_id_scaled(self, scale: f32) -> egui::FontId {
+        egui::FontId::new(
+            (self.size * scale).clamp(5.0, 72.0),
+            self.family.to_egui_family(),
+        )
+    }
+}
+
 impl UiThemePreset {
     /// Human-readable menu/UI label for this preset.
     pub fn label(self) -> &'static str {
@@ -214,6 +284,14 @@ pub struct UiThemeTokens {
     pub pill_padding_x: f32,
     pub pill_padding_y: f32,
     pub group_gap: f32,
+
+    // Non-SMuFL Typography Catalog
+    pub font_ui: FontToken,
+    pub font_code: FontToken,
+    pub font_fret: FontToken,
+    pub font_string_labels: FontToken,
+    pub font_part_header: FontToken,
+    pub font_lyrics: FontToken,
 }
 
 impl Default for UiThemeTokens {
@@ -262,6 +340,12 @@ impl UiThemeTokens {
             pill_padding_x: 7.0,
             pill_padding_y: 4.0,
             group_gap: 6.0,
+            font_ui: FontToken::new(UiFontFamily::Proportional, 13.0),
+            font_code: FontToken::new(UiFontFamily::Monospace, 12.5),
+            font_fret: FontToken::new(UiFontFamily::JostMedium, 15.0),
+            font_string_labels: FontToken::new(UiFontFamily::JostBook, 13.5),
+            font_part_header: FontToken::new(UiFontFamily::JostSemiBold, 14.5),
+            font_lyrics: FontToken::new(UiFontFamily::Proportional, 13.0),
         }
     }
 
@@ -304,6 +388,12 @@ impl UiThemeTokens {
             pill_padding_x: 7.0,
             pill_padding_y: 4.0,
             group_gap: 6.0,
+            font_ui: FontToken::new(UiFontFamily::Proportional, 13.0),
+            font_code: FontToken::new(UiFontFamily::Monospace, 12.5),
+            font_fret: FontToken::new(UiFontFamily::JostMedium, 15.0),
+            font_string_labels: FontToken::new(UiFontFamily::JostBook, 13.5),
+            font_part_header: FontToken::new(UiFontFamily::JostSemiBold, 14.5),
+            font_lyrics: FontToken::new(UiFontFamily::Proportional, 13.0),
         }
     }
 
@@ -364,8 +454,17 @@ impl UiThemeTokens {
         visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, self.text_primary.to_color32());
         visuals.widgets.inactive.corner_radius = r_md;
 
+        let menu_hover_fill = self
+            .accent_royal
+            .with_alpha(if self.dark_mode { 120 } else { 48 })
+            .to_color32();
+        let menu_open_fill = self
+            .accent_royal
+            .with_alpha(if self.dark_mode { 150 } else { 70 })
+            .to_color32();
+
         visuals.widgets.hovered.bg_fill = self.bg_elevated.to_color32();
-        visuals.widgets.hovered.weak_bg_fill = self.bg_elevated.to_color32();
+        visuals.widgets.hovered.weak_bg_fill = menu_hover_fill;
         visuals.widgets.hovered.bg_stroke = Stroke::new(1.25, self.accent_neon.to_color32());
         visuals.widgets.hovered.fg_stroke = Stroke::new(1.25, self.text_primary.to_color32());
         visuals.widgets.hovered.corner_radius = r_md;
@@ -377,7 +476,7 @@ impl UiThemeTokens {
         visuals.widgets.active.corner_radius = r_md;
 
         visuals.widgets.open.bg_fill = self.bg_elevated.to_color32();
-        visuals.widgets.open.weak_bg_fill = self.bg_elevated.to_color32();
+        visuals.widgets.open.weak_bg_fill = menu_open_fill;
         visuals.widgets.open.bg_stroke = Stroke::new(1.25, self.accent_neon.to_color32());
         visuals.widgets.open.fg_stroke = Stroke::new(1.25, self.text_primary.to_color32());
         visuals.widgets.open.corner_radius = r_md;
@@ -391,26 +490,27 @@ impl UiThemeTokens {
         } else {
             egui::Theme::Light
         });
+        let ui_fam = self.font_ui.family.to_egui_family();
+        let ui_base = self.font_ui.size.clamp(9.0, 24.0);
         ctx.global_style_mut(|style| {
             style.visuals = visuals;
             style.text_styles.insert(
                 egui::TextStyle::Heading,
-                egui::FontId::proportional(17.0),
+                egui::FontId::new((ui_base + 3.5).clamp(11.0, 32.0), ui_fam.clone()),
             );
             style
                 .text_styles
-                .insert(egui::TextStyle::Body, egui::FontId::proportional(13.5));
+                .insert(egui::TextStyle::Body, self.font_ui.font_id());
+            style
+                .text_styles
+                .insert(egui::TextStyle::Button, self.font_ui.font_id());
             style.text_styles.insert(
-                egui::TextStyle::Button,
-                egui::FontId::proportional(13.0),
+                egui::TextStyle::Small,
+                egui::FontId::new((ui_base - 2.0).max(8.0), ui_fam.clone()),
             );
             style
                 .text_styles
-                .insert(egui::TextStyle::Small, egui::FontId::proportional(11.0));
-            style.text_styles.insert(
-                egui::TextStyle::Monospace,
-                egui::FontId::monospace(12.5),
-            );
+                .insert(egui::TextStyle::Monospace, self.font_code.font_id());
             style.spacing.button_padding = Vec2::new(
                 self.pill_padding_x.clamp(2.0, 20.0),
                 self.pill_padding_y.clamp(1.0, 14.0),
@@ -710,6 +810,77 @@ impl ThemeManager {
                         ];
                         token_edited |= color_group(ui, "Score Canvas", false, canvas_rows);
 
+                        egui::CollapsingHeader::new("Fonts (Non-SMuFL)")
+                            .default_open(true)
+                            .show(ui, |ui| {
+                                ui.label(
+                                    egui::RichText::new(
+                                        "Cataloged UI & score fonts (SMuFL music glyphs remain Bravura).",
+                                    )
+                                    .small()
+                                    .color(self.tokens.text_muted.to_color32()),
+                                );
+                                let font_rows: [(&str, &mut FontToken, std::ops::RangeInclusive<f32>);
+                                    6] = [
+                                    ("UI Chrome (Menus/Panels)", &mut self.tokens.font_ui, 10.0..=18.0),
+                                    ("YAML Inspector", &mut self.tokens.font_code, 9.0..=18.0),
+                                    ("Tab Fret Numerals", &mut self.tokens.font_fret, 10.0..=24.0),
+                                    (
+                                        "Open String Labels",
+                                        &mut self.tokens.font_string_labels,
+                                        9.0..=22.0,
+                                    ),
+                                    (
+                                        "Instrument Headers",
+                                        &mut self.tokens.font_part_header,
+                                        10.0..=22.0,
+                                    ),
+                                    (
+                                        "Lyrics, Tempo & Marks",
+                                        &mut self.tokens.font_lyrics,
+                                        9.0..=20.0,
+                                    ),
+                                ];
+                                for (idx, (label, tok, size_range)) in
+                                    font_rows.into_iter().enumerate()
+                                {
+                                    ui.horizontal(|ui| {
+                                        ui.add_sized(
+                                            egui::vec2(142.0, 20.0),
+                                            egui::Label::new(label),
+                                        );
+                                        egui::ComboBox::from_id_salt(("theme_font_family", idx))
+                                            .width(126.0)
+                                            .selected_text(tok.family.label())
+                                            .show_ui(ui, |ui| {
+                                                for &fam in UiFontFamily::all() {
+                                                    if ui
+                                                        .selectable_label(
+                                                            tok.family == fam,
+                                                            fam.label(),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        tok.family = fam;
+                                                        token_edited = true;
+                                                    }
+                                                }
+                                            });
+                                        if ui
+                                            .add(
+                                                egui::DragValue::new(&mut tok.size)
+                                                    .range(size_range)
+                                                    .speed(0.1)
+                                                    .suffix("px"),
+                                            )
+                                            .changed()
+                                        {
+                                            token_edited = true;
+                                        }
+                                    });
+                                }
+                            });
+
                         ui.collapsing("Metrics", |ui| {
                             let metric_rows: [(&str, &mut f32, std::ops::RangeInclusive<f32>); 7] =
                                 [
@@ -795,6 +966,7 @@ mod tests {
             mgr.set_preset(preset);
             assert_eq!(mgr.tokens.accent_royal.to_hex().len(), 7);
             assert!(mgr.tokens.accent_neon.to_hex().starts_with('#'));
+            mgr.tokens.font_string_labels = FontToken::new(UiFontFamily::JostMedium, 14.0);
 
             mgr.save_to_path(&tmp_path).expect("save theme yaml");
             let reloaded = ThemeManager::load_from_path(&tmp_path).expect("reload theme yaml");

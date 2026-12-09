@@ -16,6 +16,7 @@ mod tests {
         assert_eq!(textures.eighth.name(), "icon_eighth");
         assert_eq!(textures.sixteenth.name(), "icon_sixteenth");
         assert_eq!(textures.thirty_second.name(), "icon_thirty_second");
+        assert_eq!(textures.sixty_fourth.name(), "icon_sixty_fourth");
         assert_eq!(textures.dot.name(), "icon_dot");
 
         // Verify raw PNG bytes converted into white mask in load_texture_from_bytes logic
@@ -26,6 +27,7 @@ mod tests {
             ("eighth", EIGHTH_PNG),
             ("16th", SIXTEENTH_PNG),
             ("32nd", THIRTYSECOND_PNG),
+            ("64th", SIXTYFOURTH_PNG),
             ("dot", DOT_PNG),
         ] {
             let img = image::load_from_memory(bytes).expect("Valid PNG");
@@ -6431,9 +6433,13 @@ parts:
         send_key(&mut app, &ctx, egui::Key::ArrowDown, true, true);
         assert_eq!(app.get_selected_event_duration().unwrap().base, "32nd");
 
-        // Shift+Alt+Down again -> capped at 32nd
+        // Shift+Alt+Down -> 64th
         send_key(&mut app, &ctx, egui::Key::ArrowDown, true, true);
-        assert_eq!(app.get_selected_event_duration().unwrap().base, "32nd");
+        assert_eq!(app.get_selected_event_duration().unwrap().base, "64th");
+
+        // Shift+Alt+Down again -> capped at 64th
+        send_key(&mut app, &ctx, egui::Key::ArrowDown, true, true);
+        assert_eq!(app.get_selected_event_duration().unwrap().base, "64th");
 
         // ── 2. Edit Mode Bump Tests ────────────────────────────────────────────
         app.selected_event_idx = Some(0);
@@ -6441,6 +6447,12 @@ parts:
         app.selected_note_idx_in_event = Some(0);
         app.is_editing_fret = true;
         app.editing_fret_buf.clear();
+
+        // Shift+Alt+Up -> 32nd (from 64th)
+        send_key(&mut app, &ctx, egui::Key::ArrowUp, true, true);
+        assert_eq!(app.get_selected_event_duration().unwrap().base, "32nd");
+        assert!(app.is_editing_fret, "Must remain in edit mode");
+        assert_eq!(app.editing_string, Some(1), "Must keep active string");
 
         // Shift+Alt+Up -> 16th (from 32nd)
         send_key(&mut app, &ctx, egui::Key::ArrowUp, true, true);
@@ -7479,6 +7491,7 @@ parts:
         assert!((TimeSignature { count: 5, unit: 2 }.expected_quarter_beats() - 10.0).abs() < 1e-9);
         assert!((TimeSignature { count: 4, unit: 0 }.expected_quarter_beats() - 4.0).abs() < 1e-9);
 
+        assert_eq!(NoteValue::from_base_str("64th"), Some(NoteValue::SixtyFourth));
         assert_eq!(NoteValue::from_base_str("32nd"), Some(NoteValue::ThirtySecond));
         assert_eq!(NoteValue::from_base_str("1/16"), Some(NoteValue::Sixteenth));
         assert_eq!(NoteValue::from_base_str("dotted-eighth"), Some(NoteValue::Eighth));
@@ -7486,7 +7499,9 @@ parts:
         assert_eq!(NoteValue::from_base_str("half"), Some(NoteValue::Half));
         assert_eq!(NoteValue::from_base_str("whole"), Some(NoteValue::Whole));
 
-        assert_eq!(NoteValue::ThirtySecond.nudged_in_editor_cycle(-1), NoteValue::ThirtySecond);
+        assert_eq!(NoteValue::SixtyFourth.nudged_in_editor_cycle(-1), NoteValue::SixtyFourth);
+        assert_eq!(NoteValue::SixtyFourth.nudged_in_editor_cycle(1), NoteValue::ThirtySecond);
+        assert_eq!(NoteValue::ThirtySecond.nudged_in_editor_cycle(-1), NoteValue::SixtyFourth);
         assert_eq!(NoteValue::ThirtySecond.nudged_in_editor_cycle(1), NoteValue::Sixteenth);
         assert_eq!(NoteValue::Quarter.nudged_in_editor_cycle(1), NoteValue::Half);
         assert_eq!(NoteValue::Whole.nudged_in_editor_cycle(1), NoteValue::Whole);

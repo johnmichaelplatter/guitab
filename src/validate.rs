@@ -578,6 +578,12 @@ pub fn quarter_beats_to_duration(beats: f64) -> Option<Duration> {
             dots: None,
             multiple: None,
         })
+    } else if (beats - 0.09375).abs() < eps {
+        Some(Duration {
+            base: "64th".to_string(),
+            dots: Some(1),
+            multiple: None,
+        })
     } else if (beats - 0.0625).abs() < eps {
         Some(Duration {
             base: "64th".to_string(),
@@ -616,6 +622,7 @@ pub fn fitting_duration_for_remaining_beats(
         ("16th", None, 0.25),
         ("32nd", Some(1), 0.1875),
         ("32nd", None, 0.125),
+        ("64th", Some(1), 0.09375),
         ("64th", None, 0.0625),
     ];
     for &(base, dots, beats) in CANDIDATES {

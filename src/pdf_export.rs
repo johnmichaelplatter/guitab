@@ -74,10 +74,20 @@ pub fn generate_score_pdf_bytes_for_parts(
         .add_external_font(std::io::Cursor::new(epaint_default_fonts::UBUNTU_LIGHT))
         .or_else(|_| pdf_doc.add_builtin_font(BuiltinFont::Helvetica))
         .map_err(|e| format!("Failed to load text font: {:?}", e))?;
+    let jost_book_font = pdf_doc
+        .add_external_font(std::io::Cursor::new(include_bytes!(
+            "../assets/Jost/Jost-400-Book.ttf"
+        )))
+        .unwrap_or_else(|_| text_font.clone());
     let jost_bytes = include_bytes!("../assets/Jost/Jost-500-Medium.ttf");
     let jost_font = pdf_doc
         .add_external_font(std::io::Cursor::new(jost_bytes))
         .unwrap_or_else(|_| text_font.clone());
+    let jost_semi_font = pdf_doc
+        .add_external_font(std::io::Cursor::new(include_bytes!(
+            "../assets/Jost/Jost-600-Semi.ttf"
+        )))
+        .unwrap_or_else(|_| jost_font.clone());
 
     let helvetica = pdf_doc.add_builtin_font(BuiltinFont::Helvetica).ok();
     let helvetica_bold = pdf_doc.add_builtin_font(BuiltinFont::HelveticaBold).ok();
@@ -210,7 +220,9 @@ pub fn generate_score_pdf_bytes_for_parts(
                         eframe::egui::FontFamily::Name(name) => name.as_ref() == "Bravura" || name.as_ref() == "BravuraText",
                         _ => text.chars().any(|c| (c as u32) >= 0xE000 && (c as u32) <= 0xF8FF),
                     };
+                    let is_jost_book = matches!(&font_id.family, eframe::egui::FontFamily::Name(name) if name.as_ref() == "Jost Book");
                     let is_jost = matches!(&font_id.family, eframe::egui::FontFamily::Name(name) if name.as_ref() == "Jost");
+                    let is_jost_semi = matches!(&font_id.family, eframe::egui::FontFamily::Name(name) if name.as_ref() == "Jost SemiBold");
                     let is_serif = matches!(&font_id.family, eframe::egui::FontFamily::Name(name) if name.as_ref().eq_ignore_ascii_case("serif"));
                     let is_mono = matches!(&font_id.family, eframe::egui::FontFamily::Monospace);
 
@@ -231,8 +243,12 @@ pub fn generate_score_pdf_bytes_for_parts(
                     let y = Mm(page_h_val - adj_y * mm_per_px);
                     let font_ref = if is_bravura {
                         &bravura_font
+                    } else if is_jost_book {
+                        &jost_book_font
                     } else if is_jost {
                         &jost_font
+                    } else if is_jost_semi {
+                        &jost_semi_font
                     } else if is_serif {
                         match (*bold, *italic) {
                             (true, true) => times_bold_italic.as_ref().unwrap_or(&text_font),
@@ -597,7 +613,7 @@ pub fn populate_page_display_list_for_parts(
                             pos: Pos2::new(system_start_x - 6.0, str_y),
                             align: Align2::RIGHT_CENTER,
                             text: tuning_str,
-                            font_id: FontId::proportional(10.5),
+                            font_id: FontId::new(10.5, eframe::egui::FontFamily::Name("Jost Book".into())),
                             color: Color32::from_rgb(70, 70, 70),
                             bold: false,
                             italic: false,
@@ -936,6 +952,8 @@ pub fn populate_page_display_list_for_parts(
 
                 for (t_idx, tempo) in gm.tempos.iter().enumerate() {
                     let glyph = match tempo.value.base.as_str() {
+                        "64th" | "sixtyfourth" | "sixty-fourth" => "\u{ECAD}",
+                        "32nd" | "thirtysecond" | "thirty-second" => "\u{ECAB}",
                         "16th" | "sixteenth" => "\u{ECA9}",
                         "eighth" => "\u{ECA7}",
                         "quarter" => "\u{ECA5}",
@@ -1544,11 +1562,23 @@ pub fn populate_page_display_list_for_parts(
                         let nx = system_rhythm_notes[right_idx].x;
                         let sx = cx;
                         let right_flags = system_rhythm_notes[right_idx].rhythm.flag_count();
+                        let max_pair_flags = flags.max(right_flags);
+                        let eff_flag_spacing = if max_pair_flags >= 4 {
+                            3.5_f32
+                        } else {
+                            flag_spacing
+                        };
                         let shared_flags = flags.min(right_flags);
-                        let beam_thickness = if is_grace { 2.0 } else { 3.0 };
+                        let beam_thickness = if is_grace {
+                            1.6
+                        } else if max_pair_flags >= 4 {
+                            2.2
+                        } else {
+                            3.0
+                        };
 
                         for f in 0..shared_flags {
-                            let by = beam_anchor_y + beam_step_dir * (f as f32) * flag_spacing;
+                            let by = beam_anchor_y + beam_step_dir * (f as f32) * eff_flag_spacing;
                             dl.push(DrawItem {
                                 id: None,
                                 kind: DrawKind::Line {
@@ -1563,7 +1593,7 @@ pub fn populate_page_display_list_for_parts(
                         let extra = flags.saturating_sub(right_flags);
                         let stub_w = 8.0_f32;
                         for f in shared_flags..shared_flags + extra {
-                            let by = beam_anchor_y + beam_step_dir * (f as f32) * flag_spacing;
+                            let by = beam_anchor_y + beam_step_dir * (f as f32) * eff_flag_spacing;
                             dl.push(DrawItem {
                                 id: None,
                                 kind: DrawKind::Line {
@@ -1582,10 +1612,17 @@ pub fn populate_page_display_list_for_parts(
                             if flags > prev_flags {
                                 let extra = flags - prev_flags;
                                 let sx = cx;
-                                let beam_thickness = if is_grace { 2.0 } else { 3.0 };
+                                let eff_flag_spacing = if flags >= 4 { 3.5_f32 } else { flag_spacing };
+                                let beam_thickness = if is_grace {
+                                    1.6
+                                } else if flags >= 4 {
+                                    2.2
+                                } else {
+                                    3.0
+                                };
                                 let stub_w = if is_grace { 4.5_f32 } else { 6.0_f32 };
                                 for f in prev_flags..prev_flags + extra {
-                                    let by = beam_anchor_y + beam_step_dir * (f as f32) * flag_spacing;
+                                    let by = beam_anchor_y + beam_step_dir * (f as f32) * eff_flag_spacing;
                                     dl.push(DrawItem {
                                         id: None,
                                         kind: DrawKind::Line {
@@ -1602,11 +1639,12 @@ pub fn populate_page_display_list_for_parts(
                 } else {
                     // Isolated flags
                     let sx = cx;
+                    let eff_flag_spacing = if flags >= 4 { 3.5_f32 } else { flag_spacing };
                     let flag_w = if is_grace { 6.0_f32 } else { 9.0_f32 };
                     for f in 0..flags {
-                        let flag_y_start = beam_anchor_y + beam_step_dir * (f as f32) * flag_spacing;
-                        let flag_y_mid = flag_y_start + beam_step_dir * (flag_spacing * 0.5);
-                        let flag_y_end = flag_y_start + beam_step_dir * (flag_spacing + 2.0);
+                        let flag_y_start = beam_anchor_y + beam_step_dir * (f as f32) * eff_flag_spacing;
+                        let flag_y_mid = flag_y_start + beam_step_dir * (eff_flag_spacing * 0.5);
+                        let flag_y_end = flag_y_start + beam_step_dir * (eff_flag_spacing + 1.8);
                         dl.push(DrawItem {
                             id: None,
                             kind: DrawKind::Line {

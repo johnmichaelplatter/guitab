@@ -545,12 +545,23 @@ impl MnxEditorApp {
 
             egui::MenuBar::new().ui(ui, |ui| {
                 ui.scope(|ui| {
-                    ui.spacing_mut().button_padding = egui::vec2(10.0, 5.0);
-                    ui.visuals_mut().widgets.hovered.weak_bg_fill = theme.bg_elevated.to_color32();
+                    let menu_hover_fill = theme
+                        .accent_royal
+                        .with_alpha(if theme.dark_mode { 125 } else { 52 })
+                        .to_color32();
+                    let menu_open_fill = theme
+                        .accent_royal
+                        .with_alpha(if theme.dark_mode { 155 } else { 72 })
+                        .to_color32();
+                    ui.spacing_mut().button_padding = egui::vec2(10.0, 6.0);
+                    ui.visuals_mut().widgets.hovered.weak_bg_fill = menu_hover_fill;
+                    ui.visuals_mut().widgets.hovered.bg_fill = menu_hover_fill;
                     ui.visuals_mut().widgets.hovered.bg_stroke =
-                        egui::Stroke::new(1.0, theme.border_strong.to_color32());
-                    ui.visuals_mut().widgets.open.weak_bg_fill =
-                        theme.bg_toolbar_group.to_color32();
+                        egui::Stroke::new(1.0, theme.accent_neon.to_color32());
+                    ui.visuals_mut().widgets.hovered.fg_stroke =
+                        egui::Stroke::new(1.2, theme.text_primary.to_color32());
+                    ui.visuals_mut().widgets.open.weak_bg_fill = menu_open_fill;
+                    ui.visuals_mut().widgets.open.bg_fill = menu_open_fill;
                     ui.visuals_mut().widgets.open.bg_stroke =
                         egui::Stroke::new(1.0, theme.accent_neon.to_color32());
 

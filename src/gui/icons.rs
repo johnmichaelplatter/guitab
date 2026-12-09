@@ -15,6 +15,7 @@ pub enum UiIcon {
     Eighth,
     Sixteenth,
     ThirtySecond,
+    SixtyFourth,
     Dot,
     Rest,
     Tuplet,
@@ -58,6 +59,7 @@ impl UiIcon {
         Self::Eighth,
         Self::Sixteenth,
         Self::ThirtySecond,
+        Self::SixtyFourth,
         Self::Dot,
         Self::Rest,
         Self::Tuplet,
@@ -128,6 +130,9 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: UiIcon, color: Colo
         }
         UiIcon::ThirtySecond => {
             paint_smufl_centered(painter, rect, "\u{E1DB}", "BravuraText", s * 0.86, color)
+        }
+        UiIcon::SixtyFourth => {
+            paint_smufl_centered(painter, rect, "\u{E1DD}", "BravuraText", s * 0.86, color)
         }
         UiIcon::Dot => {
             painter.circle_filled(c, (s * 0.14).max(2.2), color);

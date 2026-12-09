@@ -26,6 +26,7 @@ const QUARTER_PNG: &[u8] = include_bytes!("../../assets/quarter.png");
 const EIGHTH_PNG: &[u8] = include_bytes!("../../assets/eighth.png");
 const SIXTEENTH_PNG: &[u8] = include_bytes!("../../assets/16th.png");
 const THIRTYSECOND_PNG: &[u8] = include_bytes!("../../assets/32nd.png");
+const SIXTYFOURTH_PNG: &[u8] = include_bytes!("../../assets/64th.png");
 const DOT_PNG: &[u8] = include_bytes!("../../assets/dot.png");
 
 pub struct DurationTextures {
@@ -35,6 +36,7 @@ pub struct DurationTextures {
     pub eighth: egui::TextureHandle,
     pub sixteenth: egui::TextureHandle,
     pub thirty_second: egui::TextureHandle,
+    pub sixty_fourth: egui::TextureHandle,
     pub dot: egui::TextureHandle,
 }
 
@@ -73,6 +75,7 @@ impl DurationTextures {
             eighth: load_texture_from_bytes(ctx, "icon_eighth", EIGHTH_PNG),
             sixteenth: load_texture_from_bytes(ctx, "icon_sixteenth", SIXTEENTH_PNG),
             thirty_second: load_texture_from_bytes(ctx, "icon_thirty_second", THIRTYSECOND_PNG),
+            sixty_fourth: load_texture_from_bytes(ctx, "icon_sixty_fourth", SIXTYFOURTH_PNG),
             dot: load_texture_from_bytes(ctx, "icon_dot", DOT_PNG),
         }
     }
@@ -878,6 +881,8 @@ impl MnxEditorApp {
             "quarter" => 1.0,
             "eighth" => 0.5,
             "16th" | "sixteenth" => 0.25,
+            "32nd" | "thirtysecond" => 0.125,
+            "64th" | "sixtyfourth" => 0.0625,
             _ => 1.0,
         }
     }

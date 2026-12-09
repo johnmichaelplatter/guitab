@@ -922,13 +922,14 @@ impl MnxEditorApp {
                 return;
             }
 
-            // Duration keyboard shortcuts: 8 (whole), 7 (half), 6 (quarter), 5 (eighth), 4 (16th), 3 (32nd), . (dot)
+            // Duration keyboard shortcuts: 8 (whole), 7 (half), 6 (quarter), 5 (eighth), 4 (16th), 3 (32nd), 2 (64th), . (dot)
             let key_8 = ui.input(|i| i.key_pressed(egui::Key::Num8));
             let key_7 = ui.input(|i| i.key_pressed(egui::Key::Num7));
             let key_6 = ui.input(|i| i.key_pressed(egui::Key::Num6));
             let key_5 = ui.input(|i| i.key_pressed(egui::Key::Num5));
             let key_4 = ui.input(|i| i.key_pressed(egui::Key::Num4));
             let key_3 = ui.input(|i| i.key_pressed(egui::Key::Num3));
+            let key_2 = ui.input(|i| i.key_pressed(egui::Key::Num2));
             let key_dot = ui.input(|i| {
                 !i.modifiers.shift
                     && !i.modifiers.command
@@ -964,6 +965,8 @@ impl MnxEditorApp {
                 self.change_selected_duration_base("16th");
             } else if key_3 {
                 self.change_selected_duration_base("32nd");
+            } else if key_2 {
+                self.change_selected_duration_base("64th");
             } else if key_dot {
                 self.toggle_selected_duration_dot();
             }

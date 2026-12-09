@@ -136,6 +136,7 @@ pub enum Rhythm {
     Eighth,
     Sixteenth,
     ThirtySecond,
+    SixtyFourth,
 }
 
 impl Rhythm {
@@ -149,6 +150,7 @@ impl Rhythm {
             Rhythm::Eighth => 0.5,
             Rhythm::Sixteenth => 0.25,
             Rhythm::ThirtySecond => 0.125,
+            Rhythm::SixtyFourth => 0.0625,
         }
     }
 
@@ -159,6 +161,7 @@ impl Rhythm {
             Rhythm::Eighth => 1,
             Rhythm::Sixteenth => 2,
             Rhythm::ThirtySecond => 3,
+            Rhythm::SixtyFourth => 4,
         }
     }
 }
@@ -171,9 +174,11 @@ pub(crate) fn parse_rhythm(base: &str) -> (Rhythm, bool) {
         Rhythm::Whole
     } else if s.contains("half") {
         Rhythm::Half
-    } else if s.contains("32nd") || s.contains("thirtysecond") {
+    } else if s.contains("64th") || s.contains("sixtyfourth") || s.contains("sixty-fourth") || s == "1/64" {
+        Rhythm::SixtyFourth
+    } else if s.contains("32nd") || s.contains("thirtysecond") || s.contains("thirty-second") || s == "1/32" {
         Rhythm::ThirtySecond
-    } else if s.contains("16th") || s.contains("sixteenth") {
+    } else if s.contains("16th") || s.contains("sixteenth") || s == "1/16" {
         Rhythm::Sixteenth
     } else if s.contains("eighth") {
         Rhythm::Eighth
@@ -206,7 +211,7 @@ pub fn duration_spacing_weight(beats: f64) -> f32 {
     } else if beats >= 0.25 {
         (0.85 + 0.40 * (beats as f32 - 0.5)).max(0.75)
     } else {
-        (0.75 + 0.533 * (beats as f32 - 0.25)).max(0.60)
+        (0.75 + 0.533 * (beats as f32 - 0.25)).max(0.55)
     }
 }
 
@@ -480,7 +485,9 @@ pub fn compute_part_max_prefix_width(ui: &egui::Ui, part: &Part) -> f32 {
     if prefixes.is_empty() {
         return 0.0;
     }
-    let font_id = FontId::monospace(14.0);
+    let font_id = crate::gui::theme::UiThemeTokens::from_ui(ui)
+        .font_string_labels
+        .font_id();
     prefixes
         .iter()
         .map(|p| {
@@ -525,12 +532,13 @@ pub fn compute_part_max_name_width(
     zoom: f32,
 ) -> f32 {
     let z = zoom.clamp(0.25, 2.5);
+    let theme = crate::gui::theme::UiThemeTokens::from_ui(ui);
     let (name_opt, subtitle_opt) = part_label_strings(part, part_idx);
     let mut w = 0.0_f32;
     if let Some(name) = name_opt {
         let g = ui.painter().layout_no_wrap(
             name,
-            FontId::new(14.5 * z, egui::FontFamily::Proportional),
+            theme.font_part_header.font_id_scaled(z),
             Color32::WHITE,
         );
         w = w.max(g.size().x);
@@ -538,7 +546,7 @@ pub fn compute_part_max_name_width(
     if let Some(sub) = subtitle_opt {
         let g = ui.painter().layout_no_wrap(
             sub,
-            FontId::new(11.0 * z, egui::FontFamily::Proportional),
+            theme.font_part_header.font_id_scaled(z * 0.76),
             Color32::WHITE,
         );
         w = w.max(g.size().x);
@@ -798,9 +806,13 @@ pub fn draw_tablature(
 
     // ── Fonts ─────────────────────────────────────────────────────────────────
 
-    let prefix_font_id = FontId::monospace(14.0 * z);
-    let fret_font_id = FontId::new(15.0 * z, egui::FontFamily::Name("Jost".into()));
-    let grace_fret_font_id = FontId::new(10.5 * z, egui::FontFamily::Name("Jost".into()));
+    let theme = crate::gui::theme::UiThemeTokens::from_ui(ui);
+    let prefix_font_id = theme.font_string_labels.font_id_scaled(z);
+    let fret_font_id = theme.font_fret.font_id_scaled(z);
+    let grace_fret_font_id = theme.font_fret.font_id_scaled(0.70 * z);
+    let part_header_font_id = theme.font_part_header.font_id_scaled(z);
+    let part_subtitle_font_id = theme.font_part_header.font_id_scaled(0.76 * z);
+    let lyrics_base_font_id = theme.font_lyrics.font_id_scaled(z);
 
     // ── Left Instrument Name + String / Percussion line labels ────────────────
 
@@ -936,7 +948,6 @@ pub fn draw_tablature(
     let (response, painter) =
         ui.allocate_painter(Vec2::new(total_width, total_height), egui::Sense::click());
     let rect = response.rect;
-    let theme = crate::gui::theme::UiThemeTokens::from_ui(ui);
 
     let first_barline_x = rect.min.x + first_barline_offset;
     let label_x = first_barline_x - label_gap;
@@ -1027,7 +1038,7 @@ pub fn draw_tablature(
                 Pos2::new(name_box_right - 2.0 * z, ny),
                 egui::Align2::RIGHT_CENTER,
                 name,
-                FontId::new(14.5 * z, egui::FontFamily::Proportional),
+                part_header_font_id.clone(),
                 name_color,
             );
         }
@@ -1041,7 +1052,7 @@ pub fn draw_tablature(
                 Pos2::new(name_box_right - 2.0 * z, sy),
                 egui::Align2::RIGHT_CENTER,
                 sub,
-                FontId::new(11.0 * z, egui::FontFamily::Proportional),
+                part_subtitle_font_id.clone(),
                 theme.text_secondary.to_color32(),
             );
         }
@@ -1060,10 +1071,10 @@ pub fn draw_tablature(
             let alpha = (fade * max_alpha).round().clamp(0.0, 255.0) as u8;
             if alpha > 0 {
                 let ghost_color = theme.text_primary.with_alpha(alpha).to_color32();
-                let mut font_sz = 14.0 * z;
+                let mut font_sz = theme.font_part_header.size * z;
                 let mut galley = painter.layout_no_wrap(
                     name.clone(),
-                    FontId::new(font_sz, egui::FontFamily::Proportional),
+                    FontId::new(font_sz, theme.font_part_header.family.to_egui_family()),
                     ghost_color,
                 );
                 let max_span = (barline_bot_y - barline_top_y + 16.0 * z).max(28.0 * z);
@@ -1071,7 +1082,7 @@ pub fn draw_tablature(
                     font_sz = (font_sz * (max_span / galley.size().x)).max(8.5);
                     galley = painter.layout_no_wrap(
                         name.clone(),
-                        FontId::new(font_sz, egui::FontFamily::Proportional),
+                        FontId::new(font_sz, theme.font_part_header.family.to_egui_family()),
                         ghost_color,
                     );
                 }
@@ -1467,6 +1478,8 @@ pub fn draw_tablature(
                             };
                             if in_range {
                                 let glyph = match tempo.value.base.as_str() {
+                                    "64th" | "sixtyfourth" | "sixty-fourth" => "\u{ECAD}",
+                                    "32nd" | "thirtysecond" | "thirty-second" => "\u{ECAB}",
                                     "16th" | "sixteenth" => "\u{ECA9}",
                                     "eighth" => "\u{ECA7}",
                                     "quarter" => "\u{ECA5}",
@@ -2833,12 +2846,24 @@ pub fn draw_tablature(
                 let nx = rhythm_notes[right_idx].x; // right note stem x
                 let sx = cx; // this note stem x
                 let right_flags = rhythm_notes[right_idx].rhythm.flag_count();
+                let max_pair_flags = flags.max(right_flags);
+                let eff_flag_spacing = if max_pair_flags >= 4 {
+                    3.7_f32 * z
+                } else {
+                    flag_spacing
+                };
+                let beam_thickness = if is_grace {
+                    1.8
+                } else if max_pair_flags >= 4 {
+                    2.3
+                } else {
+                    3.0
+                };
 
                 // How many beam lines to draw between this note and the right note
                 let shared_flags = flags.min(right_flags);
-                let beam_thickness = if is_grace { 2.0 } else { 3.0 };
                 for f in 0..shared_flags {
-                    let by = beam_anchor_y + beam_step_dir * (f as f32) * flag_spacing;
+                    let by = beam_anchor_y + beam_step_dir * (f as f32) * eff_flag_spacing;
                     painter.line_segment(
                         [Pos2::new(sx, by), Pos2::new(nx, by)],
                         Stroke::new(beam_thickness, note_color),
@@ -2849,7 +2874,7 @@ pub fn draw_tablature(
                 let extra = flags.saturating_sub(right_flags);
                 let stub_w = if is_grace { event_spacing * 0.25 } else { event_spacing * 0.35 };
                 for f in shared_flags..shared_flags + extra {
-                    let by = beam_anchor_y + beam_step_dir * (f as f32) * flag_spacing;
+                    let by = beam_anchor_y + beam_step_dir * (f as f32) * eff_flag_spacing;
                     painter.line_segment(
                         [Pos2::new(sx, by), Pos2::new(sx + stub_w, by)],
                         Stroke::new(beam_thickness, this_stem_color),
@@ -2864,10 +2889,21 @@ pub fn draw_tablature(
                     if flags > prev_flags {
                         let extra = flags - prev_flags;
                         let sx = cx;
-                        let beam_thickness = if is_grace { 2.0 } else { 3.0 };
+                        let eff_flag_spacing = if flags >= 4 {
+                            3.7_f32 * z
+                        } else {
+                            flag_spacing
+                        };
+                        let beam_thickness = if is_grace {
+                            1.8
+                        } else if flags >= 4 {
+                            2.3
+                        } else {
+                            3.0
+                        };
                         let stub_w = if is_grace { event_spacing * 0.25 } else { event_spacing * 0.35 };
                         for f in prev_flags..prev_flags + extra {
-                            let by = beam_anchor_y + beam_step_dir * (f as f32) * flag_spacing;
+                            let by = beam_anchor_y + beam_step_dir * (f as f32) * eff_flag_spacing;
                             painter.line_segment(
                                 [Pos2::new(sx - stub_w, by), Pos2::new(sx, by)],
                                 Stroke::new(beam_thickness, this_stem_color),
@@ -2879,11 +2915,16 @@ pub fn draw_tablature(
         } else {
             // Isolated note — draw flag(s) attached at beam_anchor_y angling towards staff
             let sx = cx;
+            let eff_flag_spacing = if flags >= 4 {
+                3.7_f32 * z
+            } else {
+                flag_spacing
+            };
             let flag_w = if is_grace { event_spacing * 0.25 } else { event_spacing * 0.45 };
             for f in 0..flags {
-                let flag_y_start = beam_anchor_y + beam_step_dir * (f as f32) * flag_spacing;
-                let flag_y_mid = flag_y_start + beam_step_dir * (flag_spacing * 0.5);
-                let flag_y_end = flag_y_start + beam_step_dir * (flag_spacing + 2.0);
+                let flag_y_start = beam_anchor_y + beam_step_dir * (f as f32) * eff_flag_spacing;
+                let flag_y_mid = flag_y_start + beam_step_dir * (eff_flag_spacing * 0.5);
+                let flag_y_end = flag_y_start + beam_step_dir * (eff_flag_spacing + 1.8 * z);
                 painter.line_segment(
                     [
                         Pos2::new(sx, flag_y_start),
@@ -2911,7 +2952,7 @@ pub fn draw_tablature(
     };
     for (i, lyr) in rendered_lyrics.iter().enumerate() {
         let y = lyrics_y + (lyr.line as f32) * (18.0 * z);
-        let font_id = FontId::proportional(13.0 * z);
+        let font_id = lyrics_base_font_id.clone();
 
         let clean_text = lyr.text.trim_end_matches('-').trim_end_matches('_');
         let char_count = clean_text.chars().count();
