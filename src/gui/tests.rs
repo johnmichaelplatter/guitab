@@ -9596,5 +9596,148 @@ parts:
             Some(original_base)
         );
     }
+
+    #[test]
+    fn test_new_grid_grace_tuplet_roll_timesig_text_hotkeys() {
+        let mut app = MnxEditorApp::new_with_optional_example(Some(
+            MnxEditorApp::default_empty_yaml(),
+        ));
+        app.mutate_doc(|doc| {
+            if let Some(crate::mnx::SequenceItem::Event(ev)) =
+                doc.parts[0].measures[0].sequences[0].content.first_mut()
+            {
+                ev.rest = None;
+                ev.notes.push(crate::mnx::Note {
+                    id: None,
+                    pitch: crate::mnx::Pitch {
+                        step: "E".to_string(),
+                        octave: 2,
+                        alter: None,
+                        ext: Default::default(),
+                    },
+                    ext: crate::mnx::NoteExt {
+                        string: Some(6),
+                        fret: Some(0),
+                        decimal_fret: None,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                });
+                ev.notes.push(crate::mnx::Note {
+                    id: None,
+                    pitch: crate::mnx::Pitch {
+                        step: "A".to_string(),
+                        octave: 2,
+                        alter: None,
+                        ext: Default::default(),
+                    },
+                    ext: crate::mnx::NoteExt {
+                        string: Some(5),
+                        fret: Some(0),
+                        decimal_fret: None,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                });
+            }
+            Some(())
+        });
+        app.selected_event_idx = Some(0);
+        let ctx = eframe::egui::Context::default();
+        let mut warmup = ctx.run_ui(eframe::egui::RawInput::default(), |_ui| {});
+        warmup.textures_delta.clear();
+
+        let send_key = |app: &mut MnxEditorApp, key: eframe::egui::Key, mods: eframe::egui::Modifiers| {
+            let input = eframe::egui::RawInput {
+                events: vec![
+                    eframe::egui::Event::ModifiersChanged(mods),
+                    eframe::egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: mods,
+                    },
+                ],
+                ..Default::default()
+            };
+            let ranges = std::sync::Arc::clone(&app.cached_event_ranges);
+            let total = app.active_part_event_count();
+            let mut out = ctx.run_ui(input, |ui| {
+                app.handle_keyboard_input(ui, false, &ranges, total);
+            });
+            out.textures_delta.clear();
+        };
+
+        // 1. Ctrl+3/4/5/6 sets Grid step without mutating note duration
+        let orig_dur = app.get_selected_event_duration().unwrap().base;
+        let ctrl_mods = eframe::egui::Modifiers {
+            ctrl: true,
+            ..Default::default()
+        };
+        for (key, expected_grid) in [
+            (eframe::egui::Key::Num3, "16th"),
+            (eframe::egui::Key::Num4, "eighth"),
+            (eframe::egui::Key::Num5, "quarter"),
+            (eframe::egui::Key::Num6, "half"),
+        ] {
+            send_key(&mut app, key, ctrl_mods);
+            assert_eq!(app.current_grid, expected_grid);
+            assert_eq!(app.get_selected_event_duration().unwrap().base, orig_dur);
+        }
+
+        // 2. C -> Roll chord up (low to high), Shift+C -> down (high to low)
+        send_key(&mut app, eframe::egui::Key::C, eframe::egui::Modifiers::NONE);
+        assert!(app.is_selected_event_arpeggiated("up"));
+        send_key(&mut app, eframe::egui::Key::C, eframe::egui::Modifiers::SHIFT);
+        assert!(app.is_selected_event_arpeggiated("down"));
+        // Toggle off and verify Cmd+C copies without adding arpeggio
+        send_key(&mut app, eframe::egui::Key::C, eframe::egui::Modifiers::SHIFT);
+        assert!(!app.is_selected_event_arpeggiated("down"));
+        send_key(
+            &mut app,
+            eframe::egui::Key::C,
+            eframe::egui::Modifiers::COMMAND,
+        );
+        assert!(!app.is_selected_event_arpeggiated("up"));
+        assert!(!app.is_selected_event_arpeggiated("down"));
+
+        // 3. ';' -> opens CreateTuplet dialog
+        send_key(
+            &mut app,
+            eframe::egui::Key::Semicolon,
+            eframe::egui::Modifiers::NONE,
+        );
+        assert!(matches!(app.active_dialog, ActiveDialog::CreateTuplet { .. }));
+        app.active_dialog = ActiveDialog::None;
+
+        // 4. Shift+M -> opens InsertTimeSignature dialog
+        send_key(&mut app, eframe::egui::Key::M, eframe::egui::Modifiers::SHIFT);
+        assert!(matches!(
+            app.active_dialog,
+            ActiveDialog::InsertTimeSignature { .. }
+        ));
+        app.active_dialog = ActiveDialog::None;
+
+        // 5. Cmd/Ctrl+T -> opens InsertTextMarking dialog
+        send_key(
+            &mut app,
+            eframe::egui::Key::T,
+            eframe::egui::Modifiers::COMMAND,
+        );
+        assert!(matches!(
+            app.active_dialog,
+            ActiveDialog::InsertTextMarking { .. }
+        ));
+        app.active_dialog = ActiveDialog::None;
+
+        // 6. G -> toggles grace note
+        let before_events = app.active_part_event_count();
+        send_key(&mut app, eframe::egui::Key::G, eframe::egui::Modifiers::NONE);
+        assert!(
+            app.active_part_event_count() > before_events,
+            "G hotkey should insert a grace note before selected event"
+        );
+    }
 }
 

@@ -538,8 +538,28 @@ impl MnxEditorApp {
 
         if cmd {
             let p_pressed = ui.input(|i| i.key_pressed(egui::Key::P));
+            let t_pressed = ui.input(|i| i.key_pressed(egui::Key::T));
             let up_pressed = ui.input(|i| i.key_pressed(egui::Key::ArrowUp));
             let down_pressed = ui.input(|i| i.key_pressed(egui::Key::ArrowDown));
+
+            if ctrl_down && !editor_focused && !self.is_editing_lyric {
+                let grid_choice = if ui.input(|i| i.key_pressed(egui::Key::Num3)) {
+                    Some("16th")
+                } else if ui.input(|i| i.key_pressed(egui::Key::Num4)) {
+                    Some("eighth")
+                } else if ui.input(|i| i.key_pressed(egui::Key::Num5)) {
+                    Some("quarter")
+                } else if ui.input(|i| i.key_pressed(egui::Key::Num6)) {
+                    Some("half")
+                } else {
+                    None
+                };
+                if let Some(grid) = grid_choice {
+                    self.current_grid = grid.to_string();
+                    ui.input_mut(|i| i.events.clear());
+                    return;
+                }
+            }
 
             if n_pressed {
                 self.new_file();
@@ -575,6 +595,12 @@ impl MnxEditorApp {
                 } else {
                     self.action_duplicate_overwrite();
                 }
+                ui.input_mut(|i| i.events.clear());
+                return;
+            } else if !editor_focused && !self.is_editing_lyric && t_pressed {
+                let target_event_idx = self.selected_event_idx.unwrap_or(0);
+                self.is_editing_fret = false;
+                self.open_text_marking_dialog(target_event_idx);
                 ui.input_mut(|i| i.events.clear());
                 return;
             } else if !editor_focused && !self.is_editing_lyric && p_pressed {
@@ -917,14 +943,50 @@ impl MnxEditorApp {
                 return;
             }
 
+            let shift_m_pressed = ui.input(|i| {
+                !i.modifiers.command
+                    && !i.modifiers.ctrl
+                    && i.modifiers.shift
+                    && i.key_pressed(egui::Key::M)
+            });
+            if shift_m_pressed {
+                self.open_insert_time_signature_dialog();
+                ui.input_mut(|i| i.events.clear());
+                return;
+            }
+
+            let g_pressed = ui.input(|i| {
+                !i.modifiers.command
+                    && !i.modifiers.ctrl
+                    && !i.modifiers.shift
+                    && i.key_pressed(egui::Key::G)
+            });
+            if g_pressed {
+                self.action_toggle_grace();
+                ui.input_mut(|i| i.events.clear());
+                return;
+            }
+
+            let semicolon_pressed = ui.input(|i| {
+                !i.modifiers.command
+                    && !i.modifiers.ctrl
+                    && !i.modifiers.shift
+                    && i.key_pressed(egui::Key::Semicolon)
+            });
+            if semicolon_pressed {
+                self.handle_tuplet_button_click();
+                ui.input_mut(|i| i.events.clear());
+                return;
+            }
+
             // Duration keyboard shortcuts: 8 (whole), 7 (half), 6 (quarter), 5 (eighth), 4 (16th), 3 (32nd), 2 (64th), . (dot)
-            let key_8 = ui.input(|i| i.key_pressed(egui::Key::Num8));
-            let key_7 = ui.input(|i| i.key_pressed(egui::Key::Num7));
-            let key_6 = ui.input(|i| i.key_pressed(egui::Key::Num6));
-            let key_5 = ui.input(|i| i.key_pressed(egui::Key::Num5));
-            let key_4 = ui.input(|i| i.key_pressed(egui::Key::Num4));
-            let key_3 = ui.input(|i| i.key_pressed(egui::Key::Num3));
-            let key_2 = ui.input(|i| i.key_pressed(egui::Key::Num2));
+            let key_8 = !cmd && ui.input(|i| i.key_pressed(egui::Key::Num8));
+            let key_7 = !cmd && ui.input(|i| i.key_pressed(egui::Key::Num7));
+            let key_6 = !cmd && ui.input(|i| i.key_pressed(egui::Key::Num6));
+            let key_5 = !cmd && ui.input(|i| i.key_pressed(egui::Key::Num5));
+            let key_4 = !cmd && ui.input(|i| i.key_pressed(egui::Key::Num4));
+            let key_3 = !cmd && ui.input(|i| i.key_pressed(egui::Key::Num3));
+            let key_2 = !cmd && ui.input(|i| i.key_pressed(egui::Key::Num2));
             let key_dot = ui.input(|i| {
                 !i.modifiers.shift
                     && !i.modifiers.command
@@ -973,6 +1035,18 @@ impl MnxEditorApp {
                 let l_pressed = ui.input(|i| !i.modifiers.shift && i.key_pressed(egui::Key::L));
                 let b_pressed = ui.input(|i| !i.modifiers.shift && i.key_pressed(egui::Key::B));
                 let h_pressed = ui.input(|i| !i.modifiers.any() && i.key_pressed(egui::Key::H));
+                let shift_c_pressed = ui.input(|i| {
+                    !i.modifiers.command
+                        && !i.modifiers.ctrl
+                        && i.modifiers.shift
+                        && i.key_pressed(egui::Key::C)
+                });
+                let plain_c_pressed = ui.input(|i| {
+                    !i.modifiers.command
+                        && !i.modifiers.ctrl
+                        && !i.modifiers.shift
+                        && i.key_pressed(egui::Key::C)
+                });
 
                 if shift_t_pressed {
                     self.action_add_tie();
@@ -986,6 +1060,10 @@ impl MnxEditorApp {
                     self.action_edit_bend();
                 } else if h_pressed {
                     self.action_toggle_harmonic();
+                } else if shift_c_pressed {
+                    self.action_toggle_arpeggio("down");
+                } else if plain_c_pressed {
+                    self.action_toggle_arpeggio("up");
                 }
             }
 

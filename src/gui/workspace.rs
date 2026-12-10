@@ -66,7 +66,7 @@ impl MnxEditorApp {
         };
     }
 
-    fn open_insert_time_signature_dialog(&mut self) {
+    pub(crate) fn open_insert_time_signature_dialog(&mut self) {
         let mut m_idx = 0;
         if let Some(doc) = &self.parsed_mnx {
             if let Some(part) = doc
@@ -1211,8 +1211,8 @@ impl MnxEditorApp {
                 ui.painter().rect(
                     rect.shrink(1.0),
                     r_sm,
-                    theme.bg_input.with_alpha(75).to_color32(),
-                    egui::Stroke::new(1.0, theme.border_subtle.with_alpha(75).to_color32()),
+                    theme.bg_input.with_alpha(0).to_color32(),
+                    egui::Stroke::new(1.0, theme.border_subtle.with_alpha(0).to_color32()),
                     egui::StrokeKind::Inside,
                 );
             }
@@ -1589,7 +1589,7 @@ impl MnxEditorApp {
                                         is_tuplet,
                                         true,
                                         "Tuplet",
-                                        None,
+                                        Some(";"),
                                         |ui, rect, tint| {
                                             let center = rect.center();
                                             ui.painter().text(
@@ -1646,7 +1646,7 @@ impl MnxEditorApp {
                                         is_grace,
                                         true,
                                         "Insert Grace Notes",
-                                        None,
+                                        Some("G"),
                                         |ui, rect, tint| {
                                             let font_id = egui::FontId::new(
                                                 28.0,
@@ -1670,70 +1670,56 @@ impl MnxEditorApp {
                         });
 
                         ui.add_space(4.0);
-                        // ── 3. Grid Step ─────────────────────────────────────────────
+                        // ── 3. Grid Step (4-col pill matching 3-col width: 4*22 + 3*2 = 94px) ─
                         ui.label(
                             egui::RichText::new("Grid")
                                 .size(11.0)
                                 .strong()
                                 .color(theme.text_muted.to_color32()),
                         );
-                        ui.scope(|ui| {
-                            ui.spacing_mut().interact_size.y = 30.0;
-                            let combo_resp = egui::ComboBox::from_id_salt("current_grid_combo")
-                                .width(56.0)
-                                .selected_text("")
-                                .show_ui(ui, |ui| {
-                                    ui.spacing_mut().interact_size.y = 18.0;
-                                    ui.selectable_value(
-                                        &mut self.current_grid,
-                                        "half".to_string(),
-                                        egui::RichText::new("\u{ECA3}")
-                                            .family(egui::FontFamily::Name("BravuraText".into()))
-                                            .size(20.0),
-                                    );
-                                    ui.selectable_value(
-                                        &mut self.current_grid,
-                                        "quarter".to_string(),
-                                        egui::RichText::new("\u{ECA5}")
-                                            .family(egui::FontFamily::Name("BravuraText".into()))
-                                            .size(20.0),
-                                    );
-                                    ui.selectable_value(
-                                        &mut self.current_grid,
-                                        "eighth".to_string(),
-                                        egui::RichText::new("\u{ECA7}")
-                                            .family(egui::FontFamily::Name("BravuraText".into()))
-                                            .size(20.0),
-                                    );
-                                    ui.selectable_value(
-                                        &mut self.current_grid,
-                                        "16th".to_string(),
-                                        egui::RichText::new("\u{ECA9}")
-                                            .family(egui::FontFamily::Name("BravuraText".into()))
-                                            .size(20.0),
-                                    );
-                                });
-                            let c_rect = combo_resp.response.rect;
-                            if ui.is_rect_visible(c_rect) {
-                                let visuals = ui.style().interact(&combo_resp.response);
-                                let glyph = match self.current_grid.as_str() {
-                                    "half" => "\u{ECA3}",
-                                    "eighth" => "\u{ECA7}",
-                                    "16th" | "sixteenth" => "\u{ECA9}",
-                                    _ => "\u{ECA5}",
+                        toolbar_pill_group(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                let grid_btn_size = egui::vec2(22.0, btn_size.y);
+                                let grid_items: [(&str, &str, &str, &str); 4] = [
+                                    ("16th", "\u{ECA9}", "Grid Step: 16th Note", "Ctrl+3"),
+                                    ("eighth", "\u{ECA7}", "Grid Step: Eighth Note", "Ctrl+4"),
+                                    ("quarter", "\u{ECA5}", "Grid Step: Quarter Note", "Ctrl+5"),
+                                    ("half", "\u{ECA3}", "Grid Step: Half Note", "Ctrl+6"),
+                                ];
+                                let active_grid = match self.current_grid.as_str() {
+                                    "16th" | "sixteenth" => "16th",
+                                    "eighth" => "eighth",
+                                    "half" => "half",
+                                    _ => "quarter",
                                 };
-                                let font_id = egui::FontId::new(
-                                    20.0,
-                                    egui::FontFamily::Name("BravuraText".into()),
-                                );
-                                ui.painter().text(
-                                    egui::pos2(c_rect.left() + 18.0, c_rect.center().y - 4.0),
-                                    egui::Align2::CENTER_CENTER,
-                                    glyph,
-                                    font_id,
-                                    visuals.text_color(),
-                                );
-                            }
+                                for (val, glyph, tip, shortcut) in grid_items {
+                                    if pill_icon_button(
+                                        ui,
+                                        grid_btn_size,
+                                        active_grid == val,
+                                        true,
+                                        tip,
+                                        Some(shortcut),
+                                        |ui, rect, tint| {
+                                            let font_id = egui::FontId::new(
+                                                18.5,
+                                                egui::FontFamily::Name("BravuraText".into()),
+                                            );
+                                            ui.painter().text(
+                                                egui::pos2(rect.center().x, rect.center().y - 3.5),
+                                                egui::Align2::CENTER_CENTER,
+                                                glyph,
+                                                font_id,
+                                                tint,
+                                            );
+                                        },
+                                    )
+                                    .clicked()
+                                    {
+                                        self.current_grid = val.to_string();
+                                    }
+                                }
+                            });
                         });
 
                         ui.add_space(4.0);
@@ -1929,7 +1915,7 @@ impl MnxEditorApp {
                                             "Roll chord (low to high)",
                                             "Roll chord (not available on drum tabs)",
                                         ),
-                                        None,
+                                        if is_perc_active { None } else { Some("C") },
                                         |ui, rect, tint| {
                                             let font_id = egui::FontId::new(
                                                 18.0,
@@ -1957,7 +1943,7 @@ impl MnxEditorApp {
                                             "Roll chord (high to low)",
                                             "Roll chord (not available on drum tabs)",
                                         ),
-                                        None,
+                                        if is_perc_active { None } else { Some("Shift+C") },
                                         |ui, rect, tint| {
                                             let font_id = egui::FontId::new(
                                                 18.0,
@@ -2408,7 +2394,7 @@ impl MnxEditorApp {
                                         false,
                                         true,
                                         "Insert Time Signature",
-                                        None,
+                                        Some("Shift+M"),
                                         |ui, rect, tint| {
                                             let font_id = egui::FontId::new(
                                                 22.0,
@@ -2486,9 +2472,17 @@ impl MnxEditorApp {
                                     let start_event_idx = self.selected_event_idx.unwrap_or(0);
                                     self.open_lyric_dialog(start_event_idx, 1);
                                 }
+                                let cmd_key = if cfg!(target_os = "macos") {
+                                    "Cmd"
+                                } else {
+                                    "Ctrl"
+                                };
                                 if ui
                                     .add_sized(wide, egui::Button::new("Text"))
-                                    .on_hover_text("Insert Text Marking on Duration")
+                                    .on_hover_text(format!(
+                                        "Insert Text Marking on Duration ({}+T)",
+                                        cmd_key
+                                    ))
                                     .clicked()
                                 {
                                     let target_event_idx = self.selected_event_idx.unwrap_or(0);
@@ -3399,6 +3393,9 @@ impl MnxEditorApp {
                                 row(ui, "4 / 3 / 2", "16th / 32nd / 64th note");
                                 row(ui, ".", "Toggle augmentation dot");
                                 row(ui, "R", "Toggle rest / pitched note");
+                                row(ui, ";", "Create / remove tuplet");
+                                row(ui, "G", "Insert / toggle grace note");
+                                row(ui, "Ctrl+3/4/5/6", "Grid step: 16th / 8th / Quarter / Half");
                             });
 
                             hotkey_section_card(&mut cols[1], "Fret, Drum & Lyric Entry", &|ui| {
@@ -3416,7 +3413,10 @@ impl MnxEditorApp {
                                 row(ui, "L", "Toggle Slide");
                                 row(ui, "B", "Open Bend Curve Editor");
                                 row(ui, "H", "Toggle Natural Harmonic");
+                                row(ui, "C / Shift+C", "Roll chord (low-high / high-low)");
                                 row(ui, "> (Shift+.)", "Toggle Accent (>)");
+                                row(ui, "Shift+M", "Insert time signature");
+                                row(ui, &format!("{cmd}+T"), "Insert / edit text marking");
                                 row(ui, "Shift+B", "Append new measure to score");
                             });
                             cols[1].add_space(6.0);
