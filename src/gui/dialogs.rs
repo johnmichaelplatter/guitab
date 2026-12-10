@@ -3316,21 +3316,34 @@ impl MnxEditorApp {
                             }
                         }
 
-                        if let Some(node) = &matched_node {
-                            let alter_str = node
-                                .sounding_pitch
-                                .alter
-                                .as_ref()
-                                .map(|a| {
-                                    let v = a.as_semitones();
-                                    if v >= 0.0 {
-                                        format!(" (+{:.3})", v)
+                        let is_custom_fretboard =
+                            part.map(|p| p.has_custom_frets()).unwrap_or(false);
+                        let format_node_edo = |node: &crate::harmonic::HarmonicNode,
+                                               always_show_cents: bool|
+                         -> String {
+                            if let Some(tbl) = &table {
+                                let (note_name, cents_diff) =
+                                    tbl.name_node_in_edo(node, is_custom_fretboard);
+                                if cents_diff.abs() < 0.05 {
+                                    if always_show_cents {
+                                        format!("{} (0.0c)", note_name)
                                     } else {
-                                        format!(" ({:.3})", v)
+                                        note_name
                                     }
-                                })
-                                .unwrap_or_default();
+                                } else {
+                                    let sign = if cents_diff > 0.0 { "+" } else { "" };
+                                    if always_show_cents {
+                                        format!("{} ({}{:.1}c)", note_name, sign, cents_diff)
+                                    } else {
+                                        format!("{} {}{:.1}c", note_name, sign, cents_diff)
+                                    }
+                                }
+                            } else {
+                                format!("{}{}", node.sounding_pitch.step, node.sounding_pitch.octave)
+                            }
+                        };
 
+                        if let Some(node) = &matched_node {
                             ui.label(
                                 egui::RichText::new(format!(
                                     "Harmonic: {}th Harmonic ({}/{} node)",
@@ -3340,8 +3353,8 @@ impl MnxEditorApp {
                             );
                             ui.label(
                                 egui::RichText::new(format!(
-                                    "Sounding Note: {}{}{}",
-                                    node.sounding_pitch.step, node.sounding_pitch.octave, alter_str
+                                    "Sounding Note: {}",
+                                    format_node_edo(node, true)
                                 ))
                                 .strong(),
                             );
@@ -3355,36 +3368,6 @@ impl MnxEditorApp {
                             );
                             if let (Ok(touch_val), Some(tbl)) = (&parsed_touch, &table) {
                                 let (left, right) = tbl.find_nearest_neighbors(string_val, *touch_val, 2);
-                                let format_sounding = |p: &crate::mnx::Pitch| -> String {
-                                    let alt = p
-                                        .alter
-                                        .as_ref()
-                                        .map(|a| {
-                                            let v = a.as_semitones();
-                                            if (v - v.round()).abs() < 0.05 {
-                                                let iv = v.round() as i32;
-                                                if iv > 0 {
-                                                    format!(
-                                                        "#{}",
-                                                        if iv > 1 { iv.to_string() } else { String::new() }
-                                                    )
-                                                } else if iv < 0 {
-                                                    format!(
-                                                        "b{}",
-                                                        if iv < -1 { (-iv).to_string() } else { String::new() }
-                                                    )
-                                                } else {
-                                                    String::new()
-                                                }
-                                            } else if v >= 0.0 {
-                                                format!(" +{:.2}", v)
-                                            } else {
-                                                format!(" {:.2}", v)
-                                            }
-                                        })
-                                        .unwrap_or_default();
-                                    format!("{}{}{}", p.step, alt, p.octave)
-                                };
                                 if !left.is_empty() {
                                     ui.horizontal(|ui| {
                                         ui.label(
@@ -3398,7 +3381,7 @@ impl MnxEditorApp {
                                                 node.touch_fret,
                                                 node.fraction.0,
                                                 node.fraction.1,
-                                                format_sounding(&node.sounding_pitch)
+                                                format_node_edo(node, false)
                                             );
                                             if ui.small_button(lbl).clicked() {
                                                 *touch_buf = format!("{:.1}", node.touch_fret);
@@ -3419,7 +3402,7 @@ impl MnxEditorApp {
                                                 node.touch_fret,
                                                 node.fraction.0,
                                                 node.fraction.1,
-                                                format_sounding(&node.sounding_pitch)
+                                                format_node_edo(node, false)
                                             );
                                             if ui.small_button(lbl).clicked() {
                                                 *touch_buf = format!("{:.1}", node.touch_fret);

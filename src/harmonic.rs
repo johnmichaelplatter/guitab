@@ -93,6 +93,29 @@ pub fn calculate_sounding_frequency(
     (n as f64) * f_open
 }
 
+/// Names `sounding_frequency_hz` using `EdoTuning` in `naming_edo` relative to `reference_pitch`,
+/// returning `(edo_note_name_with_octave, cents_diff_from_named_note)`.
+pub fn format_frequency_in_edo(
+    sounding_frequency_hz: f64,
+    naming_edo: u32,
+    reference_pitch: &ReferencePitch,
+) -> (String, f64) {
+    let edo = naming_edo.max(1);
+    let tuning = EdoTuning::new(edo);
+    let ref_steps = tuning.pitch_to_steps(&reference_pitch.pitch);
+    let ref_hz = if reference_pitch.frequency_hz > 0.0 {
+        reference_pitch.frequency_hz
+    } else {
+        440.0
+    };
+    let freq = sounding_frequency_hz.max(1e-6);
+    let exact_total_steps = (ref_steps as f64) + (edo as f64) * (freq / ref_hz).log2();
+    let nearest_step = exact_total_steps.round() as i32;
+    let cents_diff = (exact_total_steps - (nearest_step as f64)) * (1200.0 / (edo as f64));
+    let name = tuning.format_step_name_with_octave(nearest_step);
+    (name, cents_diff)
+}
+
 /// Returns the diatonic step offset from the open string note for harmonic `n` (2..=11).
 ///
 /// - n = 2, 4, 8: Octaves (offset 0: unison/octave)
@@ -573,6 +596,14 @@ impl HarmonicLookupTable {
     /// Returns all harmonic nodes for a given string.
     pub fn get_nodes_for_string(&self, string: u8) -> Option<&[HarmonicNode]> {
         self.nodes_by_string.get(&string).map(|v| v.as_slice())
+    }
+
+    /// Names a harmonic node's sounding frequency using `edo.rs` (`EdoTuning`) for either
+    /// 53-EDO (when `use_53_edo` is true, e.g. custom fretboards) or this table's EDO,
+    /// returning `(note_name_with_octave, cents_diff_from_named_note)`.
+    pub fn name_node_in_edo(&self, node: &HarmonicNode, use_53_edo: bool) -> (String, f64) {
+        let naming_edo = if use_53_edo { 53 } else { self.edo.max(1) };
+        format_frequency_in_edo(node.sounding_frequency_hz, naming_edo, &self.reference_pitch)
     }
 
     /// Finds all harmonic nodes matching a given touch fret on a string.
@@ -1508,5 +1539,85 @@ parts:
             assert!(n.fraction.0 >= 1 && n.fraction.1 >= 2);
             assert!(!n.sounding_pitch.step.is_empty());
         }
+    }
+
+    #[test]
+    fn test_harmonic_edo_naming_and_cents_diff() {
+        // 1. Standard 12-EDO guitar (E4 open string)
+        let mut p12 = Part::default();
+        p12.ext.micro_fret_divisions = Some(12);
+        p12.ext.fret_step_multiplier = Some(1);
+        p12.ext.tuning = Some(vec![crate::mnx::StringTuning {
+            string: 1,
+            pitch: Pitch {
+                step: "E".to_string(),
+                alter: None,
+                octave: 4,
+                ext: crate::mnx::PitchExt::default(),
+            },
+        }]);
+        let tbl12 = HarmonicLookupTable::from_part(&p12);
+
+        // 2nd harmonic (fret 12.0) -> E5, 0.0 cents
+        let n2 = tbl12.find_nodes_at_touch(1, 12.0)[0];
+        let (name2, cents2) = tbl12.name_node_in_edo(n2, false);
+        assert_eq!(name2, "E5");
+        assert!(cents2.abs() < 0.05, "Expected ~0c, got {}", cents2);
+
+        // 3rd harmonic (fret 7.0) -> B5, +2.0 cents
+        let n3 = tbl12.find_nodes_at_touch(1, 7.0)[0];
+        let (name3, cents3) = tbl12.name_node_in_edo(n3, false);
+        assert_eq!(name3, "B5");
+        assert!((cents3 - 1.955).abs() < 0.1, "Expected ~+2.0c, got {}", cents3);
+
+        // 5th harmonic (fret 3.9) -> G#6, -13.7 cents
+        let n5 = tbl12.find_nodes_at_touch(1, 3.9)[0];
+        let (name5, cents5) = tbl12.name_node_in_edo(n5, false);
+        assert_eq!(name5, "G#6");
+        assert!((cents5 - (-13.686)).abs() < 0.1, "Expected ~-13.7c, got {}", cents5);
+
+        // 2. 41-EDO instrument -> uses 41-EDO naming logic in edo.rs
+        let mut p41 = Part::default();
+        p41.ext.micro_fret_divisions = Some(41);
+        p41.ext.fret_step_multiplier = Some(2);
+        p41.ext.tuning = Some(vec![crate::mnx::StringTuning {
+            string: 1,
+            pitch: Pitch {
+                step: "E".to_string(),
+                alter: None,
+                octave: 4,
+                ext: crate::mnx::PitchExt::default(),
+            },
+        }]);
+        let tbl41 = HarmonicLookupTable::from_part(&p41);
+        let n5_41 = tbl41
+            .get_nodes_for_string(1)
+            .unwrap()
+            .iter()
+            .find(|n| n.harmonic_number == 5)
+            .unwrap();
+        let (name5_41, cents5_41) = tbl41.name_node_in_edo(n5_41, false);
+        assert!(
+            cents5_41.abs() < 15.0,
+            "41-EDO 5th harmonic cents diff should be within half a 41-EDO step, got {} ({})",
+            cents5_41,
+            name5_41
+        );
+
+        // 3. Custom fretboard -> uses 53-EDO naming logic in edo.rs
+        let ref_d4 = ReferencePitch {
+            pitch: Pitch {
+                step: "D".to_string(),
+                alter: None,
+                octave: 4,
+                ext: crate::mnx::PitchExt::default(),
+            },
+            frequency_hz: 293.6647679,
+        };
+        let f_g4 = ref_d4.frequency_hz * (4.0 / 3.0);
+        let f_5th_harm = 5.0 * f_g4; // 5/4 above G6 -> vB6 in 53-EDO (+1.4 cents)
+        let (name53, cents53) = format_frequency_in_edo(f_5th_harm, 53, &ref_d4);
+        assert_eq!(name53, "vB6");
+        assert!(cents53.abs() < 2.0, "53-EDO pure 5/4 should be within 2c, got {}", cents53);
     }
 }

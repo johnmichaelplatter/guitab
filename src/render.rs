@@ -61,6 +61,36 @@ pub fn format_pitch(pitch: &Pitch, edo: u32) -> String {
 
 // ── SMuFL Time Signature helpers ─────────────────────────────────────────────
 
+/// Formats a tuplet bracket label: omits `:2` when `outer == 2`, and renders
+/// `"{inner}:{outer}"` (e.g. `"5:3"`, `"4:3"`) whenever `outer != 2`.
+pub fn format_tuplet_label(inner: u32, outer: u32) -> String {
+    if outer == 2 {
+        inner.to_string()
+    } else {
+        format!("{}:{}", inner, outer)
+    }
+}
+
+/// Computes a tuplet's displayed label from its `inner` and `outer` specifications,
+/// normalizing `outer` into units of `inner.duration` when exact (so e.g. 3 eighths
+/// in 1 quarter displays `"3"`, while 5 eighths in 3 eighths displays `"5:3"`).
+pub fn format_tuplet_label_for(tuplet: &crate::mnx::Tuplet) -> String {
+    let inner_unit = crate::validate::duration_to_quarter_beats(&tuplet.inner.duration);
+    let outer_total = crate::validate::duration_to_quarter_beats(&tuplet.outer.duration)
+        * (tuplet.outer.multiple as f64);
+    let effective_outer = if inner_unit > 0.0 {
+        let ratio = outer_total / inner_unit;
+        if (ratio - ratio.round()).abs() < 1e-4 && ratio.round() >= 1.0 {
+            ratio.round() as u32
+        } else {
+            tuplet.outer.multiple
+        }
+    } else {
+        tuplet.outer.multiple
+    };
+    format_tuplet_label(tuplet.inner.multiple, effective_outer)
+}
+
 pub(crate) fn smufl_time_sig_digits(num: u32) -> String {
     num.to_string()
         .chars()
@@ -1242,7 +1272,7 @@ pub fn draw_tablature(
 
     // ── Main event loop ───────────────────────────────────────────────────────
 
-    let mut active_tuplets: Vec<(f32, u32)> = Vec::new();
+    let mut active_tuplets: Vec<(f32, String)> = Vec::new();
     let mut tuplet_counter: usize = 0;
     let mut tuplet_stack: Vec<(usize, f64)> = Vec::new(); // (tuplet_id, scale)
 
@@ -1348,13 +1378,13 @@ pub fn draw_tablature(
                             current_scale
                         };
                         tuplet_stack.push((tuplet_counter, new_scale));
-                        active_tuplets.push((current_x, t.inner.multiple));
+                        active_tuplets.push((current_x, format_tuplet_label_for(t)));
                         continue;
                     }
                     LayoutItem::TupletEnd => {
                         tuplet_stack.pop();
                         let end_x = current_x - last_event_spacing * 0.5;
-                        if let Some((start_x, mult)) = active_tuplets.pop() {
+                        if let Some((start_x, tuplet_label)) = active_tuplets.pop() {
                             let y = staff_visual_top_y - if is_perc { 14.0 * z } else { 22.0 * z }; // Above the staff / beams
                             painter.line_segment(
                                 [
@@ -1374,7 +1404,7 @@ pub fn draw_tablature(
                             painter.text(
                                 egui::Pos2::new((start_x + end_x) / 2.0, y - 8.0 * z),
                                 egui::Align2::CENTER_CENTER,
-                                mult.to_string(),
+                                tuplet_label,
                                 FontId::monospace(11.0 * z),
                                 theme.text_muted.to_color32(),
                             );

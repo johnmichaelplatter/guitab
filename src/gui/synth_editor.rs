@@ -780,32 +780,58 @@ fn render_preset_bar(
             ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("Master Gain:").strong());
-                let slider_w = ui.spacing().slider_width;
                 let slider_rail_h = ui.spacing().slider_rail_height;
-                let gain_resp = ui.add(
-                    egui::Slider::new(&mut app.synth_lab.master_gain_db, -24.0..=12.0)
-                        .suffix(" dB")
-                        .clamping(egui::SliderClamping::Always),
-                );
-                let rail_rect = Rect::from_min_size(
+                let rail_outline_idx = ui.painter().add(egui::Shape::Noop);
+                let track_resp = ui
+                    .scope(|ui| {
+                        ui.visuals_mut().widgets.inactive.bg_fill = if theme.dark_mode {
+                            theme.bg_input.to_color32()
+                        } else {
+                            Color32::from_rgb(0xD4, 0xD8, 0xE2)
+                        };
+                        ui.add(
+                            egui::Slider::new(&mut app.synth_lab.master_gain_db, -24.0..=12.0)
+                                .show_value(false)
+                                .clamping(egui::SliderClamping::Always),
+                        )
+                    })
+                    .inner;
+                let rail_radius = slider_rail_h * 0.5;
+                let rail_rect = Rect::from_min_max(
                     Pos2::new(
-                        gain_resp.rect.min.x,
-                        gain_resp.rect.center().y - slider_rail_h * 0.5,
+                        track_resp.rect.left(),
+                        track_resp.rect.center().y - rail_radius,
                     ),
-                    Vec2::new(slider_w.min(gain_resp.rect.width()), slider_rail_h),
+                    Pos2::new(
+                        track_resp.rect.right(),
+                        track_resp.rect.center().y + rail_radius,
+                    ),
                 );
                 let rail_outline = if theme.dark_mode {
                     theme.border_subtle.to_color32()
                 } else {
                     theme.border_strong.to_color32()
                 };
-                ui.painter().rect_stroke(
-                    rail_rect,
-                    slider_rail_h * 0.5,
-                    Stroke::new(1.0, rail_outline),
-                    egui::StrokeKind::Outside,
+                ui.painter().set(
+                    rail_outline_idx,
+                    egui::epaint::RectShape::stroke(
+                        rail_rect,
+                        rail_radius,
+                        Stroke::new(1.0, rail_outline),
+                        egui::StrokeKind::Outside,
+                    ),
                 );
-                if slider_double_clicked(ui, &gain_resp) {
+                let val_resp = ui.add(
+                    egui::DragValue::new(&mut app.synth_lab.master_gain_db)
+                        .range(-24.0..=12.0)
+                        .speed(0.1)
+                        .fixed_decimals(1)
+                        .suffix(" dB"),
+                );
+
+                let reset_gain =
+                    slider_double_clicked(ui, &track_resp) || slider_double_clicked(ui, &val_resp);
+                if reset_gain {
                     app.synth_lab.master_gain_db = baseline_gain;
                     app.synth_lab.preset.body_params.post_gain_db = baseline_gain;
                     app.set_part_synth_preset(
@@ -819,7 +845,7 @@ fn render_preset_bar(
                         part_idx: app.synth_lab.target_part_idx as u8,
                         params: app.synth_lab.preset.body_params,
                     });
-                } else if gain_resp.changed() {
+                } else if track_resp.changed() || val_resp.changed() {
                     app.synth_lab.preset.body_params.post_gain_db = app.synth_lab.master_gain_db;
                     app.set_part_synth_preset(
                         app.synth_lab.target_part_idx,
@@ -4388,6 +4414,119 @@ mod drum_palette_tests {
         for w in app.synth_lab.pending_strum_notes.windows(2) {
             let delta = w[1].0.duration_since(w[0].0);
             assert!(delta.as_millis() >= 15 && delta.as_millis() <= 28);
+        }
+    }
+
+    #[test]
+    fn test_master_gain_slider_rail_and_handle_alignment_dark_and_light() {
+        use crate::gui::theme::UiThemePreset;
+        for preset in [UiThemePreset::ObsidianViolet, UiThemePreset::EditorialViolet] {
+            let ctx = egui::Context::default();
+            let mut app = MnxEditorApp::new_with_optional_example(Some(
+                MnxEditorApp::default_empty_yaml(),
+            ));
+            app.theme.set_preset(preset);
+            app.theme.apply_if_needed(&ctx);
+
+            let mut cmds = Vec::new();
+            let mut exp = false;
+            let mut imp = false;
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    render_preset_bar(ui, &mut app, &mut cmds, &mut exp, &mut imp, false);
+                });
+            });
+            out.textures_delta.clear();
+
+            // Collect all thin horizontal rail rects (~6..10px tall, >= 40px wide) and handle shapes (circle or rounded pill rect)
+            let mut filled_rails = Vec::new();
+            let mut stroked_rails = Vec::new();
+            let mut handle_centers = Vec::new();
+
+            fn visit_shape(
+                s: &egui::Shape,
+                filled_rails: &mut Vec<Rect>,
+                stroked_rails: &mut Vec<Rect>,
+                handle_centers: &mut Vec<Pos2>,
+            ) {
+                match s {
+                    egui::Shape::Vec(v) => {
+                        for child in v {
+                            visit_shape(child, filled_rails, stroked_rails, handle_centers);
+                        }
+                    }
+                    egui::Shape::Rect(rs) => {
+                        let r = rs.rect;
+                        if r.width() >= 40.0 && r.height() >= 4.0 && r.height() <= 12.0 {
+                            if rs.fill != Color32::TRANSPARENT {
+                                filled_rails.push(r);
+                            }
+                            if rs.stroke.width > 0.0 && rs.stroke.color != Color32::TRANSPARENT {
+                                stroked_rails.push(r);
+                            }
+                        } else if r.width() >= 4.0
+                            && r.width() <= 20.0
+                            && r.height() >= 8.0
+                            && r.height() <= 22.0
+                        {
+                            handle_centers.push(r.center());
+                        }
+                    }
+                    egui::Shape::Circle(cs) => {
+                        handle_centers.push(cs.center);
+                    }
+                    _ => {}
+                }
+            }
+
+            for clipped in &out.shapes {
+                visit_shape(
+                    &clipped.shape,
+                    &mut filled_rails,
+                    &mut stroked_rails,
+                    &mut handle_centers,
+                );
+            }
+
+            assert!(
+                !filled_rails.is_empty() && !stroked_rails.is_empty(),
+                "Preset {:?}: expected filled rail ({:?}) and stroked rail ({:?})",
+                preset,
+                filled_rails,
+                stroked_rails
+            );
+
+            let filled = filled_rails[0];
+            let stroked = stroked_rails[0];
+            let handle_center = handle_centers
+                .into_iter()
+                .find(|c| c.x >= filled.min.x - 2.0 && c.x <= filled.max.x + 2.0)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "Preset {:?}: expected slider handle inside rail {:?}",
+                        preset, filled
+                    )
+                });
+
+            assert!(
+                (filled.min.x - stroked.min.x).abs() <= 0.5
+                    && (filled.max.x - stroked.max.x).abs() <= 0.5
+                    && (filled.min.y - stroked.min.y).abs() <= 0.5
+                    && (filled.max.y - stroked.max.y).abs() <= 0.5,
+                "Preset {:?}: outline rail {:?} did not align with egui filled rail {:?}",
+                preset,
+                stroked,
+                filled
+            );
+            assert!(
+                (handle_center.y - filled.center().y).abs() <= 0.5
+                    && (handle_center.y - stroked.center().y).abs() <= 0.5,
+                "Preset {:?}: handle center {:?} not vertically centered on filled {:?} / stroked {:?}",
+                preset,
+                handle_center,
+                filled,
+                stroked
+            );
         }
     }
 }

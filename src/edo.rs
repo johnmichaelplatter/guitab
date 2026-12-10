@@ -79,13 +79,16 @@ impl EdoTuning {
         self.nominal_step(step) + (octave * (self.edo as i32)) + alter_steps
     }
 
-    pub fn steps_to_pitch(&self, played_steps: i32) -> crate::mnx::Pitch {
+    /// Resolves the best `(nom_char, sharps, ups, octave)` spelling for `played_steps`
+    /// using this EDO's generator and ups/downs lattice scoring.
+    pub fn step_spelling(&self, played_steps: i32) -> (char, i32, i32, i32) {
         let e = self.edo as i32;
         let step_in_octave = played_steps.rem_euclid(e);
 
         let nominals = ['C', 'D', 'E', 'F', 'G', 'A', 'B'];
         let mut best_nom = 'C';
-        let mut best_alter_steps = 0;
+        let mut best_sharps = 0;
+        let mut best_ups = 0;
         let mut best_score = i32::MAX;
 
         for &nom_char in &nominals {
@@ -108,12 +111,39 @@ impl EdoTuning {
                 if score < best_score {
                     best_score = score;
                     best_nom = nom_char;
-                    best_alter_steps = sharps * self.sharp_steps + ups;
+                    best_sharps = sharps;
+                    best_ups = ups;
                 }
             }
         }
 
+        let best_alter_steps = best_sharps * self.sharp_steps + best_ups;
         let octave = (played_steps - self.nominal_step(best_nom) - best_alter_steps).div_euclid(e);
+        (best_nom, best_sharps, best_ups, octave)
+    }
+
+    /// Formats `played_steps` with ups/downs (`^`/`v`), nominal, sharps/flats (`#`/`b`),
+    /// and octave (e.g. `"G#6"`, `"vB6"`, `"^F#4"`).
+    pub fn format_step_name_with_octave(&self, played_steps: i32) -> String {
+        let (nom, sharps, ups, octave) = self.step_spelling(played_steps);
+        let mut name = String::new();
+        if ups > 0 {
+            name.push_str(&"^".repeat(ups as usize));
+        } else if ups < 0 {
+            name.push_str(&"v".repeat((-ups) as usize));
+        }
+        name.push(nom);
+        if sharps > 0 {
+            name.push_str(&"#".repeat(sharps as usize));
+        } else if sharps < 0 {
+            name.push_str(&"b".repeat((-sharps) as usize));
+        }
+        format!("{}{}", name, octave)
+    }
+
+    pub fn steps_to_pitch(&self, played_steps: i32) -> crate::mnx::Pitch {
+        let (best_nom, best_sharps, best_ups, octave) = self.step_spelling(played_steps);
+        let best_alter_steps = best_sharps * self.sharp_steps + best_ups;
 
         let alter = if best_alter_steps == 0 {
             None

@@ -708,7 +708,7 @@ pub fn populate_page_display_list_for_parts(
         let mut collected_ties: Vec<(Pos2, u8, i32, String)> = Vec::new();
         let mut collected_slides: Vec<(usize, u8, i32, Pos2)> = Vec::new();
         let mut string_timeline: HashMap<u8, Vec<(usize, i32, Pos2)>> = HashMap::new();
-        let mut tuplet_brackets: Vec<(usize, usize, f32, f32, u32, f32)> = Vec::new();
+        let mut tuplet_brackets: Vec<(usize, usize, f32, f32, String, f32)> = Vec::new();
         let mut system_lyrics: Vec<SystemLyric> = Vec::new();
 
         // Iterate measures in system
@@ -1103,7 +1103,7 @@ pub fn populate_page_display_list_for_parts(
 
                     let mut ev_idx_in_m = 0;
                     let mut accum_x = 0.0_f32;
-                    let mut active_tuplets: Vec<(usize, f32, u32)> = Vec::new();
+                    let mut active_tuplets: Vec<(usize, f32, String)> = Vec::new();
                     let mut tuplet_counter = 0;
                     let mut tuplet_stack: Vec<(usize, f64)> = Vec::new(); // (tuplet_id, scale)
                     let mut current_measure_beat: f64 = 0.0;
@@ -1127,14 +1127,20 @@ pub fn populate_page_display_list_for_parts(
                                 };
                                 tuplet_stack.push((tuplet_counter, new_scale));
                                 let current_x = m_x + start_pad + accum_x * ev_scale;
-                                active_tuplets.push((tuplet_counter, current_x, t.inner.multiple));
+                                active_tuplets.push((
+                                    tuplet_counter,
+                                    current_x,
+                                    crate::render::format_tuplet_label_for(t),
+                                ));
                             }
                             LayoutItem::TupletEnd => {
                                 tuplet_stack.pop();
-                                if let Some((t_cnt, start_x, mult)) = active_tuplets.pop() {
+                                if let Some((t_cnt, start_x, tuplet_label)) = active_tuplets.pop() {
                                     let end_x = m_x + start_pad + accum_x * ev_scale;
                                     let y = visual_top_y - 12.0;
-                                    tuplet_brackets.push((m_idx, t_cnt, start_x, end_x, mult, y));
+                                    tuplet_brackets.push((
+                                        m_idx, t_cnt, start_x, end_x, tuplet_label, y,
+                                    ));
                                 }
                             }
                             LayoutItem::GraceStart => {
@@ -1876,7 +1882,7 @@ pub fn populate_page_display_list_for_parts(
         }
 
         // Draw tuplets
-        for (m_idx, t_cnt, start_x, end_x, mult, y) in &tuplet_brackets {
+        for (m_idx, t_cnt, start_x, end_x, tuplet_label, y) in &tuplet_brackets {
             let tuplet_id = Some(format!("tuplet_{}_{}", m_idx, t_cnt));
             dl.push(DrawItem {
                 id: tuplet_id.clone(),
@@ -1910,7 +1916,7 @@ pub fn populate_page_display_list_for_parts(
                 kind: DrawKind::Text {
                     pos: Pos2::new((*start_x + *end_x) * 0.5, *y - 7.0),
                     align: Align2::CENTER_CENTER,
-                    text: mult.to_string(),
+                    text: tuplet_label.clone(),
                     font_id: FontId::monospace(11.0),
                     color: Color32::from_gray(100),
                     bold: false,
@@ -2867,6 +2873,74 @@ parts:
         // Verify PDF export succeeds with styled text marking
         let pdf_bytes = generate_score_pdf_bytes(&doc, &pages).expect("PDF export with text marking should succeed");
         assert!(pdf_bytes.starts_with(b"%PDF-"));
+    }
+
+    #[test]
+    fn test_tuplet_label_formatting_and_layout_display_list() {
+        assert_eq!(crate::render::format_tuplet_label(3, 2), "3");
+        assert_eq!(crate::render::format_tuplet_label(5, 2), "5");
+        assert_eq!(crate::render::format_tuplet_label(5, 3), "5:3");
+        assert_eq!(crate::render::format_tuplet_label(4, 3), "4:3");
+        assert_eq!(crate::render::format_tuplet_label(2, 3), "2:3");
+
+        let yaml = r#"mnx:
+  version: 1
+global:
+  measures:
+    - time: { count: 4, unit: 4 }
+parts:
+  - name: "Guitar"
+    measures:
+      - sequences:
+          - content:
+              - type: tuplet
+                inner: { multiple: 5, duration: { base: eighth } }
+                outer: { multiple: 3, duration: { base: eighth } }
+                content:
+                  - duration: { base: eighth }
+                    rest: {}
+                  - duration: { base: eighth }
+                    rest: {}
+                  - duration: { base: eighth }
+                    rest: {}
+                  - duration: { base: eighth }
+                    rest: {}
+                  - duration: { base: eighth }
+                    rest: {}
+              - type: tuplet
+                inner: { multiple: 3, duration: { base: eighth } }
+                outer: { multiple: 2, duration: { base: eighth } }
+                content:
+                  - duration: { base: eighth }
+                    rest: {}
+                  - duration: { base: eighth }
+                    rest: {}
+                  - duration: { base: eighth }
+                    rest: {}
+"#;
+        let doc: crate::mnx::MnxDocument = serde_saphyr::from_str(yaml).expect("parse yaml");
+        let pages = crate::layout::compute_score_layout(&doc, crate::layout::DEFAULT_LAYOUT_BASE_SPACING);
+        let mut dl = crate::layout::DisplayList::new();
+        populate_page_display_list(&doc, &pages[0], &mut dl);
+
+        let texts: Vec<&str> = dl
+            .items
+            .iter()
+            .filter_map(|item| match &item.kind {
+                crate::layout::display_list::DrawKind::Text { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts.contains(&"5:3"),
+            "Expected 5:3 tuplet label when outer != 2, got {:?}",
+            texts
+        );
+        assert!(
+            texts.contains(&"3"),
+            "Expected omitted outer label '3' when outer == 2, got {:?}",
+            texts
+        );
     }
 }
 
