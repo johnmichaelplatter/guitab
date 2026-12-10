@@ -45,10 +45,10 @@ pub fn generate_score_pdf_bytes_for_parts(
     }
 
     let first_page = &pages[0];
-    let mm_per_px = 25.4_f32 / 96.0_f32;
+    let base_mm_per_px = 25.4_f32 / 96.0_f32;
     let (page_w_mm, page_h_mm) = (
-        Mm(first_page.width * mm_per_px),
-        Mm(first_page.height * mm_per_px),
+        Mm(first_page.width * first_page.content_scale * base_mm_per_px),
+        Mm(first_page.height * first_page.content_scale * base_mm_per_px),
     );
 
     let first_part_idx = active_parts.first().copied().unwrap_or(0);
@@ -104,12 +104,13 @@ pub fn generate_score_pdf_bytes_for_parts(
 
     // Scale factors: from layout points (screen pixels ~96DPI) to PDF Mm and Pt
     // 1 px = 72.0 / 96.0 pt = 0.75 pt
-    let pt_per_px = 72.0_f32 / 96.0_f32;
+    let base_pt_per_px = 72.0_f32 / 96.0_f32;
     // 1 inch = 96 px = 25.4 mm => mm_per_px = 25.4 / 96.0 ≈ 0.264583
-    let mm_per_px = 25.4_f32 / 96.0_f32;
     let page_h_val = page_h_mm.0;
 
     for (p_i, page_layout) in pages.iter().enumerate() {
+        let pt_per_px = base_pt_per_px * page_layout.content_scale;
+        let mm_per_px = base_mm_per_px * page_layout.content_scale;
         let current_layer = if p_i == 0 {
             pdf_doc.get_page(page_idx).get_layer(layer_idx)
         } else {
@@ -986,11 +987,44 @@ pub fn populate_page_display_list_for_parts(
                     });
                 }
 
-                for (tc_i, _tc) in gm.tempo_changes.iter().enumerate() {
-                    let label = "rit.";
+                for (tc_i, tc) in gm.tempo_changes.iter().enumerate() {
+                    let mut end_bpm = 120.0;
+                    if let Some(tid) = &tc.target {
+                        for gm2 in &doc.global.measures {
+                            for t in &gm2.tempos {
+                                if t.id.as_ref() == Some(tid) {
+                                    end_bpm = t.bpm;
+                                }
+                            }
+                        }
+                    }
+                    let tc_beat = tc.location.as_deref().and_then(|s| {
+                        let (n, d) = s.split_once('/')?;
+                        let num = n.parse::<f64>().ok()?;
+                        let den = d.parse::<f64>().ok()?;
+                        (den > 0.0).then_some((num / den) * 4.0)
+                    }).unwrap_or(0.0);
+                    let mut start_bpm = 120.0;
+                    for m_i in 0..=m_idx {
+                        if let Some(gm_prev) = doc.global.measures.get(m_i) {
+                            for t in &gm_prev.tempos {
+                                let t_beat = t
+                                    .location
+                                    .as_ref()
+                                    .map(|p| p.to_quarter_beats())
+                                    .unwrap_or(0.0);
+                                if m_i < m_idx || t_beat <= tc_beat + 0.001 {
+                                    if t.id.as_ref() != tc.target.as_ref() {
+                                        start_bpm = t.bpm;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let label = if end_bpm > start_bpm { "accel." } else { "rit." };
                     let tc_x = m_x + start_pad;
                     dl.push(DrawItem {
-                        id: Some(format!("tc_{}_{}", m_idx, tc_i)),
+                        id: Some(format!("tempo_change_{}_{}", m_idx, tc_i)),
                         kind: DrawKind::Text {
                             pos: Pos2::new(tc_x, tempo_y),
                             align: Align2::LEFT_BOTTOM,
@@ -1999,8 +2033,10 @@ pub fn populate_page_display_list_for_parts(
             }
         }
 
-        current_staff_top_y +=
-            crate::layout::compute_part_staff_block_height(part) + crate::layout::INTER_PART_SYSTEM_GAP;
+        current_staff_top_y += crate::layout::compute_part_staff_block_height_for_range(
+            part,
+            system.measure_range.clone(),
+        ) + crate::layout::INTER_PART_SYSTEM_GAP;
         }
 
         // Draw connected left system barline across all stacked staves when multiple parts are displayed

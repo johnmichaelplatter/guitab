@@ -1302,87 +1302,223 @@ impl MnxEditorApp {
                             ))
                             .inner_margin(egui::Margin::same(6));
                         code_frame.show(ui, |ui| {
-                            egui::ScrollArea::vertical().show(ui, |ui| {
-                                let selected_range = self.selected_event_idx.and_then(|e_idx| {
-                                    event_ranges.get(e_idx).and_then(|er| {
-                                        if let Some(n_idx) = self.selected_note_idx_in_event {
-                                            er.note_ranges
-                                                .get(n_idx)
-                                                .cloned()
-                                                .or_else(|| Some(er.total_range.clone()))
-                                        } else {
-                                            Some(er.total_range.clone())
-                                        }
+                            let is_playing_now = self.midi_player.is_playing();
+                            let playhead_range = if is_playing_now {
+                                self.midi_player
+                                    .current_event_idx_for_part(self.selected_part_idx)
+                                    .and_then(|e_idx| {
+                                        event_ranges.get(e_idx).map(|er| er.total_range.clone())
                                     })
-                                });
+                            } else {
+                                None
+                            };
+                            let selected_range = self.selected_event_idx.and_then(|e_idx| {
+                                event_ranges.get(e_idx).and_then(|er| {
+                                    if let Some(n_idx) = self.selected_note_idx_in_event {
+                                        er.note_ranges
+                                            .get(n_idx)
+                                            .cloned()
+                                            .or_else(|| Some(er.total_range.clone()))
+                                    } else {
+                                        Some(er.total_range.clone())
+                                    }
+                                })
+                            });
+                            let active_range = playhead_range.as_ref().or(selected_range.as_ref());
 
-                                let is_editing_now = self.is_editing_fret;
-                                let is_grid_mode_now = self.grid_input.is_grid_input_mode;
-                                let hl_alpha = if theme.dark_mode { 140 } else { 52 };
-                                let yaml_hl_color = if is_editing_now {
-                                    theme.accent_edit.with_alpha(hl_alpha).to_color32()
-                                } else if is_grid_mode_now {
-                                    theme.accent_grid.with_alpha(hl_alpha).to_color32()
-                                } else {
-                                    theme.accent_royal.with_alpha(hl_alpha).to_color32()
-                                };
-                                let yaml_hl_fg = if !theme.dark_mode {
-                                    theme.text_primary.to_color32()
-                                } else if is_editing_now {
-                                    theme.accent_edit.contrasting_text(
-                                        theme.icon_active.to_color32(),
-                                        Color32::from_rgb(18, 16, 26),
+                            let is_editing_now = self.is_editing_fret;
+                            let is_grid_mode_now = self.grid_input.is_grid_input_mode;
+                            let hl_alpha = if theme.dark_mode { 140 } else { 52 };
+                            let yaml_hl_color = if playhead_range.is_some() {
+                                theme.accent_play.with_alpha(hl_alpha).to_color32()
+                            } else if is_editing_now {
+                                theme.accent_edit.with_alpha(hl_alpha).to_color32()
+                            } else if is_grid_mode_now {
+                                theme.accent_grid.with_alpha(hl_alpha).to_color32()
+                            } else {
+                                theme.accent_royal.with_alpha(hl_alpha).to_color32()
+                            };
+                            let yaml_hl_fg = if !theme.dark_mode {
+                                theme.text_primary.to_color32()
+                            } else if is_editing_now && playhead_range.is_none() {
+                                theme.accent_edit.contrasting_text(
+                                    theme.icon_active.to_color32(),
+                                    Color32::from_rgb(18, 16, 26),
+                                )
+                            } else {
+                                theme.icon_active.to_color32()
+                            };
+
+                            let scroll_id = ui.make_persistent_id("yaml_code_scroll");
+                            let ruler_w = 11.0_f32;
+                            let avail_h = ui.available_height().max(80.0);
+
+                            ui.horizontal_top(|ui| {
+                                ui.spacing_mut().item_spacing.x = 2.0;
+                                let scroll_w = (ui.available_width() - ruler_w - 4.0).max(160.0);
+
+                                let scroll_out = ui
+                                    .allocate_ui_with_layout(
+                                        egui::vec2(scroll_w, avail_h),
+                                        egui::Layout::top_down(egui::Align::Min),
+                                        |ui| {
+                                            egui::ScrollArea::vertical()
+                                                .id_salt(scroll_id)
+                                                .show(ui, |ui| {
+                                                    let mut layouter =
+                                                        |ui: &egui::Ui,
+                                                         text_buf: &dyn egui::TextBuffer,
+                                                         wrap_width: f32| {
+                                                            let text = text_buf.as_str();
+                                                            let font_id =
+                                                                egui::TextStyle::Monospace
+                                                                    .resolve(ui.style());
+                                                            let job =
+                                                                layout_yaml_with_syntax_highlight(
+                                                                    text,
+                                                                    &font_id,
+                                                                    wrap_width,
+                                                                    &theme,
+                                                                    active_range,
+                                                                    yaml_hl_color,
+                                                                    yaml_hl_fg,
+                                                                );
+                                                            ui.fonts_mut(|f| f.layout_job(job))
+                                                        };
+
+                                                    let pre_edit_snapshot =
+                                                        if !self.yaml_edit_session_active {
+                                                            Some(self.current_undo_snapshot())
+                                                        } else {
+                                                            None
+                                                        };
+
+                                                    let response = ui.add(
+                                                        egui::TextEdit::multiline(
+                                                            &mut self.yaml_text,
+                                                        )
+                                                        .id(text_edit_id)
+                                                        .font(egui::TextStyle::Monospace)
+                                                        .desired_width(f32::INFINITY)
+                                                        .frame(egui::Frame::NONE)
+                                                        .code_editor()
+                                                        .layouter(&mut layouter),
+                                                    );
+
+                                                    // Trigger real-time re-render on any keystroke without overwriting cursor text,
+                                                    // coalescing continuous typing into a single undo snapshot.
+                                                    if response.changed() {
+                                                        if let Some(snap) = pre_edit_snapshot {
+                                                            self.push_undo_snapshot(snap);
+                                                            self.yaml_edit_session_active = true;
+                                                        }
+                                                        self.yaml_dirty = false;
+                                                        self.parse_yaml_from_editor();
+                                                    }
+                                                    if response.lost_focus()
+                                                        && self.yaml_edit_session_active
+                                                    {
+                                                        self.yaml_edit_session_active = false;
+                                                        self.process_and_render();
+                                                    }
+                                                })
+                                        },
                                     )
-                                } else {
-                                    theme.icon_active.to_color32()
-                                };
+                                    .inner;
 
-                                let mut layouter =
-                                    |ui: &egui::Ui, text_buf: &dyn egui::TextBuffer, wrap_width: f32| {
-                                        let text = text_buf.as_str();
-                                        let font_id = egui::TextStyle::Monospace.resolve(ui.style());
-                                        let job = layout_yaml_with_syntax_highlight(
-                                            text,
-                                            &font_id,
-                                            wrap_width,
-                                            &theme,
-                                            selected_range.as_ref(),
-                                            yaml_hl_color,
-                                            yaml_hl_fg,
-                                        );
-                                        ui.fonts_mut(|f| f.layout_job(job))
+                                // Overview Ruler strip alongside scrollbar (shows playhead + selection position)
+                                let ruler_h = scroll_out.inner_rect.height().max(avail_h);
+                                let (ruler_rect, ruler_resp) = ui.allocate_exact_size(
+                                    egui::vec2(ruler_w, ruler_h),
+                                    egui::Sense::click_and_drag(),
+                                );
+                                if ui.is_rect_visible(ruler_rect) {
+                                    let p = ui.painter();
+                                    p.rect_filled(
+                                        ruler_rect,
+                                        2.0,
+                                        theme.bg_panel.to_color32(),
+                                    );
+                                    p.line_segment(
+                                        [ruler_rect.left_top(), ruler_rect.left_bottom()],
+                                        egui::Stroke::new(
+                                            1.0,
+                                            theme.border_subtle.to_color32(),
+                                        ),
+                                    );
+
+                                    let total_lines =
+                                        self.yaml_text.lines().count().max(1) as f32;
+                                    let byte_to_y_frac = |byte_idx: usize| -> f32 {
+                                        let clamped = byte_idx.min(self.yaml_text.len());
+                                        let line_num = self.yaml_text[..clamped]
+                                            .bytes()
+                                            .filter(|&b| b == b'\n')
+                                            .count()
+                                            as f32;
+                                        (line_num / total_lines).clamp(0.0, 1.0)
                                     };
 
-                                let pre_edit_snapshot = if !self.yaml_edit_session_active {
-                                    Some(self.current_undo_snapshot())
-                                } else {
-                                    None
-                                };
-
-                                let response = ui.add(
-                                    egui::TextEdit::multiline(&mut self.yaml_text)
-                                        .id(text_edit_id)
-                                        .font(egui::TextStyle::Monospace)
-                                        .desired_width(f32::INFINITY)
-                                        .frame(egui::Frame::NONE)
-                                        .code_editor()
-                                        .layouter(&mut layouter),
-                                );
-
-                                // Trigger real-time re-render on any keystroke without overwriting cursor text,
-                                // coalescing continuous typing into a single undo snapshot.
-                                if response.changed() {
-                                    if let Some(snap) = pre_edit_snapshot {
-                                        self.push_undo_snapshot(snap);
-                                        self.yaml_edit_session_active = true;
+                                    if let Some(sel) = &selected_range {
+                                        let y0 = ruler_rect.min.y
+                                            + byte_to_y_frac(sel.start) * ruler_rect.height();
+                                        let y1 = ruler_rect.min.y
+                                            + byte_to_y_frac(sel.end) * ruler_rect.height();
+                                        let marker = egui::Rect::from_min_max(
+                                            egui::pos2(ruler_rect.min.x + 2.0, y0),
+                                            egui::pos2(
+                                                ruler_rect.max.x - 1.5,
+                                                (y0 + 4.0).max(y1).min(ruler_rect.max.y),
+                                            ),
+                                        );
+                                        let sel_col = if is_editing_now {
+                                            theme.accent_edit.to_color32()
+                                        } else if is_grid_mode_now {
+                                            theme.accent_grid.to_color32()
+                                        } else {
+                                            theme.accent_royal.to_color32()
+                                        };
+                                        p.rect_filled(marker, 1.5, sel_col);
                                     }
-                                    self.yaml_dirty = false;
-                                    self.parse_yaml_from_editor();
+
+                                    if let Some(ph) = &playhead_range {
+                                        let y0 = ruler_rect.min.y
+                                            + byte_to_y_frac(ph.start) * ruler_rect.height();
+                                        let y1 = ruler_rect.min.y
+                                            + byte_to_y_frac(ph.end) * ruler_rect.height();
+                                        let ph_marker = egui::Rect::from_min_max(
+                                            egui::pos2(ruler_rect.min.x + 1.0, y0),
+                                            egui::pos2(
+                                                ruler_rect.max.x - 1.0,
+                                                (y0 + 5.0).max(y1).min(ruler_rect.max.y),
+                                            ),
+                                        );
+                                        p.rect_filled(
+                                            ph_marker,
+                                            1.5,
+                                            theme.accent_play.to_color32(),
+                                        );
+                                    }
                                 }
-                                if response.lost_focus() && self.yaml_edit_session_active {
-                                    self.yaml_edit_session_active = false;
-                                    self.process_and_render();
+
+                                if (ruler_resp.clicked() || ruler_resp.dragged())
+                                    && scroll_out.content_size.y > scroll_out.inner_rect.height()
+                                {
+                                    if let Some(pos) = ruler_resp.interact_pointer_pos() {
+                                        let frac = ((pos.y - ruler_rect.min.y)
+                                            / ruler_rect.height().max(1.0))
+                                        .clamp(0.0, 1.0);
+                                        let max_scroll = (scroll_out.content_size.y
+                                            - scroll_out.inner_rect.height())
+                                        .max(0.0);
+                                        let mut st = scroll_out.state;
+                                        st.offset.y = frac * max_scroll;
+                                        st.store(ui.ctx(), scroll_out.id);
+                                    }
                                 }
+                                ruler_resp.on_hover_text(
+                                    "YAML overview ruler (playhead / selection) — click or drag to jump",
+                                );
                             });
                         });
                     }
@@ -1508,6 +1644,8 @@ impl MnxEditorApp {
                         let mut pending_event_click: Option<(usize, usize, Option<usize>)> = None;
                         let mut pending_tempo_click: Option<(usize, usize)> = None;
                         let mut pending_tempo_double_click: Option<(usize, usize)> = None;
+                        let mut pending_tempo_change_double_click: Option<(usize, usize)> = None;
+                        let mut pending_text_marking_double_click: Option<(usize, usize)> = None;
 
                         if let Some(doc) = &self.parsed_mnx {
                             let selected_ranges = if is_playing {
@@ -1544,7 +1682,16 @@ impl MnxEditorApp {
                                 };
                                 let part_pb = self.get_part_pitch_bend_range(p_idx);
 
-                                let (_resp, clicked, add_bar_clicked, double_clicked_lyric, clicked_tempo, double_clicked_tempo) = render::draw_tablature(
+                                let (
+                                    _resp,
+                                    clicked,
+                                    add_bar_clicked,
+                                    double_clicked_lyric,
+                                    clicked_tempo,
+                                    double_clicked_tempo,
+                                    double_clicked_tempo_change,
+                                    double_clicked_text_marking,
+                                ) = render::draw_tablature(
                                     ui,
                                     crate::render::TablatureOptions {
                                         part,
@@ -1590,6 +1737,10 @@ impl MnxEditorApp {
 
                                 if let Some((ev_idx, line_idx)) = double_clicked_lyric {
                                     pending_lyric_click = Some((p_idx, ev_idx, line_idx));
+                                } else if double_clicked_tempo_change.is_some() {
+                                    pending_tempo_change_double_click = double_clicked_tempo_change;
+                                } else if let Some(ev_idx) = double_clicked_text_marking {
+                                    pending_text_marking_double_click = Some((p_idx, ev_idx));
                                 } else if double_clicked_tempo.is_some() {
                                     pending_tempo_double_click = double_clicked_tempo;
                                 } else if clicked_tempo.is_some() {
@@ -1604,7 +1755,18 @@ impl MnxEditorApp {
 
                         self.needs_scroll = false;
 
-                        if let Some((m_idx, t_idx)) = pending_tempo_double_click {
+                        if let Some((m_idx, tc_idx)) = pending_tempo_change_double_click {
+                            self.selected_tempo = None;
+                            self.open_tempo_change_dialog_for(m_idx, tc_idx);
+                        } else if let Some((p_idx, ev_idx)) = pending_text_marking_double_click {
+                            self.selected_tempo = None;
+                            if p_idx != self.selected_part_idx {
+                                self.select_part(p_idx);
+                            }
+                            self.selected_event_idx = Some(ev_idx);
+                            self.selected_note_idx_in_event = None;
+                            self.open_text_marking_dialog(ev_idx);
+                        } else if let Some((m_idx, t_idx)) = pending_tempo_double_click {
                             let mut bpm_str = "120".to_string();
                             let mut duration_value = "quarter".to_string();
                             let mut dots = 0;
@@ -1925,7 +2087,11 @@ impl MnxEditorApp {
         let active_parts = self.active_layout_part_indices();
 
         let avail_page_h = (ui.available_height() - 56.0).max(120.0);
-        let first_page_h = pages.first().map(|p| p.height).unwrap_or(792.0).max(1.0);
+        let first_page_h = pages
+            .first()
+            .map(|p| p.height * p.content_scale)
+            .unwrap_or(792.0)
+            .max(1.0);
         self.tab_min_zoom = (avail_page_h / first_page_h).clamp(0.30, 1.0);
         let z = self.tab_zoom.clamp(self.tab_min_zoom, 2.5);
         self.tab_zoom = z;
@@ -1935,7 +2101,8 @@ impl MnxEditorApp {
                 ui.add_space(20.0 * z);
 
                 for (page_idx, page) in pages.iter().enumerate() {
-                    let page_size = egui::vec2(page.width * z, page.height * z);
+                    let render_z = z * page.content_scale;
+                    let page_size = egui::vec2(page.width * render_z, page.height * render_z);
                     let (page_rect, page_resp) = ui.allocate_exact_size(page_size, egui::Sense::click_and_drag());
 
                     let painter = ui.painter();
@@ -1959,7 +2126,7 @@ impl MnxEditorApp {
                     // Page number footer
                     let page_footer = format!("Page {} of {}", page_idx + 1, pages.len());
                     painter.text(
-                        page_rect.center_bottom() - egui::vec2(0.0, page.margins.bottom * 0.4 * z),
+                        page_rect.center_bottom() - egui::vec2(0.0, page.margins.bottom * 0.4 * render_z),
                         egui::Align2::CENTER_BOTTOM,
                         page_footer,
                         egui::FontId::proportional(10.0 * z),
@@ -1981,8 +2148,8 @@ impl MnxEditorApp {
                         if let Some(mpos) = mouse_pos {
                             if page_rect.contains(mpos) {
                                 let local_pos = egui::pos2(
-                                    (mpos.x - page_rect.min.x) / z,
-                                    (mpos.y - page_rect.min.y) / z,
+                                    (mpos.x - page_rect.min.x) / render_z,
+                                    (mpos.y - page_rect.min.y) / render_z,
                                 );
                                 if let Some(hit_id) = dl.hit_test(local_pos) {
                                     if hit_id.starts_with("measure_") {
@@ -2031,11 +2198,33 @@ impl MnxEditorApp {
                         if let Some(mpos) = mouse_pos {
                             if page_rect.contains(mpos) {
                                 let local_pos = egui::pos2(
-                                    (mpos.x - page_rect.min.x) / z,
-                                    (mpos.y - page_rect.min.y) / z,
+                                    (mpos.x - page_rect.min.x) / render_z,
+                                    (mpos.y - page_rect.min.y) / render_z,
                                 );
                                 if let Some(hit_id) = dl.hit_test(local_pos) {
-                                    if hit_id.starts_with("lyric_") {
+                                    let resolve_flat_idx = |m_idx: usize, ev_in_m: usize| -> Option<(usize, usize)> {
+                                        let doc = self.parsed_mnx.as_ref()?;
+                                        let part_idx = active_parts.first().copied().unwrap_or(self.selected_part_idx);
+                                        let part = doc.parts.get(part_idx)?;
+                                        let mut flat_idx = 0;
+                                        for (curr_m_idx, m) in part.measures.iter().enumerate() {
+                                            for seq in &m.sequences {
+                                                for (curr_ev_in_m, _) in seq.flattened_events().iter().enumerate() {
+                                                    if curr_m_idx == m_idx && curr_ev_in_m == ev_in_m {
+                                                        return Some((part_idx, flat_idx));
+                                                    }
+                                                    flat_idx += 1;
+                                                }
+                                            }
+                                        }
+                                        None
+                                    };
+                                    if matches!(
+                                        hit_id.as_str(),
+                                        "header_title" | "header_subtitle" | "header_composer"
+                                    ) {
+                                        self.open_score_info_dialog();
+                                    } else if hit_id.starts_with("lyric_") {
                                         let parts: Vec<&str> = hit_id.split('_').collect();
                                         if parts.len() >= 3 {
                                             if let (Ok(m_idx), Ok(ev_in_m)) = (parts[1].parse::<usize>(), parts[2].parse::<usize>()) {
@@ -2044,27 +2233,27 @@ impl MnxEditorApp {
                                                 } else {
                                                     1
                                                 };
-                                                let mut flat_idx = 0;
-                                                let mut found = false;
-                                                if let Some(doc) = &self.parsed_mnx {
-                                                    if let Some(part) = doc.parts.first() {
-                                                        for (curr_m_idx, m) in part.measures.iter().enumerate() {
-                                                            for seq in &m.sequences {
-                                                                for (curr_ev_in_m, _) in seq.flattened_events().iter().enumerate() {
-                                                                    if curr_m_idx == m_idx && curr_ev_in_m == ev_in_m {
-                                                                        found = true;
-                                                                        break;
-                                                                    }
-                                                                    flat_idx += 1;
-                                                                }
-                                                                if found { break; }
-                                                            }
-                                                            if found { break; }
-                                                        }
-                                                    }
-                                                }
-                                                if found {
+                                                if let Some((_p_idx, flat_idx)) = resolve_flat_idx(m_idx, ev_in_m) {
                                                     self.open_lyric_dialog(flat_idx, line_idx);
+                                                }
+                                            }
+                                        }
+                                    } else if hit_id.starts_with("tempo_change_") {
+                                        let parts: Vec<&str> = hit_id.split('_').collect();
+                                        if parts.len() >= 4 {
+                                            if let (Ok(m_idx), Ok(tc_idx)) = (parts[2].parse::<usize>(), parts[3].parse::<usize>()) {
+                                                self.open_tempo_change_dialog_for(m_idx, tc_idx);
+                                            }
+                                        }
+                                    } else if hit_id.starts_with("text_") {
+                                        let parts: Vec<&str> = hit_id.split('_').collect();
+                                        if parts.len() >= 3 {
+                                            if let (Ok(m_idx), Ok(ev_in_m)) = (parts[1].parse::<usize>(), parts[2].parse::<usize>()) {
+                                                if let Some((p_idx, flat_idx)) = resolve_flat_idx(m_idx, ev_in_m) {
+                                                    if p_idx != self.selected_part_idx {
+                                                        self.select_part(p_idx);
+                                                    }
+                                                    self.open_text_marking_dialog(flat_idx);
                                                 }
                                             }
                                         }
@@ -2078,8 +2267,8 @@ impl MnxEditorApp {
                     if let Some(mpos) = mouse_pos {
                         if page_rect.contains(mpos) {
                             let local_pos = egui::pos2(
-                                (mpos.x - page_rect.min.x) / z,
-                                (mpos.y - page_rect.min.y) / z,
+                                (mpos.x - page_rect.min.x) / render_z,
+                                (mpos.y - page_rect.min.y) / render_z,
                             );
                             if dl.hit_test(local_pos).is_some() {
                                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -2090,26 +2279,26 @@ impl MnxEditorApp {
                     // Render display list items
                     let page_origin = page_rect.min.to_vec2();
                     let scale_pt = |p: egui::Pos2| -> egui::Pos2 {
-                        egui::pos2(p.x * z, p.y * z) + page_origin
+                        egui::pos2(p.x * render_z, p.y * render_z) + page_origin
                     };
                     for item in &dl.items {
                         match &item.kind {
                             crate::layout::display_list::DrawKind::Line { from, to, stroke } => {
                                 painter.line_segment(
                                     [scale_pt(*from), scale_pt(*to)],
-                                    egui::Stroke::new(stroke.width * z, stroke.color),
+                                    egui::Stroke::new(stroke.width * render_z, stroke.color),
                                 );
                             }
                             crate::layout::display_list::DrawKind::Rect { rect, fill, stroke, rounding } => {
                                 let srect = egui::Rect::from_min_max(scale_pt(rect.min), scale_pt(rect.max));
                                 if fill.a() > 0 {
-                                    painter.rect_filled(srect, *rounding * z, *fill);
+                                    painter.rect_filled(srect, *rounding * render_z, *fill);
                                 }
                                 if stroke.width > 0.0 {
                                     painter.rect_stroke(
                                         srect,
-                                        *rounding * z,
-                                        egui::Stroke::new(stroke.width * z, stroke.color),
+                                        *rounding * render_z,
+                                        egui::Stroke::new(stroke.width * render_z, stroke.color),
                                         egui::StrokeKind::Middle,
                                     );
                                 }
@@ -2124,7 +2313,7 @@ impl MnxEditorApp {
                                 italic,
                             } => {
                                 let screen_pos = scale_pt(*pos);
-                                let scaled_font = egui::FontId::new(font_id.size * z, font_id.family.clone());
+                                let scaled_font = egui::FontId::new(font_id.size * render_z, font_id.family.clone());
                                 if *italic || *bold {
                                     let mut job = egui::text::LayoutJob::default();
                                     job.append(
@@ -2152,7 +2341,7 @@ impl MnxEditorApp {
                                     let draw_pos = egui::pos2(min_x, min_y);
                                     painter.galley(draw_pos, galley.clone(), *color);
                                     if *bold {
-                                        painter.galley(draw_pos + egui::vec2(0.65 * z, 0.0), galley, *color);
+                                        painter.galley(draw_pos + egui::vec2(0.65 * render_z, 0.0), galley, *color);
                                     }
                                 } else {
                                     painter.text(
@@ -2165,7 +2354,7 @@ impl MnxEditorApp {
                                 }
                             }
                             crate::layout::display_list::DrawKind::Glyph { pos, align, codepoint, font_family, size, color } => {
-                                let font_id = egui::FontId::new(*size * z, egui::FontFamily::Name(font_family.clone().into()));
+                                let font_id = egui::FontId::new(*size * render_z, egui::FontFamily::Name(font_family.clone().into()));
                                 painter.text(
                                     scale_pt(*pos),
                                     *align,
@@ -2175,7 +2364,7 @@ impl MnxEditorApp {
                                 );
                             }
                             crate::layout::display_list::DrawKind::Circle { center, radius, fill } => {
-                                painter.circle_filled(scale_pt(*center), *radius * z, *fill);
+                                painter.circle_filled(scale_pt(*center), *radius * render_z, *fill);
                             }
                             crate::layout::display_list::DrawKind::Curve { points, stroke } => {
                                 let pts = [
@@ -2188,7 +2377,7 @@ impl MnxEditorApp {
                                     pts,
                                     false,
                                     Color32::TRANSPARENT,
-                                    egui::Stroke::new(stroke.width * z, stroke.color),
+                                    egui::Stroke::new(stroke.width * render_z, stroke.color),
                                 );
                                 painter.add(shape);
                             }
@@ -2205,12 +2394,12 @@ impl MnxEditorApp {
                                 let mrect = egui::Rect::from_min_max(scale_pt(b.min), scale_pt(b.max));
                                 painter.rect_filled(
                                     mrect,
-                                    2.0 * z,
+                                    2.0 * render_z,
                                     layout_theme.selection_column_fill.to_color32(),
                                 );
                                 painter.rect_stroke(
                                     mrect,
-                                    2.0 * z,
+                                    2.0 * render_z,
                                     egui::Stroke::new(
                                         1.5,
                                         layout_theme.selection_box_stroke.to_color32(),
@@ -2236,10 +2425,10 @@ impl MnxEditorApp {
                             }
                         }
                         if let Some(ub) = union_box {
-                            let sel_box = ub.expand(4.0 * z);
+                            let sel_box = ub.expand(4.0 * render_z);
                             painter.rect_stroke(
                                 sel_box,
-                                2.0 * z,
+                                2.0 * render_z,
                                 egui::Stroke::new(
                                     1.5,
                                     layout_theme.selection_box_stroke.to_color32(),
@@ -2257,7 +2446,7 @@ impl MnxEditorApp {
                                 let ids: Vec<String> = self.selected_layout_element_ids.iter().cloned().collect();
                                 for id in ids {
                                     let cur_off = offsets.get(&id).copied().unwrap_or(crate::mnx::Offset2D { dx: 0.0, dy: 0.0 });
-                                    offsets_to_apply.push((id, cur_off.dx + drag_delta.x / z, cur_off.dy + drag_delta.y / z));
+                                    offsets_to_apply.push((id, cur_off.dx + drag_delta.x / render_z, cur_off.dy + drag_delta.y / render_z));
                                 }
                             }
                         } else {

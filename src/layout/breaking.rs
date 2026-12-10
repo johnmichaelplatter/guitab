@@ -25,6 +25,7 @@ pub struct PageLayout {
     pub height: f32,
     pub margins: PageMargins,
     pub left_indent: f32,
+    pub content_scale: f32,
 }
 
 /// Breaks a sequence of measures into systems based on content width, automatic wrapping,
@@ -116,6 +117,28 @@ pub fn pack_systems_into_pages(
     system_gap: f32,
     first_page_header_height: f32,
 ) -> Vec<PageLayout> {
+    let heights = vec![system_height; system_breaks.len()];
+    pack_systems_into_pages_variable_heights(
+        system_breaks,
+        page_width,
+        page_height,
+        margins,
+        &heights,
+        system_gap,
+        first_page_header_height,
+    )
+}
+
+/// Packs systems into paginated sheets using each system's exact computed vertical height.
+pub fn pack_systems_into_pages_variable_heights(
+    system_breaks: Vec<SystemBreak>,
+    page_width: f32,
+    page_height: f32,
+    margins: &PageMargins,
+    system_heights: &[f32],
+    system_gap: f32,
+    first_page_header_height: f32,
+) -> Vec<PageLayout> {
     let mut pages = Vec::new();
     if system_breaks.is_empty() {
         return pages;
@@ -127,7 +150,8 @@ pub fn pack_systems_into_pages(
     let mut page_number = 1;
     let mut global_system_idx = 0;
 
-    for s_break in system_breaks {
+    for (sys_i, s_break) in system_breaks.into_iter().enumerate() {
+        let system_height = system_heights.get(sys_i).copied().unwrap_or(111.0);
         let max_content_y = (page_height - margins.bottom).max(100.0);
         let would_overflow = !current_page_systems.is_empty()
             && (current_y + system_height > max_content_y);
@@ -140,6 +164,7 @@ pub fn pack_systems_into_pages(
                 height: page_height,
                 margins: margins.clone(),
                 left_indent: 0.0,
+                content_scale: 1.0,
             });
             page_number += 1;
             current_page_systems = Vec::new();
@@ -166,6 +191,7 @@ pub fn pack_systems_into_pages(
                 height: page_height,
                 margins: margins.clone(),
                 left_indent: 0.0,
+                content_scale: 1.0,
             });
             page_number += 1;
             current_page_systems = Vec::new();
@@ -181,6 +207,7 @@ pub fn pack_systems_into_pages(
             height: page_height,
             margins: margins.clone(),
             left_indent: 0.0,
+            content_scale: 1.0,
         });
     }
 

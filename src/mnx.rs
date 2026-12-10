@@ -691,6 +691,12 @@ fn default_measure_numbers() -> String {
 fn default_false() -> bool {
     false
 }
+fn default_layout_scale_factor() -> f32 {
+    1.0
+}
+fn is_default_layout_scale_factor(v: &f32) -> bool {
+    (*v - 1.0).abs() < 1e-4
+}
 
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq)]
 pub struct ScoreLayout {
@@ -705,6 +711,12 @@ pub struct ScoreLayout {
     pub margins: PageMargins,
     #[serde(default = "default_measure_numbers", rename = "measureNumbers")]
     pub measure_numbers: String,
+    #[serde(
+        default = "default_layout_scale_factor",
+        skip_serializing_if = "is_default_layout_scale_factor",
+        rename = "scaleFactor"
+    )]
+    pub scale_factor: f32,
     #[serde(default = "default_false", rename = "justifyLastSystem")]
     pub justify_last_system: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -726,6 +738,7 @@ impl Default for ScoreLayout {
             orientation: default_page_orientation(),
             margins: PageMargins::default(),
             measure_numbers: default_measure_numbers(),
+            scale_factor: default_layout_scale_factor(),
             justify_last_system: false,
             title: None,
             subtitle: None,

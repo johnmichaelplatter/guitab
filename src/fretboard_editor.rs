@@ -979,11 +979,8 @@ impl FretboardEditorState {
                 self.selected_fret_idx = None;
                 self.editing_badge = None;
             }
-        });
-
-        ui.horizontal(|ui| {
             if ui
-                .button("Add all frets")
+                .button("Add All Frets")
                 .on_hover_text("Adds a full fret across all strings at every current blue dotted guide line")
                 .clicked()
             {
@@ -1214,7 +1211,7 @@ impl FretboardEditorState {
 
                     // Top fret-number badge rotated 90 degrees counterclockwise
                     let badge_text = fret.formatted_fret_number();
-                    let galley = painter.layout_no_wrap(badge_text.clone(), FontId::monospace(10.5), Color32::WHITE);
+                    let galley = painter.layout_no_wrap(badge_text.clone(), FontId::proportional(10.5), Color32::WHITE);
                     let tw = galley.size().x;
                     let th = galley.size().y;
                     let badge_w = 16.0_f32;
@@ -1586,7 +1583,6 @@ impl FretboardEditorState {
                                         "Fret {}",
                                         fret.formatted_fret_number()
                                     ))
-                                    .monospace()
                                     .strong(),
                                 );
                                 ui.label(format!(

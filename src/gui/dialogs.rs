@@ -1,6 +1,38 @@
 use super::*;
 use eframe::egui::{self};
 
+/// Returns `(total_beats_in_measure_unit, beat_unit)` for the flattened `event_idx` on `part_idx`.
+fn compute_event_beat_context(
+    doc: &crate::mnx::MnxDocument,
+    part_idx: usize,
+    event_idx: usize,
+) -> (f64, u32) {
+    let mut counter = 0usize;
+    if let Some(part) = doc.parts.get(part_idx).or_else(|| doc.parts.first()) {
+        for (m_idx, measure) in part.measures.iter().enumerate() {
+            if let Some(seq) = measure.sequences.first() {
+                let mut events_scaled = Vec::new();
+                crate::midi::walk_events_with_scaling(&seq.content, &mut events_scaled, 1.0);
+                for (ev, scale) in events_scaled {
+                    if counter == event_idx {
+                        let ts = crate::render::get_time_signature_for_measure(
+                            Some(&doc.global),
+                            m_idx,
+                        );
+                        let unit = ts.unit.max(1);
+                        let note_quarters = crate::validate::duration_to_quarter_beats(&ev.duration)
+                            * scale.max(0.0);
+                        let total_beats = (note_quarters * (unit as f64 / 4.0)).max(0.25);
+                        return (total_beats, unit);
+                    }
+                    counter += 1;
+                }
+            }
+        }
+    }
+    (1.0, 4)
+}
+
 /// Helper to paint a directional triangle (up or right) on the right side of a button,
 /// dynamically matching the button's interactive foreground stroke color.
 fn paint_directional_triangle(ui: &egui::Ui, response: &egui::Response, point_up: bool) {
@@ -767,7 +799,7 @@ fn render_instrument_setup_contents(
                 close_dialog = true;
             }
             if embedded {
-                if ui.button("Reset").clicked() {
+                if ui.button("Reset Changes").clicked() {
                     reset_embedded = true;
                 }
             } else if ui.button("Cancel").clicked() {
@@ -1217,7 +1249,7 @@ fn render_instrument_setup_contents(
             fretboard_editor.editing_badge = None;
         }
         if embedded {
-            if ui.button("Reset").clicked() {
+            if ui.button("Reset Changes").clicked() {
                 reset_embedded = true;
             }
         } else if ui.button("Cancel").clicked() {
@@ -2211,6 +2243,7 @@ impl MnxEditorApp {
 
             ActiveDialog::InsertTempoChange {
                 event_idx,
+                start_bpm,
                 ending_tempo,
                 duration_beats,
                 curve_editor,
@@ -2218,60 +2251,120 @@ impl MnxEditorApp {
             } => {
                 let mut close_dialog = false;
                 let event_idx_val = *event_idx;
+                let start_bpm_val = *start_bpm;
 
                 egui::Window::new("Insert Ritardando / Accelerando")
                     .collapsible(false)
                     .resizable(false)
                     .show(ctx, |ui| {
+                        let theme = crate::gui::theme::UiThemeTokens::from_ui(ui);
+                        ui.label(
+                            egui::RichText::new(format!("Current Tempo: {:.0} BPM", start_bpm_val))
+                                .color(theme.text_secondary.to_color32()),
+                        );
                         ui.horizontal(|ui| {
                             ui.label("Ending Tempo:");
                             let response = ui.text_edit_singleline(ending_tempo);
                             if response.changed() {
-                                if let Ok(bpm) = ending_tempo.parse::<f64>() {
-                                    let current_bpm = 120.0;
-                                    
-                                    let rect = curve_editor.last_rect.unwrap_or(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 100.0)));
-                                    if bpm > current_bpm {
-                                        let top_right = rect.right_top();
-                                        let bottom_left = rect.left_bottom();
-                                        let delta = top_right - bottom_left;
-                                        curve_editor.nodes = vec![
-                                            crate::curve_editor::CurveNode { anchor: bottom_left, left_handle: bottom_left, right_handle: bottom_left + delta * 0.33 },
-                                            crate::curve_editor::CurveNode { anchor: top_right, left_handle: bottom_left + delta * 0.66, right_handle: top_right },
-                                        ];
-                                    } else {
-                                        let top_left = rect.left_top();
-                                        let bottom_right = rect.right_bottom();
-                                        let delta = bottom_right - top_left;
-                                        curve_editor.nodes = vec![
-                                            crate::curve_editor::CurveNode { anchor: top_left, left_handle: top_left, right_handle: top_left + delta * 0.33 },
-                                            crate::curve_editor::CurveNode { anchor: bottom_right, left_handle: top_left + delta * 0.66, right_handle: bottom_right },
-                                        ];
+                                if let Ok(bpm) = ending_tempo.trim().parse::<f64>() {
+                                    if (bpm - start_bpm_val).abs() >= 0.05 {
+                                        let rect = curve_editor.last_rect.unwrap_or(
+                                            egui::Rect::from_min_size(
+                                                egui::pos2(0.0, 0.0),
+                                                egui::vec2(100.0, 100.0),
+                                            ),
+                                        );
+                                        if bpm > start_bpm_val {
+                                            let top_right = rect.right_top();
+                                            let bottom_left = rect.left_bottom();
+                                            let delta = top_right - bottom_left;
+                                            curve_editor.nodes = vec![
+                                                crate::curve_editor::CurveNode {
+                                                    anchor: bottom_left,
+                                                    left_handle: bottom_left,
+                                                    right_handle: bottom_left + delta * 0.33,
+                                                },
+                                                crate::curve_editor::CurveNode {
+                                                    anchor: top_right,
+                                                    left_handle: bottom_left + delta * 0.66,
+                                                    right_handle: top_right,
+                                                },
+                                            ];
+                                        } else {
+                                            let top_left = rect.left_top();
+                                            let bottom_right = rect.right_bottom();
+                                            let delta = bottom_right - top_left;
+                                            curve_editor.nodes = vec![
+                                                crate::curve_editor::CurveNode {
+                                                    anchor: top_left,
+                                                    left_handle: top_left,
+                                                    right_handle: top_left + delta * 0.33,
+                                                },
+                                                crate::curve_editor::CurveNode {
+                                                    anchor: bottom_right,
+                                                    left_handle: top_left + delta * 0.66,
+                                                    right_handle: bottom_right,
+                                                },
+                                            ];
+                                        }
                                     }
-
                                 }
                             }
                         });
-                        
+
                         ui.horizontal(|ui| {
                             ui.label("Duration (in beats):");
                             ui.text_edit_singleline(duration_beats);
                         });
-                        
+
+                        let parsed_end_bpm = ending_tempo.trim().parse::<f64>().ok();
+                        let parsed_dur = duration_beats.trim().parse::<f64>().ok();
+                        let same_as_current =
+                            parsed_end_bpm.is_some_and(|b| (b - start_bpm_val).abs() < 0.05);
+                        let can_ok = parsed_end_bpm.is_some_and(|b| b > 0.0 && !same_as_current)
+                            && parsed_dur.is_some_and(|d| d > 0.0);
+
+                        if same_as_current {
+                            ui.label(
+                                egui::RichText::new("Set new target BPM")
+                                    .color(theme.status_warn.to_color32())
+                                    .strong(),
+                            );
+                        }
+
                         ui.label("Tempo Curve:");
-                        let rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(300.0, 150.0));
-                        curve_editor.ui(ui, rect, 1, 1);
-                        ui.add_space(8.0);
-                        
+                        let rect =
+                            egui::Rect::from_min_size(ui.cursor().min, egui::vec2(300.0, 150.0));
+                        curve_editor.ui_with_mode(
+                            ui,
+                            rect,
+                            crate::curve_editor::CurveGridMode::Tempo {
+                                start_bpm: start_bpm_val,
+                                end_bpm: parsed_end_bpm.unwrap_or(start_bpm_val),
+                            },
+                        );
+                        ui.label(
+                            egui::RichText::new(
+                                "Double-click curve to add a point · Double-click a point to remove it",
+                            )
+                            .size(10.5)
+                            .color(ui.visuals().weak_text_color()),
+                        );
+                        ui.add_space(6.0);
+
                         ui.horizontal(|ui| {
-                            if ui.button("OK").clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                                if let (Ok(end_bpm), Ok(dur_beats)) = (ending_tempo.parse::<f64>(), duration_beats.parse::<f64>()) {
-                                    
+                            let ok_resp = ui.add_enabled(can_ok, egui::Button::new("OK"));
+                            if ok_resp.clicked()
+                                || (can_ok && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                            {
+                                if let (Some(end_bpm), Some(dur_beats)) =
+                                    (parsed_end_bpm, parsed_dur)
+                                {
                                     let bend_str = curve_editor.to_svg_path_normalized();
-                                    apply_action = Some(DialogAction::InsertTempoChange { 
-                                        event_idx: event_idx_val, 
-                                        end_bpm, 
-                                        dur_beats, 
+                                    apply_action = Some(DialogAction::InsertTempoChange {
+                                        event_idx: event_idx_val,
+                                        end_bpm,
+                                        dur_beats,
                                         bend_str,
                                         existing_target_id: existing_target_id.clone(),
                                     });
@@ -2280,11 +2373,15 @@ impl MnxEditorApp {
                             }
                             if let Some(tid) = existing_target_id {
                                 if ui.button("Remove rit/accel").clicked() {
-                                    apply_action = Some(DialogAction::RemoveTempoChange { target_id: tid.clone() });
+                                    apply_action = Some(DialogAction::RemoveTempoChange {
+                                        target_id: tid.clone(),
+                                    });
                                     close_dialog = true;
                                 }
                             }
-                            if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                            if ui.button("Cancel").clicked()
+                                || ui.input(|i| i.key_pressed(egui::Key::Escape))
+                            {
                                 close_dialog = true;
                             }
                         });
@@ -2478,22 +2575,111 @@ impl MnxEditorApp {
                             }
                         };
 
-                        egui::Grid::new("page_setup_margins_grid")
-                            .num_columns(4)
-                            .spacing([10.0, 6.0])
-                            .show(ui, |ui| {
-                                ui.label("Top:");
-                                margin_drag(ui, margin_top, *use_mm);
-                                ui.label("Bottom:");
-                                margin_drag(ui, margin_bottom, *use_mm);
-                                ui.end_row();
+                        let theme = crate::gui::theme::UiThemeTokens::from_ui(ui);
+                        let (pw_px, ph_px) = {
+                            let is_a4 = page_size.eq_ignore_ascii_case("a4");
+                            let (w, h) = if is_a4 {
+                                (793.7_f32, 1122.5_f32)
+                            } else {
+                                (816.0_f32, 1056.0_f32)
+                            };
+                            if orientation.eq_ignore_ascii_case("landscape") {
+                                (h, w)
+                            } else {
+                                (w, h)
+                            }
+                        };
 
-                                ui.label("Left:");
-                                margin_drag(ui, margin_left, *use_mm);
-                                ui.label("Right:");
-                                margin_drag(ui, margin_right, *use_mm);
-                                ui.end_row();
+                        // Compass (North / West-East / South) layout for margins
+                        ui.vertical_centered(|ui| {
+                            // North: Top
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(140.0, 22.0),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    ui.label("Top:");
+                                    margin_drag(ui, margin_top, *use_mm);
+                                },
+                            );
+                        });
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            // West: Left
+                            ui.vertical(|ui| {
+                                ui.add_space(24.0);
+                                ui.horizontal(|ui| {
+                                    ui.label("Left:");
+                                    margin_drag(ui, margin_left, *use_mm);
+                                });
                             });
+                            ui.add_space(8.0);
+                            // Center: miniature Portrait / Landscape page preview
+                            let box_size = egui::vec2(76.0, 72.0);
+                            let (preview_rect, _) =
+                                ui.allocate_exact_size(box_size, egui::Sense::hover());
+                            let painter = ui.painter();
+                            let scale = (62.0 / pw_px).min(62.0 / ph_px);
+                            let draw_w = pw_px * scale;
+                            let draw_h = ph_px * scale;
+                            let page_rect = egui::Rect::from_center_size(
+                                preview_rect.center(),
+                                egui::vec2(draw_w, draw_h),
+                            );
+                            painter.rect_filled(page_rect, 2.0, theme.bg_canvas.to_color32());
+                            painter.rect_stroke(
+                                page_rect,
+                                2.0,
+                                egui::Stroke::new(1.5, theme.border_strong.to_color32()),
+                                egui::StrokeKind::Outside,
+                            );
+                            let ml = (*margin_left * scale).clamp(2.0, draw_w * 0.42);
+                            let mr = (*margin_right * scale).clamp(2.0, draw_w * 0.42);
+                            let mt = (*margin_top * scale).clamp(2.0, draw_h * 0.42);
+                            let mb = (*margin_bottom * scale).clamp(2.0, draw_h * 0.42);
+                            if page_rect.min.x + ml < page_rect.max.x - mr
+                                && page_rect.min.y + mt < page_rect.max.y - mb
+                            {
+                                let inner_rect = egui::Rect::from_min_max(
+                                    egui::pos2(page_rect.min.x + ml, page_rect.min.y + mt),
+                                    egui::pos2(page_rect.max.x - mr, page_rect.max.y - mb),
+                                );
+                                painter.rect_filled(
+                                    inner_rect,
+                                    1.0,
+                                    theme.accent_royal.with_alpha(28).to_color32(),
+                                );
+                                painter.rect_stroke(
+                                    inner_rect,
+                                    1.0,
+                                    egui::Stroke::new(
+                                        1.0,
+                                        theme.accent_royal.with_alpha(180).to_color32(),
+                                    ),
+                                    egui::StrokeKind::Inside,
+                                );
+                            }
+                            ui.add_space(8.0);
+                            // East: Right
+                            ui.vertical(|ui| {
+                                ui.add_space(24.0);
+                                ui.horizontal(|ui| {
+                                    ui.label("Right:");
+                                    margin_drag(ui, margin_right, *use_mm);
+                                });
+                            });
+                        });
+                        ui.add_space(4.0);
+                        ui.vertical_centered(|ui| {
+                            // South: Bottom
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(160.0, 22.0),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    ui.label("Bottom:");
+                                    margin_drag(ui, margin_bottom, *use_mm);
+                                },
+                            );
+                        });
 
                         ui.separator();
                         ui.horizontal(|ui| {
@@ -2623,7 +2809,6 @@ impl MnxEditorApp {
             } => {
                 let from_sel = *from_select_mode;
                 let ev_i = *event_idx;
-                let base_str = base.clone();
 
                 egui::Window::new("Create Tuplet")
                     .collapsible(false)
@@ -2632,7 +2817,20 @@ impl MnxEditorApp {
                     .show(ctx, |ui| {
                         ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
                         ui.label(egui::RichText::new("Specify Tuplet Ratio:").strong());
-                        ui.label(format!("Base duration: {}", base_str));
+                        ui.horizontal(|ui| {
+                            ui.label(format!("Base duration: {}", base.as_str()));
+                            egui::ComboBox::from_id_salt("tuplet_base_duration_combo")
+                                .selected_text(base.as_str())
+                                .width(84.0)
+                                .show_ui(ui, |ui| {
+                                    for dur_name in [
+                                        "whole", "half", "quarter", "eighth", "16th", "32nd",
+                                        "64th",
+                                    ] {
+                                        ui.selectable_value(base, dur_name.to_string(), dur_name);
+                                    }
+                                });
+                        });
 
                         ui.horizontal(|ui| {
                             ui.label("Inner multiple:");
@@ -2654,7 +2852,7 @@ impl MnxEditorApp {
                                 apply_action = Some(DialogAction::CreateTuplet {
                                     inner: *inner_multiple,
                                     outer: *outer_multiple,
-                                    base: base_str,
+                                    base: base.clone(),
                                     from_select_mode: from_sel,
                                     event_idx: ev_i,
                                 });
@@ -2955,6 +3153,13 @@ impl MnxEditorApp {
                 curve_editor,
                 bend_range_steps: _,
             } => {
+                let (total_beats, beat_unit) = self
+                    .parsed_mnx
+                    .as_ref()
+                    .map(|doc| {
+                        compute_event_beat_context(doc, self.selected_part_idx, *event_idx)
+                    })
+                    .unwrap_or((1.0, 4));
                 egui::Window::new(format!(
                     "Bend Editor - Note {} on String {}",
                     *event_idx + 1,
@@ -2980,9 +3185,25 @@ impl MnxEditorApp {
                         .and_then(|d| d.parts.get(self.selected_part_idx))
                         .and_then(|p| p.micro_fret_divisions)
                         .unwrap_or(12) as u32;
-                    curve_editor.ui(ui, rect, pb_range, mfd);
-
-                    ui.add_space(20.0); // manual space since ui() allocates manually
+                    curve_editor.ui_with_mode(
+                        ui,
+                        rect,
+                        crate::curve_editor::CurveGridMode::PitchBend {
+                            pitch_bend_range: pb_range,
+                            micro_fret_divisions: mfd,
+                            total_beats,
+                            beat_unit,
+                        },
+                    );
+                    ui.add_space(4.0);
+                    ui.label(
+                        egui::RichText::new(
+                            "Double-click curve to add a point · Double-click a point to remove it",
+                        )
+                        .size(10.5)
+                        .color(ui.visuals().weak_text_color()),
+                    );
+                    ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         if ui.button("Apply").clicked() {
                             let bend_str = curve_editor.to_svg_path_normalized();
@@ -3132,6 +3353,81 @@ impl MnxEditorApp {
                                 ))
                                 .color(egui::Color32::RED),
                             );
+                            if let (Ok(touch_val), Some(tbl)) = (&parsed_touch, &table) {
+                                let (left, right) = tbl.find_nearest_neighbors(string_val, *touch_val, 2);
+                                let format_sounding = |p: &crate::mnx::Pitch| -> String {
+                                    let alt = p
+                                        .alter
+                                        .as_ref()
+                                        .map(|a| {
+                                            let v = a.as_semitones();
+                                            if (v - v.round()).abs() < 0.05 {
+                                                let iv = v.round() as i32;
+                                                if iv > 0 {
+                                                    format!(
+                                                        "#{}",
+                                                        if iv > 1 { iv.to_string() } else { String::new() }
+                                                    )
+                                                } else if iv < 0 {
+                                                    format!(
+                                                        "b{}",
+                                                        if iv < -1 { (-iv).to_string() } else { String::new() }
+                                                    )
+                                                } else {
+                                                    String::new()
+                                                }
+                                            } else if v >= 0.0 {
+                                                format!(" +{:.2}", v)
+                                            } else {
+                                                format!(" {:.2}", v)
+                                            }
+                                        })
+                                        .unwrap_or_default();
+                                    format!("{}{}{}", p.step, alt, p.octave)
+                                };
+                                if !left.is_empty() {
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            egui::RichText::new("Closest left:")
+                                                .size(11.0)
+                                                .weak(),
+                                        );
+                                        for node in &left {
+                                            let lbl = format!(
+                                                "{:.1} ({}/{} · {})",
+                                                node.touch_fret,
+                                                node.fraction.0,
+                                                node.fraction.1,
+                                                format_sounding(&node.sounding_pitch)
+                                            );
+                                            if ui.small_button(lbl).clicked() {
+                                                *touch_buf = format!("{:.1}", node.touch_fret);
+                                            }
+                                        }
+                                    });
+                                }
+                                if !right.is_empty() {
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            egui::RichText::new("Closest right:")
+                                                .size(11.0)
+                                                .weak(),
+                                        );
+                                        for node in &right {
+                                            let lbl = format!(
+                                                "{:.1} ({}/{} · {})",
+                                                node.touch_fret,
+                                                node.fraction.0,
+                                                node.fraction.1,
+                                                format_sounding(&node.sounding_pitch)
+                                            );
+                                            if ui.small_button(lbl).clicked() {
+                                                *touch_buf = format!("{:.1}", node.touch_fret);
+                                            }
+                                        }
+                                    });
+                                }
+                            }
                         } else {
                             let helper_msg = if part.map(|p| p.has_custom_frets()).unwrap_or(false) {
                                 "Enter a custom fret number installed on this string (e.g. 2, 4, 6, 1.5)"
@@ -3184,17 +3480,18 @@ impl MnxEditorApp {
                     .map(|d| d.get_flattened_event_paths_for_part(self.selected_part_idx).len())
                     .unwrap_or(0);
 
-                egui::Window::new(format!("Lyrics - Line {}", curr_line))
+                egui::Window::new(format!("Lyrics - Lyric Line {}", curr_line))
                     .collapsible(false)
                     .resizable(false)
                     .show(ctx, |ui| {
+                        let theme = crate::gui::theme::UiThemeTokens::from_ui(ui);
                         ui.horizontal(|ui| {
                             ui.label(
                                 egui::RichText::new(format!("Event {} / {}", curr_ev + 1, total_events))
                                     .strong(),
                             );
                             ui.label(
-                                egui::RichText::new(format!("(Line {})", curr_line)).italics(),
+                                egui::RichText::new(format!("(Lyric Line {})", curr_line)).italics(),
                             );
                         });
 
@@ -3209,14 +3506,67 @@ impl MnxEditorApp {
                         let resp = ui.add(text_edit);
                         resp.request_focus();
 
-                        ui.add_space(2.0);
-                        ui.label(
-                            egui::RichText::new(
-                                "Space: Next | -: Hyphenate | _: Extend | ↑/↓: Line",
-                            )
-                            .size(10.5)
-                            .color(ui.visuals().weak_text_color()),
-                        );
+                        ui.add_space(4.0);
+                        let keycap = |ui: &mut egui::Ui, label: &str| {
+                            egui::Frame::new()
+                                .fill(theme.bg_elevated.to_color32())
+                                .stroke(egui::Stroke::new(1.0, theme.border_subtle.to_color32()))
+                                .corner_radius(3.0)
+                                .inner_margin(egui::Margin::symmetric(4, 1))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        egui::RichText::new(label)
+                                            .monospace()
+                                            .strong()
+                                            .size(9.5)
+                                            .color(theme.accent_neon.to_color32()),
+                                    );
+                                });
+                        };
+                        let arrow_keycap = |ui: &mut egui::Ui, is_up: bool| {
+                            let (rect, _) =
+                                ui.allocate_exact_size(egui::vec2(16.0, 15.0), egui::Sense::hover());
+                            let p = ui.painter();
+                            p.rect_filled(rect, 3.0, theme.bg_elevated.to_color32());
+                            p.rect_stroke(
+                                rect,
+                                3.0,
+                                egui::Stroke::new(1.0, theme.border_subtle.to_color32()),
+                                egui::StrokeKind::Inside,
+                            );
+                            let c = rect.center();
+                            let stroke = egui::Stroke::new(1.3, theme.accent_neon.to_color32());
+                            let tip_y = if is_up { c.y - 3.5 } else { c.y + 3.5 };
+                            let tail_y = if is_up { c.y + 3.5 } else { c.y - 3.5 };
+                            let head_dy = if is_up { 2.8 } else { -2.8 };
+                            p.line_segment([egui::pos2(c.x, tail_y), egui::pos2(c.x, tip_y)], stroke);
+                            p.line_segment(
+                                [egui::pos2(c.x, tip_y), egui::pos2(c.x - 2.6, tip_y + head_dy)],
+                                stroke,
+                            );
+                            p.line_segment(
+                                [egui::pos2(c.x, tip_y), egui::pos2(c.x + 2.6, tip_y + head_dy)],
+                                stroke,
+                            );
+                        };
+
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            keycap(ui, "Space");
+                            ui.label(egui::RichText::new("Next").size(10.0).color(theme.text_secondary.to_color32()));
+                            ui.add_space(4.0);
+                            keycap(ui, "-");
+                            ui.label(egui::RichText::new("Hyphenate").size(10.0).color(theme.text_secondary.to_color32()));
+                            ui.add_space(4.0);
+                            keycap(ui, "_");
+                            ui.label(egui::RichText::new("Extend").size(10.0).color(theme.text_secondary.to_color32()));
+                        });
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            arrow_keycap(ui, true);
+                            arrow_keycap(ui, false);
+                            ui.label(egui::RichText::new("Lyric Line").size(10.0).color(theme.text_secondary.to_color32()));
+                        });
 
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
@@ -3355,7 +3705,12 @@ impl MnxEditorApp {
                 has_existing,
             } => {
                 let target_ev = *event_idx;
-                egui::Window::new(format!("Insert Text Marking (Duration {})", target_ev + 1))
+                let window_title = if *has_existing {
+                    format!("Edit Text Marking (Duration {})", target_ev + 1)
+                } else {
+                    format!("Insert Text Marking (Duration {})", target_ev + 1)
+                };
+                egui::Window::new(window_title)
                     .collapsible(false)
                     .resizable(false)
                     .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
@@ -3518,7 +3873,7 @@ impl MnxEditorApp {
                                     });
                                 ui.end_row();
 
-                                ui.label("Max Ring-Out Tail:");
+                                ui.label("Extra Time at End (for ringing instruments):");
                                 ui.add(
                                     egui::DragValue::new(max_tail_seconds)
                                         .range(1.0..=20.0)

@@ -16,6 +16,59 @@ use crate::synth::patch::{
 use crate::synth::SynthEditorTab;
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2};
 
+/// Returns `true` when any part of a slider or DragValue (rail or number box) is double-clicked,
+/// surrendering focus from the DragValue so the reset value immediately renders.
+fn slider_double_clicked(ui: &egui::Ui, resp: &egui::Response) -> bool {
+    let hit = resp.double_clicked()
+        || ui.input(|i| {
+            i.pointer.button_double_clicked(egui::PointerButton::Primary)
+                && i.pointer
+                    .interact_pos()
+                    .is_some_and(|p| resp.rect.contains(p))
+        });
+    if hit {
+        ui.memory_mut(|m| m.surrender_focus(resp.id));
+    }
+    hit
+}
+
+/// Returns the pristine baseline preset corresponding to the active Synth Lab preset selection.
+fn active_preset_baseline(app: &MnxEditorApp, is_percussion: bool) -> SynthPreset {
+    let factory_presets = SynthPreset::factory_presets();
+    let idx = app.synth_lab.selected_preset_idx;
+    if let Some(fp) = factory_presets.get(idx).filter(|p| p.is_percussion == is_percussion) {
+        return fp.clone();
+    }
+    if idx >= factory_presets.len() {
+        if let Some(up) = app
+            .synth_lab
+            .user_presets
+            .get(idx - factory_presets.len())
+            .filter(|p| p.is_percussion == is_percussion)
+        {
+            return up.clone();
+        }
+    }
+    factory_presets
+        .iter()
+        .chain(app.synth_lab.user_presets.iter())
+        .find(|p| p.is_percussion == is_percussion && p.name == app.synth_lab.preset.name)
+        .cloned()
+        .unwrap_or_else(|| {
+            if is_percussion {
+                SynthPreset::linn_808_kit()
+            } else {
+                SynthPreset::default()
+            }
+        })
+}
+
+/// Formats the Synth Lab "Editing Instrument" dropdown entry as `"{1-based index}: {display_name}"`
+/// without redundant preset/body suffixes.
+pub(crate) fn format_part_synth_label(idx: usize, part: &crate::mnx::Part) -> String {
+    format!("{}: {}", idx + 1, part.display_name(idx))
+}
+
 /// Renders the complete Sound Design & Patch Editor floating window.
 pub fn render_synth_editor_window(app: &mut MnxEditorApp, ctx: &egui::Context) {
     if !app.synth_lab.open {
@@ -177,6 +230,7 @@ pub fn render_synth_editor_window(app: &mut MnxEditorApp, ctx: &egui::Context) {
                         .on_hover_text("Send SynthCommand::AllNotesOff to immediately silence all voices")
                         .clicked()
                     {
+                        app.synth_lab.pending_strum_notes.clear();
                         commands_to_send.push(SynthCommand::AllNotesOff);
                     }
                     if ui
@@ -207,67 +261,32 @@ pub fn render_synth_editor_window(app: &mut MnxEditorApp, ctx: &egui::Context) {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("Editing Instrument:").strong());
 
-                let format_part_synth_label =
-                    |idx: usize, part: &crate::mnx::Part, preset: &SynthPreset| -> String {
-                        if part.is_percussion() {
-                            format!(
-                                "{}: {} — {} (Drum Kit, Ch {})",
-                                idx + 1,
-                                part.display_name(idx),
-                                preset.name,
-                                part.percussion_midi_channel()
-                            )
-                        } else {
-                            let engine_desc = match preset.engine {
-                                PitchedEngine::PhysicalString => {
-                                    preset.body_params.profile_base.label()
-                                }
-                                PitchedEngine::FmSynth => "FM Synth",
-                            };
-                            format!(
-                                "{}: {} — {} [{}]",
-                                idx + 1,
-                                part.display_name(idx),
-                                preset.name,
-                                engine_desc
-                            )
-                        }
-                    };
-
                 let current_label = if let Some(doc) = &app.parsed_mnx {
                     if let Some(part) = doc.parts.get(app.synth_lab.target_part_idx) {
-                        format_part_synth_label(
-                            app.synth_lab.target_part_idx,
-                            part,
-                            &app.synth_lab.preset,
-                        )
+                        format_part_synth_label(app.synth_lab.target_part_idx, part)
                     } else {
                         format!(
-                            "{}: Track {} — {}",
+                            "{}: Track {}",
                             app.synth_lab.target_part_idx + 1,
-                            app.synth_lab.target_part_idx + 1,
-                            app.synth_lab.preset.name
+                            app.synth_lab.target_part_idx + 1
                         )
                     }
                 } else {
-                    format!("1: Default Track — {}", app.synth_lab.preset.name)
+                    "1: Default Track".to_string()
                 };
 
                 let mut target_switched = false;
 
                 egui::ComboBox::from_id_salt("synth_target_part_selector")
                     .selected_text(current_label)
-                    .width(340.0)
+                    .width(220.0)
                     .show_ui(ui, |ui| {
                         let part_entries: Vec<(usize, String)> = if let Some(doc) = &app.parsed_mnx
                         {
                             doc.parts
                                 .iter()
                                 .enumerate()
-                                .map(|(idx, part)| {
-                                    let p_preset = app.get_part_synth_preset(idx);
-                                    (idx, format_part_synth_label(idx, part, &p_preset))
-                                })
+                                .map(|(idx, part)| (idx, format_part_synth_label(idx, part)))
                                 .collect()
                         } else {
                             Vec::new()
@@ -460,6 +479,7 @@ pub fn render_synth_editor_window(app: &mut MnxEditorApp, ctx: &egui::Context) {
     }
 
     if reconnect_requested {
+        app.synth_lab.pending_strum_notes.clear();
         app.midi_player.stop();
         app.synth_engine = None;
         let _ = app.ensure_synth_engine();
@@ -584,6 +604,7 @@ fn render_preset_bar(
                         app.synth_lab.preset = p.clone();
                         app.synth_lab.profile = p.body_params.profile_base;
                         app.synth_lab.pluck_pos = p.string_params.pluck_pos;
+                        app.synth_lab.master_gain_db = p.body_params.post_gain_db;
                         app.synth_lab.status_msg = Some(format!("Switched to preset '{}'", p.name));
 
                         app.set_part_synth_preset(app.synth_lab.target_part_idx, p.clone());
@@ -632,6 +653,8 @@ fn render_preset_bar(
                         app.synth_lab.selected_preset_idx = idx;
                         app.synth_lab.preset = p.clone();
                         app.synth_lab.profile = p.body_params.profile_base;
+                        app.synth_lab.pluck_pos = p.string_params.pluck_pos;
+                        app.synth_lab.master_gain_db = p.body_params.post_gain_db;
                         app.synth_lab.status_msg = Some(format!("Switched to user preset '{}'", p.name));
 
                         app.set_part_synth_preset(app.synth_lab.target_part_idx, p.clone());
@@ -673,6 +696,8 @@ fn render_preset_bar(
                 });
             app.synth_lab.preset = def.clone();
             app.synth_lab.profile = def.body_params.profile_base;
+            app.synth_lab.pluck_pos = def.string_params.pluck_pos;
+            app.synth_lab.master_gain_db = def.body_params.post_gain_db;
             app.set_part_synth_preset(app.synth_lab.target_part_idx, def.clone());
 
             commands.push(SynthCommand::SetInstrumentProfile(def.body_params.profile_base));
@@ -743,6 +768,9 @@ fn render_preset_bar(
 
     // Master Gain & Output Level Slider
     let theme = crate::gui::theme::UiThemeTokens::from_ui(ui);
+    let baseline_gain = active_preset_baseline(app, is_percussion)
+        .body_params
+        .post_gain_db;
     egui::Frame::new()
         .fill(theme.bg_highlight.to_color32())
         .stroke(egui::Stroke::new(1.0, theme.border_subtle.to_color32()))
@@ -752,12 +780,46 @@ fn render_preset_bar(
             ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("Master Gain:").strong());
+                let slider_w = ui.spacing().slider_width;
+                let slider_rail_h = ui.spacing().slider_rail_height;
                 let gain_resp = ui.add(
                     egui::Slider::new(&mut app.synth_lab.master_gain_db, -24.0..=12.0)
                         .suffix(" dB")
                         .clamping(egui::SliderClamping::Always),
                 );
-                if gain_resp.changed() {
+                let rail_rect = Rect::from_min_size(
+                    Pos2::new(
+                        gain_resp.rect.min.x,
+                        gain_resp.rect.center().y - slider_rail_h * 0.5,
+                    ),
+                    Vec2::new(slider_w.min(gain_resp.rect.width()), slider_rail_h),
+                );
+                let rail_outline = if theme.dark_mode {
+                    theme.border_subtle.to_color32()
+                } else {
+                    theme.border_strong.to_color32()
+                };
+                ui.painter().rect_stroke(
+                    rail_rect,
+                    slider_rail_h * 0.5,
+                    Stroke::new(1.0, rail_outline),
+                    egui::StrokeKind::Outside,
+                );
+                if slider_double_clicked(ui, &gain_resp) {
+                    app.synth_lab.master_gain_db = baseline_gain;
+                    app.synth_lab.preset.body_params.post_gain_db = baseline_gain;
+                    app.set_part_synth_preset(
+                        app.synth_lab.target_part_idx,
+                        app.synth_lab.preset.clone(),
+                    );
+                    commands.push(SynthCommand::UpdateBodyParams(
+                        app.synth_lab.preset.body_params,
+                    ));
+                    commands.push(SynthCommand::UpdatePartBodyParams {
+                        part_idx: app.synth_lab.target_part_idx as u8,
+                        params: app.synth_lab.preset.body_params,
+                    });
+                } else if gain_resp.changed() {
                     app.synth_lab.preset.body_params.post_gain_db = app.synth_lab.master_gain_db;
                     app.set_part_synth_preset(
                         app.synth_lab.target_part_idx,
@@ -770,17 +832,6 @@ fn render_preset_bar(
                         part_idx: app.synth_lab.target_part_idx as u8,
                         params: app.synth_lab.preset.body_params,
                     });
-                }
-                if gain_resp.double_clicked() {
-                    app.synth_lab.master_gain_db = 0.0;
-                    app.synth_lab.preset.body_params.post_gain_db = 0.0;
-                    app.set_part_synth_preset(
-                        app.synth_lab.target_part_idx,
-                        app.synth_lab.preset.clone(),
-                    );
-                    commands.push(SynthCommand::UpdateBodyParams(
-                        app.synth_lab.preset.body_params,
-                    ));
                 }
             });
         });
@@ -842,7 +893,7 @@ fn render_scoped_audition_strip(
                 }
             }
             if ui
-                .button("Strum Kit Lines")
+                .button("Hit All Kit Lines")
                 .on_hover_text("Audition all defined kit lines for this percussion part")
                 .clicked()
             {
@@ -889,13 +940,28 @@ fn render_scoped_audition_strip(
 
             if !is_fm {
                 if ui
-                    .button("Harmonic 1/2 (12th)")
-                    .on_hover_text("Pluck with natural octave harmonic node divider (Some(2))")
+                    .button("Harmonic 2/1 (1st string)")
+                    .on_hover_text("Pluck the 1st string at the 2/1 octave harmonic node")
                     .clicked()
                 {
+                    let str1_hz = app
+                        .parsed_mnx
+                        .as_ref()
+                        .and_then(|doc| {
+                            let part = doc
+                                .parts
+                                .get(app.synth_lab.target_part_idx)
+                                .or_else(|| doc.parts.first())?;
+                            let table =
+                                crate::tuning_table::FretboardFrequencyTable::from_doc_part(
+                                    doc, part,
+                                );
+                            table.string_fret_to_frequency_hz(part, 1, 0)
+                        })
+                        .unwrap_or(329.6276);
                     commands.push(SynthCommand::TriggerString {
-                        string_idx: 2,
-                        freq_hz: 110.0,
+                        string_idx: 1,
+                        freq_hz: str1_hz,
                         velocity: app.synth_lab.velocity,
                         pluck_pos: 0.15,
                         palm_mute: 0.0,
@@ -921,7 +987,7 @@ fn render_visual_preview_canvas(
     sample_rate: f32,
     is_percussion: bool,
 ) {
-    let desired_size = Vec2::new(ui.available_width().max(320.0), 85.0);
+    let desired_size = Vec2::new(560.0_f32.min(ui.available_width().max(320.0)), 85.0);
     let (rect, _response) = ui.allocate_exact_size(desired_size, egui::Sense::hover());
     let painter = ui.painter_at(rect);
 
@@ -1379,6 +1445,9 @@ fn render_unified_string_and_body_panel(
 
     let mut p = app.synth_lab.preset.string_params;
     let mut bp = app.synth_lab.preset.body_params;
+    let baseline = active_preset_baseline(app, false);
+    let base_p = baseline.string_params;
+    let base_bp = baseline.body_params;
 
     // Two-Column Grid: Left = String & Pluck (EKS), Right = Body & Amp Resonator
     ui.columns(2, |cols| {
@@ -1399,7 +1468,7 @@ fn render_unified_string_and_body_panel(
                             .text("bridge -> neck"),
                     );
                     if resp.changed() { str_changed = true; }
-                    if resp.double_clicked() { p.pluck_pos = 0.18; str_changed = true; }
+                    if slider_double_clicked(ui, &resp) { p.pluck_pos = base_p.pluck_pos; str_changed = true; }
                     ui.end_row();
 
                     ui.label("Pick Hardness:");
@@ -1409,13 +1478,13 @@ fn render_unified_string_and_body_panel(
                             .suffix(" Hz"),
                     );
                     if resp.changed() { str_changed = true; }
-                    if resp.double_clicked() { p.pick_hardness = 8_500.0; str_changed = true; }
+                    if slider_double_clicked(ui, &resp) { p.pick_hardness = base_p.pick_hardness; str_changed = true; }
                     ui.end_row();
 
                     ui.label("Pluck Noise Mix:");
                     let resp = ui.add(egui::Slider::new(&mut p.noise_mix, 0.0..=1.0));
                     if resp.changed() { str_changed = true; }
-                    if resp.double_clicked() { p.noise_mix = 0.65; str_changed = true; }
+                    if slider_double_clicked(ui, &resp) { p.noise_mix = base_p.noise_mix; str_changed = true; }
                     ui.end_row();
 
                     ui.label("Sustain (T60):");
@@ -1425,25 +1494,25 @@ fn render_unified_string_and_body_panel(
                             .logarithmic(true),
                     );
                     if resp.changed() { str_changed = true; }
-                    if resp.double_clicked() { p.t60_decay_sec = 3.5; str_changed = true; }
+                    if slider_double_clicked(ui, &resp) { p.t60_decay_sec = base_p.t60_decay_sec; str_changed = true; }
                     ui.end_row();
 
                     ui.label("Brightness (S):");
                     let resp = ui.add(egui::Slider::new(&mut p.brightness_s, 0.01..=0.99));
                     if resp.changed() { str_changed = true; }
-                    if resp.double_clicked() { p.brightness_s = 0.16; str_changed = true; }
+                    if slider_double_clicked(ui, &resp) { p.brightness_s = base_p.brightness_s; str_changed = true; }
                     ui.end_row();
 
                     ui.label("Stiffness Dispersion:");
                     let resp = ui.add(egui::Slider::new(&mut p.inharmonicity_dispersion, 0.0..=0.80));
                     if resp.changed() { str_changed = true; }
-                    if resp.double_clicked() { p.inharmonicity_dispersion = 0.12; str_changed = true; }
+                    if slider_double_clicked(ui, &resp) { p.inharmonicity_dispersion = base_p.inharmonicity_dispersion; str_changed = true; }
                     ui.end_row();
 
                     ui.label("Palm Mute Damping:");
                     let resp = ui.add(egui::Slider::new(&mut p.palm_mute_damping, 0.01..=0.80));
                     if resp.changed() { str_changed = true; }
-                    if resp.double_clicked() { p.palm_mute_damping = 0.22; str_changed = true; }
+                    if slider_double_clicked(ui, &resp) { p.palm_mute_damping = base_p.palm_mute_damping; str_changed = true; }
                     ui.end_row();
 
                     ui.label("Harmonic Damping:");
@@ -1452,7 +1521,7 @@ fn render_unified_string_and_body_panel(
                             .suffix(" ms"),
                     );
                     if resp.changed() { str_changed = true; }
-                    if resp.double_clicked() { p.harmonic_damping_ms = 30.0; str_changed = true; }
+                    if slider_double_clicked(ui, &resp) { p.harmonic_damping_ms = base_p.harmonic_damping_ms; str_changed = true; }
                     ui.end_row();
                 });
 
@@ -1472,14 +1541,13 @@ fn render_unified_string_and_body_panel(
                         ));
                     let mut bloom = (p.polarization_coupling / 0.024).clamp(0.0, 1.0);
                     let resp = ui.add(egui::Slider::new(&mut bloom, 0.0..=1.0));
-                    if resp.changed() {
+                    if slider_double_clicked(ui, &resp) {
+                        p.polarization_coupling = base_p.polarization_coupling;
+                        p.polarization_detune_cents = base_p.polarization_detune_cents;
+                        str_changed = true;
+                    } else if resp.changed() {
                         p.polarization_coupling = bloom * 0.024;
                         p.polarization_detune_cents = bloom * 1.4;
-                        str_changed = true;
-                    }
-                    if resp.double_clicked() {
-                        p.polarization_coupling = 0.012;
-                        p.polarization_detune_cents = 0.7;
                         str_changed = true;
                     }
                     ui.end_row();
@@ -1488,14 +1556,14 @@ fn render_unified_string_and_body_panel(
                         .on_hover_text("Energy-driven string tension pitch drop over the first 50–100 ms on hard plucks");
                     let resp = ui.add(egui::Slider::new(&mut p.tension_mod_amount, 0.0..=1.0));
                     if resp.changed() { str_changed = true; }
-                    if resp.double_clicked() { p.tension_mod_amount = 0.30; str_changed = true; }
+                    if slider_double_clicked(ui, &resp) { p.tension_mod_amount = base_p.tension_mod_amount; str_changed = true; }
                     ui.end_row();
 
                     ui.label("Fret Buzz Sizzle:")
                         .on_hover_text("Asymmetric fret-clearance soft-clipping barrier triggered only on high-velocity plucks");
                     let resp = ui.add(egui::Slider::new(&mut p.fret_buzz_sizzle, 0.0..=1.0));
                     if resp.changed() { str_changed = true; }
-                    if resp.double_clicked() { p.fret_buzz_sizzle = 0.20; str_changed = true; }
+                    if slider_double_clicked(ui, &resp) { p.fret_buzz_sizzle = base_p.fret_buzz_sizzle; str_changed = true; }
                     ui.end_row();
 
                     ui.label("Sympathetic Resonance:")
@@ -1505,12 +1573,11 @@ fn render_unified_string_and_body_panel(
                         ));
                     let mut symp_norm = (p.sympathetic_coupling / 0.010).clamp(0.0, 1.0);
                     let resp = ui.add(egui::Slider::new(&mut symp_norm, 0.0..=1.0));
-                    if resp.changed() {
-                        p.sympathetic_coupling = symp_norm * 0.010;
+                    if slider_double_clicked(ui, &resp) {
+                        p.sympathetic_coupling = base_p.sympathetic_coupling;
                         str_changed = true;
-                    }
-                    if resp.double_clicked() {
-                        p.sympathetic_coupling = 0.0025;
+                    } else if resp.changed() {
+                        p.sympathetic_coupling = symp_norm * 0.010;
                         str_changed = true;
                     }
                     ui.end_row();
@@ -1531,20 +1598,20 @@ fn render_unified_string_and_body_panel(
                     ui.label("Wet/Dry Mix:");
                     let resp = ui.add(egui::Slider::new(&mut bp.body_wet_mix, 0.0..=1.0));
                     if resp.changed() { body_changed = true; }
-                    if resp.double_clicked() { bp.body_wet_mix = 0.35; body_changed = true; }
+                    if slider_double_clicked(ui, &resp) { bp.body_wet_mix = base_bp.body_wet_mix; body_changed = true; }
                     ui.end_row();
 
                     ui.label("Wood Modal Knock / Air:")
                         .on_hover_text("12-mode high-Q wood/cabinet resonant bank + 4-tap Householder micro soundboard diffusion (< 2.5 ms)");
                     let resp = ui.add(egui::Slider::new(&mut bp.modal_knock_air, 0.0..=1.0));
                     if resp.changed() { body_changed = true; }
-                    if resp.double_clicked() { bp.modal_knock_air = 0.55; body_changed = true; }
+                    if slider_double_clicked(ui, &resp) { bp.modal_knock_air = base_bp.modal_knock_air; body_changed = true; }
                     ui.end_row();
 
                     ui.label("Overdrive Drive:");
                     let resp = ui.add(egui::Slider::new(&mut bp.pre_drive, 0.0..=5.0));
                     if resp.changed() { body_changed = true; }
-                    if resp.double_clicked() { bp.pre_drive = 1.0; body_changed = true; }
+                    if slider_double_clicked(ui, &resp) { bp.pre_drive = base_bp.pre_drive; body_changed = true; }
                     ui.end_row();
 
                     ui.label("Makeup Gain:");
@@ -1553,7 +1620,11 @@ fn render_unified_string_and_body_panel(
                             .suffix(" dB"),
                     );
                     if resp.changed() { body_changed = true; }
-                    if resp.double_clicked() { bp.post_gain_db = 0.0; body_changed = true; }
+                    if slider_double_clicked(ui, &resp) {
+                        bp.post_gain_db = base_bp.post_gain_db;
+                        app.synth_lab.master_gain_db = base_bp.post_gain_db;
+                        body_changed = true;
+                    }
                     ui.end_row();
                 });
 
@@ -1568,6 +1639,7 @@ fn render_unified_string_and_body_panel(
             ];
 
             for (idx, b) in bp.bands.iter_mut().enumerate() {
+                let def_b = base_bp.bands[idx];
                 ui.horizontal(|ui| {
                     if ui.checkbox(&mut b.enabled, "").changed() {
                         body_changed = true;
@@ -1577,24 +1649,37 @@ fn render_unified_string_and_body_panel(
                 if b.enabled {
                     ui.horizontal(|ui| {
                         ui.label("F:");
-                        if ui
-                            .add(egui::DragValue::new(&mut b.freq_hz).speed(2.0).range(20.0..=18_000.0).suffix("Hz"))
-                            .changed()
-                        {
+                        let rf = ui.add(
+                            egui::DragValue::new(&mut b.freq_hz)
+                                .speed(2.0)
+                                .range(20.0..=18_000.0)
+                                .suffix("Hz"),
+                        );
+                        if slider_double_clicked(ui, &rf) {
+                            b.freq_hz = def_b.freq_hz;
+                            body_changed = true;
+                        } else if rf.changed() {
                             body_changed = true;
                         }
                         ui.label("Q:");
-                        if ui
-                            .add(egui::DragValue::new(&mut b.q).speed(0.05).range(0.1..=15.0))
-                            .changed()
-                        {
+                        let rq = ui.add(egui::DragValue::new(&mut b.q).speed(0.05).range(0.1..=15.0));
+                        if slider_double_clicked(ui, &rq) {
+                            b.q = def_b.q;
+                            body_changed = true;
+                        } else if rq.changed() {
                             body_changed = true;
                         }
                         ui.label("G:");
-                        if ui
-                            .add(egui::DragValue::new(&mut b.gain_db).speed(0.2).range(-24.0..=24.0).suffix("dB"))
-                            .changed()
-                        {
+                        let rg = ui.add(
+                            egui::DragValue::new(&mut b.gain_db)
+                                .speed(0.2)
+                                .range(-24.0..=24.0)
+                                .suffix("dB"),
+                        );
+                        if slider_double_clicked(ui, &rg) {
+                            b.gain_db = def_b.gain_db;
+                            body_changed = true;
+                        } else if rg.changed() {
                             body_changed = true;
                         }
                     });
@@ -1771,7 +1856,7 @@ fn add_drum_volume_slider_row(
     if r.changed() {
         *changed = true;
     }
-    if r.double_clicked() {
+    if slider_double_clicked(ui, &r) {
         *value_db = default_db;
         *changed = true;
     }
@@ -1795,7 +1880,7 @@ fn add_hit_variation_slider_row(
     if r.changed() {
         *changed = true;
     }
-    if r.double_clicked() {
+    if slider_double_clicked(ui, &r) {
         *value = default_val;
         *changed = true;
     }
@@ -2140,29 +2225,30 @@ fn render_drum_kit_tab(ui: &mut egui::Ui, app: &mut MnxEditorApp, commands: &mut
             let mut changed_payload: Option<DrumVoiceParams> = None;
             let audition_vel = app.synth_lab.velocity;
             let show_all_gm = app.synth_lab.drum_show_all_gm;
+            let baseline_dp = active_preset_baseline(app, true).drum_params;
 
             egui::ScrollArea::vertical()
                 .id_salt("drum_voice_inspector_scroll")
                 .max_height(370.0)
                 .auto_shrink([false, false])
-                .show(ui, |ui| match dp.params_for_role(active_role) {
-                    DrumVoiceParams::Kick(mut k) => {
-                        if render_kick_params_grid(ui, active_role, &mut k) {
+                .show(ui, |ui| match (dp.params_for_role(active_role), baseline_dp.params_for_role(active_role)) {
+                    (DrumVoiceParams::Kick(mut k), DrumVoiceParams::Kick(def_k)) => {
+                        if render_kick_params_grid(ui, active_role, &mut k, def_k) {
                             changed_payload = Some(DrumVoiceParams::Kick(k));
                         }
                     }
-                    DrumVoiceParams::Snare(mut s) => {
+                    (DrumVoiceParams::Snare(mut s), DrumVoiceParams::Snare(def_s)) => {
                         let include_side_stick = active_role == DrumRole::Snare;
-                        if render_snare_params_grid(ui, active_role, include_side_stick, &mut s) {
+                        if render_snare_params_grid(ui, active_role, include_side_stick, &mut s, def_s) {
                             changed_payload = Some(DrumVoiceParams::Snare(s));
                         }
                     }
-                    DrumVoiceParams::HandClap(mut c) => {
-                        if render_hand_clap_params_grid(ui, &mut c) {
+                    (DrumVoiceParams::HandClap(mut c), DrumVoiceParams::HandClap(def_c)) => {
+                        if render_hand_clap_params_grid(ui, &mut c, def_c) {
                             changed_payload = Some(DrumVoiceParams::HandClap(c));
                         }
                     }
-                    DrumVoiceParams::Toms(mut t) => {
+                    (DrumVoiceParams::Toms(mut t), DrumVoiceParams::Toms(def_t)) => {
                         let available_notes: Vec<u8> = if !show_all_gm
                             && !active_entry.mapped_notes.is_empty()
                         {
@@ -2175,37 +2261,39 @@ fn render_drum_kit_tab(ui: &mut egui::Ui, app: &mut MnxEditorApp, commands: &mut
                             active_role,
                             &available_notes,
                             &mut t,
+                            def_t,
                             audition_vel,
                             commands,
                         ) {
                             changed_payload = Some(DrumVoiceParams::Toms(t));
                         }
                     }
-                    DrumVoiceParams::HiHats(mut h) => {
-                        if render_hihat_params_grid(ui, &mut h) {
+                    (DrumVoiceParams::HiHats(mut h), DrumVoiceParams::HiHats(def_h)) => {
+                        if render_hihat_params_grid(ui, &mut h, def_h) {
                             changed_payload = Some(DrumVoiceParams::HiHats(h));
                         }
                     }
-                    DrumVoiceParams::SingleCymbal(mut c) => {
-                        if render_single_cymbal_params_grid(ui, active_role, &mut c) {
+                    (DrumVoiceParams::SingleCymbal(mut c), DrumVoiceParams::SingleCymbal(def_c)) => {
+                        if render_single_cymbal_params_grid(ui, active_role, &mut c, def_c) {
                             changed_payload = Some(DrumVoiceParams::SingleCymbal(c));
                         }
                     }
-                    DrumVoiceParams::RideCymbal(mut r) => {
-                        if render_ride_and_bell_params_grid(ui, &mut r) {
+                    (DrumVoiceParams::RideCymbal(mut r), DrumVoiceParams::RideCymbal(def_r)) => {
+                        if render_ride_and_bell_params_grid(ui, &mut r, def_r) {
                             changed_payload = Some(DrumVoiceParams::RideCymbal(r));
                         }
                     }
-                    DrumVoiceParams::PercAux(mut a) => {
-                        if render_perc_aux_params_grid(ui, active_role, &mut a) {
+                    (DrumVoiceParams::PercAux(mut a), DrumVoiceParams::PercAux(def_a)) => {
+                        if render_perc_aux_params_grid(ui, active_role, &mut a, def_a) {
                             changed_payload = Some(DrumVoiceParams::PercAux(a));
                         }
                     }
-                    DrumVoiceParams::ShakerEffect(mut s) => {
-                        if render_shaker_effect_params_grid(ui, active_role, &mut s) {
+                    (DrumVoiceParams::ShakerEffect(mut s), DrumVoiceParams::ShakerEffect(def_s)) => {
+                        if render_shaker_effect_params_grid(ui, active_role, &mut s, def_s) {
                             changed_payload = Some(DrumVoiceParams::ShakerEffect(s));
                         }
                     }
+                    _ => {}
                 });
 
             if let Some(payload) = changed_payload {
@@ -2226,13 +2314,8 @@ fn render_drum_kit_tab(ui: &mut egui::Ui, app: &mut MnxEditorApp, commands: &mut
     });
 }
 
-fn render_kick_params_grid(ui: &mut egui::Ui, role: DrumRole, k: &mut KickParams) -> bool {
+fn render_kick_params_grid(ui: &mut egui::Ui, role: DrumRole, k: &mut KickParams, def: KickParams) -> bool {
     let mut changed = false;
-    let def = if role == DrumRole::AcousticKick {
-        KickParams::acoustic_kick_default()
-    } else {
-        KickParams::default()
-    };
 
     ui.group(|ui| {
         egui::Grid::new(("kick_params_grid", role))
@@ -2255,7 +2338,7 @@ fn render_kick_params_grid(ui: &mut egui::Ui, role: DrumRole, k: &mut KickParams
                         .clamping(egui::SliderClamping::Never),
                 );
                 if r1.changed() { changed = true; }
-                if r1.double_clicked() { k.pitch_start_hz = def.pitch_start_hz; changed = true; }
+                if slider_double_clicked(ui, &r1) { k.pitch_start_hz = def.pitch_start_hz; changed = true; }
                 ui.end_row();
 
                 ui.label("Resting Sub-Bass Pitch:");
@@ -2265,7 +2348,7 @@ fn render_kick_params_grid(ui: &mut egui::Ui, role: DrumRole, k: &mut KickParams
                         .clamping(egui::SliderClamping::Never),
                 );
                 if r2.changed() { changed = true; }
-                if r2.double_clicked() { k.pitch_end_hz = def.pitch_end_hz; changed = true; }
+                if slider_double_clicked(ui, &r2) { k.pitch_end_hz = def.pitch_end_hz; changed = true; }
                 ui.end_row();
 
                 ui.label("Pitch Drop Time:");
@@ -2275,7 +2358,7 @@ fn render_kick_params_grid(ui: &mut egui::Ui, role: DrumRole, k: &mut KickParams
                         .clamping(egui::SliderClamping::Never),
                 );
                 if r3.changed() { changed = true; }
-                if r3.double_clicked() { k.pitch_decay_ms = def.pitch_decay_ms; changed = true; }
+                if slider_double_clicked(ui, &r3) { k.pitch_decay_ms = def.pitch_decay_ms; changed = true; }
                 ui.end_row();
 
                 ui.label("Shell Body Decay:");
@@ -2285,7 +2368,7 @@ fn render_kick_params_grid(ui: &mut egui::Ui, role: DrumRole, k: &mut KickParams
                         .clamping(egui::SliderClamping::Never),
                 );
                 if r4.changed() { changed = true; }
-                if r4.double_clicked() { k.body_decay_ms = def.body_decay_ms; changed = true; }
+                if slider_double_clicked(ui, &r4) { k.body_decay_ms = def.body_decay_ms; changed = true; }
                 ui.end_row();
 
                 ui.label("Click Beater Level:");
@@ -2294,7 +2377,7 @@ fn render_kick_params_grid(ui: &mut egui::Ui, role: DrumRole, k: &mut KickParams
                         .clamping(egui::SliderClamping::Never),
                 );
                 if r5.changed() { changed = true; }
-                if r5.double_clicked() { k.click_level = def.click_level; changed = true; }
+                if slider_double_clicked(ui, &r5) { k.click_level = def.click_level; changed = true; }
                 ui.end_row();
 
                 ui.label("Head Tension Mod (Pitch Bend):")
@@ -2304,14 +2387,14 @@ fn render_kick_params_grid(ui: &mut egui::Ui, role: DrumRole, k: &mut KickParams
                         .clamping(egui::SliderClamping::Never),
                 );
                 if r6.changed() { changed = true; }
-                if r6.double_clicked() { k.head_tension_mod = def.head_tension_mod; changed = true; }
+                if slider_double_clicked(ui, &r6) { k.head_tension_mod = def.head_tension_mod; changed = true; }
                 ui.end_row();
 
                 ui.label("Strike Position (Center vs Edge):")
                     .on_hover_text("0.0 = dead-center punch (1.00, 2.29 modes), 1.0 = rim/edge ring (1.59, 2.13, 2.65 modes)");
                 let r7 = ui.add(egui::Slider::new(&mut k.strike_position, 0.0..=1.0));
                 if r7.changed() { changed = true; }
-                if r7.double_clicked() { k.strike_position = def.strike_position; changed = true; }
+                if slider_double_clicked(ui, &r7) { k.strike_position = def.strike_position; changed = true; }
                 ui.end_row();
 
                 ui.label("Overtones Ring (Bessel Decay):")
@@ -2321,7 +2404,7 @@ fn render_kick_params_grid(ui: &mut egui::Ui, role: DrumRole, k: &mut KickParams
                         .clamping(egui::SliderClamping::Never),
                 );
                 if r8.changed() { changed = true; }
-                if r8.double_clicked() { k.overtones_ring = def.overtones_ring; changed = true; }
+                if slider_double_clicked(ui, &r8) { k.overtones_ring = def.overtones_ring; changed = true; }
                 ui.end_row();
 
                 ui.label("Shell Wood Cavity:")
@@ -2331,7 +2414,7 @@ fn render_kick_params_grid(ui: &mut egui::Ui, role: DrumRole, k: &mut KickParams
                         .clamping(egui::SliderClamping::Never),
                 );
                 if r9.changed() { changed = true; }
-                if r9.double_clicked() { k.shell_wood_cavity = def.shell_wood_cavity; changed = true; }
+                if slider_double_clicked(ui, &r9) { k.shell_wood_cavity = def.shell_wood_cavity; changed = true; }
                 ui.end_row();
 
                 add_hit_variation_slider_row(
@@ -2351,13 +2434,9 @@ fn render_snare_params_grid(
     role: DrumRole,
     include_side_stick: bool,
     s: &mut SnareParams,
+    def: SnareParams,
 ) -> bool {
     let mut changed = false;
-    let def = if include_side_stick {
-        SnareParams::default()
-    } else {
-        SnareParams::electric_snare_default()
-    };
 
     ui.group(|ui| {
         egui::Grid::new(("snare_params_grid", role))
@@ -2395,7 +2474,7 @@ fn render_snare_params_grid(
                         .clamping(egui::SliderClamping::Never),
                 );
                 if r1.changed() { changed = true; }
-                if r1.double_clicked() { s.tone_freq_hz = def.tone_freq_hz; changed = true; }
+                if slider_double_clicked(ui, &r1) { s.tone_freq_hz = def.tone_freq_hz; changed = true; }
                 ui.end_row();
 
                 ui.label("Mode 2 Resonance:");
@@ -2405,7 +2484,7 @@ fn render_snare_params_grid(
                         .clamping(egui::SliderClamping::Never),
                 );
                 if r2.changed() { changed = true; }
-                if r2.double_clicked() { s.mode2_freq_hz = def.mode2_freq_hz; changed = true; }
+                if slider_double_clicked(ui, &r2) { s.mode2_freq_hz = def.mode2_freq_hz; changed = true; }
                 ui.end_row();
 
                 ui.label("Shell Tone Decay:");
@@ -2415,7 +2494,7 @@ fn render_snare_params_grid(
                         .clamping(egui::SliderClamping::Never),
                 );
                 if r3.changed() { changed = true; }
-                if r3.double_clicked() { s.tone_decay_ms = def.tone_decay_ms; changed = true; }
+                if slider_double_clicked(ui, &r3) { s.tone_decay_ms = def.tone_decay_ms; changed = true; }
                 ui.end_row();
 
                 ui.label("Wire Noise Cutoff:");
@@ -2425,7 +2504,7 @@ fn render_snare_params_grid(
                         .clamping(egui::SliderClamping::Never),
                 );
                 if r4.changed() { changed = true; }
-                if r4.double_clicked() { s.wire_cutoff_hz = def.wire_cutoff_hz; changed = true; }
+                if slider_double_clicked(ui, &r4) { s.wire_cutoff_hz = def.wire_cutoff_hz; changed = true; }
                 ui.end_row();
 
                 ui.label("Wire Noise Decay:");
@@ -2435,13 +2514,13 @@ fn render_snare_params_grid(
                         .clamping(egui::SliderClamping::Never),
                 );
                 if r5.changed() { changed = true; }
-                if r5.double_clicked() { s.noise_decay_ms = def.noise_decay_ms; changed = true; }
+                if slider_double_clicked(ui, &r5) { s.noise_decay_ms = def.noise_decay_ms; changed = true; }
                 ui.end_row();
 
                 ui.label("Noise / Tone Mix:");
                 let r6 = ui.add(egui::Slider::new(&mut s.noise_mix, 0.0..=1.0));
                 if r6.changed() { changed = true; }
-                if r6.double_clicked() { s.noise_mix = def.noise_mix; changed = true; }
+                if slider_double_clicked(ui, &r6) { s.noise_mix = def.noise_mix; changed = true; }
                 ui.end_row();
 
                 ui.label("Head Tension Mod (Pitch Bend):")
@@ -2451,14 +2530,14 @@ fn render_snare_params_grid(
                         .clamping(egui::SliderClamping::Never),
                 );
                 if r8.changed() { changed = true; }
-                if r8.double_clicked() { s.head_tension_mod = def.head_tension_mod; changed = true; }
+                if slider_double_clicked(ui, &r8) { s.head_tension_mod = def.head_tension_mod; changed = true; }
                 ui.end_row();
 
                 ui.label("Strike Position (Center vs Edge):")
                     .on_hover_text("0.0 = dead-center punch (1.00, 2.29 modes), 1.0 = rim/edge overtone ring (1.59, 2.13, 2.65)");
                 let r9 = ui.add(egui::Slider::new(&mut s.strike_position, 0.0..=1.0));
                 if r9.changed() { changed = true; }
-                if r9.double_clicked() { s.strike_position = def.strike_position; changed = true; }
+                if slider_double_clicked(ui, &r9) { s.strike_position = def.strike_position; changed = true; }
                 ui.end_row();
 
                 ui.label("Overtones Ring (Bessel Decay):")
@@ -2468,7 +2547,7 @@ fn render_snare_params_grid(
                         .clamping(egui::SliderClamping::Never),
                 );
                 if r10.changed() { changed = true; }
-                if r10.double_clicked() { s.overtones_ring = def.overtones_ring; changed = true; }
+                if slider_double_clicked(ui, &r10) { s.overtones_ring = def.overtones_ring; changed = true; }
                 ui.end_row();
 
                 ui.label("Shell Wood Cavity:")
@@ -2478,14 +2557,14 @@ fn render_snare_params_grid(
                         .clamping(egui::SliderClamping::Never),
                 );
                 if r11.changed() { changed = true; }
-                if r11.double_clicked() { s.shell_wood_cavity = def.shell_wood_cavity; changed = true; }
+                if slider_double_clicked(ui, &r11) { s.shell_wood_cavity = def.shell_wood_cavity; changed = true; }
                 ui.end_row();
 
                 ui.label("Snare Wire Tension / Buzz:")
                     .on_hover_text("Non-linear membrane-coupled snare strainer threshold (0.0 = loose buzz, 1.0 = tight snap)");
                 let r12 = ui.add(egui::Slider::new(&mut s.wire_tension, 0.0..=1.0));
                 if r12.changed() { changed = true; }
-                if r12.double_clicked() { s.wire_tension = def.wire_tension; changed = true; }
+                if slider_double_clicked(ui, &r12) { s.wire_tension = def.wire_tension; changed = true; }
                 ui.end_row();
 
                 add_hit_variation_slider_row(
@@ -2500,9 +2579,8 @@ fn render_snare_params_grid(
     changed
 }
 
-fn render_hand_clap_params_grid(ui: &mut egui::Ui, c: &mut HandClapParams) -> bool {
+fn render_hand_clap_params_grid(ui: &mut egui::Ui, c: &mut HandClapParams, def: HandClapParams) -> bool {
     let mut changed = false;
-    let def = HandClapParams::default();
 
     ui.group(|ui| {
         egui::Grid::new("hand_clap_params_grid")
@@ -2526,7 +2604,7 @@ fn render_hand_clap_params_grid(ui: &mut egui::Ui, c: &mut HandClapParams) -> bo
                         .clamping(egui::SliderClamping::Never),
                 );
                 if r1.changed() { changed = true; }
-                if r1.double_clicked() { c.clap_spacing_ms = def.clap_spacing_ms; changed = true; }
+                if slider_double_clicked(ui, &r1) { c.clap_spacing_ms = def.clap_spacing_ms; changed = true; }
                 ui.end_row();
 
                 ui.label("Formant Bandpass Freq:")
@@ -2537,7 +2615,7 @@ fn render_hand_clap_params_grid(ui: &mut egui::Ui, c: &mut HandClapParams) -> bo
                         .clamping(egui::SliderClamping::Never),
                 );
                 if r2.changed() { changed = true; }
-                if r2.double_clicked() { c.bandpass_hz = def.bandpass_hz; changed = true; }
+                if slider_double_clicked(ui, &r2) { c.bandpass_hz = def.bandpass_hz; changed = true; }
                 ui.end_row();
 
                 ui.label("Formant Resonance Q:");
@@ -2546,7 +2624,7 @@ fn render_hand_clap_params_grid(ui: &mut egui::Ui, c: &mut HandClapParams) -> bo
                         .clamping(egui::SliderClamping::Never),
                 );
                 if r3.changed() { changed = true; }
-                if r3.double_clicked() { c.bandpass_q = def.bandpass_q; changed = true; }
+                if slider_double_clicked(ui, &r3) { c.bandpass_q = def.bandpass_q; changed = true; }
                 ui.end_row();
 
                 ui.label("Clap Tail Decay:");
@@ -2556,7 +2634,7 @@ fn render_hand_clap_params_grid(ui: &mut egui::Ui, c: &mut HandClapParams) -> bo
                         .clamping(egui::SliderClamping::Never),
                 );
                 if r4.changed() { changed = true; }
-                if r4.double_clicked() { c.tail_decay_ms = def.tail_decay_ms; changed = true; }
+                if slider_double_clicked(ui, &r4) { c.tail_decay_ms = def.tail_decay_ms; changed = true; }
                 ui.end_row();
 
                 ui.label("Room Reflection Mix:");
@@ -2565,7 +2643,7 @@ fn render_hand_clap_params_grid(ui: &mut egui::Ui, c: &mut HandClapParams) -> bo
                         .clamping(egui::SliderClamping::Never),
                 );
                 if r5.changed() { changed = true; }
-                if r5.double_clicked() { c.room_mix = def.room_mix; changed = true; }
+                if slider_double_clicked(ui, &r5) { c.room_mix = def.room_mix; changed = true; }
                 ui.end_row();
 
                 add_hit_variation_slider_row(
@@ -2585,16 +2663,11 @@ fn render_membrane_group_params_grid(
     role: DrumRole,
     available_notes: &[u8],
     t: &mut TomParams,
+    def: TomParams,
     audition_vel: f32,
     commands: &mut Vec<SynthCommand>,
 ) -> bool {
     let mut changed = false;
-    let def = match role {
-        DrumRole::Bongos => TomParams::bongos_default(),
-        DrumRole::Congas => TomParams::congas_default(),
-        DrumRole::Timbales => TomParams::timbales_default(),
-        _ => TomParams::default(),
-    };
     let attack_label = match role {
         DrumRole::Bongos | DrumRole::Congas => "Hand Slap Attack:",
         _ => "Stick Attack Level:",
@@ -2624,7 +2697,7 @@ fn render_membrane_group_params_grid(
                         .clamping(egui::SliderClamping::Never),
                 );
                 if r1.changed() { changed = true; }
-                if r1.double_clicked() { t.pitch_scale = def.pitch_scale; changed = true; }
+                if slider_double_clicked(ui, &r1) { t.pitch_scale = def.pitch_scale; changed = true; }
                 ui.end_row();
 
                 ui.label("Pitch Drop Sweep Ratio:");
@@ -2633,7 +2706,7 @@ fn render_membrane_group_params_grid(
                         .clamping(egui::SliderClamping::Never),
                 );
                 if r2.changed() { changed = true; }
-                if r2.double_clicked() { t.pitch_drop_ratio = def.pitch_drop_ratio; changed = true; }
+                if slider_double_clicked(ui, &r2) { t.pitch_drop_ratio = def.pitch_drop_ratio; changed = true; }
                 ui.end_row();
 
                 ui.label("Drumhead Decay Time:");
@@ -2643,7 +2716,7 @@ fn render_membrane_group_params_grid(
                         .clamping(egui::SliderClamping::Never),
                 );
                 if r3.changed() { changed = true; }
-                if r3.double_clicked() { t.decay_ms = def.decay_ms; changed = true; }
+                if slider_double_clicked(ui, &r3) { t.decay_ms = def.decay_ms; changed = true; }
                 ui.end_row();
 
                 ui.label(attack_label);
@@ -2652,7 +2725,7 @@ fn render_membrane_group_params_grid(
                         .clamping(egui::SliderClamping::Never),
                 );
                 if r4.changed() { changed = true; }
-                if r4.double_clicked() { t.stick_attack = def.stick_attack; changed = true; }
+                if slider_double_clicked(ui, &r4) { t.stick_attack = def.stick_attack; changed = true; }
                 ui.end_row();
 
                 ui.label("Head Tension Mod (Pitch Bend):")
@@ -2662,14 +2735,14 @@ fn render_membrane_group_params_grid(
                         .clamping(egui::SliderClamping::Never),
                 );
                 if r5.changed() { changed = true; }
-                if r5.double_clicked() { t.head_tension_mod = def.head_tension_mod; changed = true; }
+                if slider_double_clicked(ui, &r5) { t.head_tension_mod = def.head_tension_mod; changed = true; }
                 ui.end_row();
 
                 ui.label("Strike Position (Center vs Edge):")
                     .on_hover_text("0.0 = dead-center punch (1.00, 2.29 modes), 1.0 = rim/edge overtone ring (1.59, 2.13, 2.65)");
                 let r6 = ui.add(egui::Slider::new(&mut t.strike_position, 0.0..=1.0));
                 if r6.changed() { changed = true; }
-                if r6.double_clicked() { t.strike_position = def.strike_position; changed = true; }
+                if slider_double_clicked(ui, &r6) { t.strike_position = def.strike_position; changed = true; }
                 ui.end_row();
 
                 ui.label("Overtones Ring (Bessel Decay):")
@@ -2679,7 +2752,7 @@ fn render_membrane_group_params_grid(
                         .clamping(egui::SliderClamping::Never),
                 );
                 if r7.changed() { changed = true; }
-                if r7.double_clicked() { t.overtones_ring = def.overtones_ring; changed = true; }
+                if slider_double_clicked(ui, &r7) { t.overtones_ring = def.overtones_ring; changed = true; }
                 ui.end_row();
 
                 ui.label(shell_label)
@@ -2689,7 +2762,7 @@ fn render_membrane_group_params_grid(
                         .clamping(egui::SliderClamping::Never),
                 );
                 if r8.changed() { changed = true; }
-                if r8.double_clicked() { t.shell_wood_cavity = def.shell_wood_cavity; changed = true; }
+                if slider_double_clicked(ui, &r8) { t.shell_wood_cavity = def.shell_wood_cavity; changed = true; }
                 ui.end_row();
 
                 add_hit_variation_slider_row(
@@ -2731,7 +2804,7 @@ fn render_membrane_group_params_grid(
         ui.add_space(4.0);
         ui.group(|ui| {
             ui.label(
-                egui::RichText::new("Individual Drum Tuning (Semitones — Double-Click to Reset):")
+                egui::RichText::new("Individual Drum Tuning:")
                     .strong(),
             );
             egui::Grid::new(("membrane_per_drum_tuning_grid", role))
@@ -2757,7 +2830,7 @@ fn render_membrane_group_params_grid(
                         if r.changed() {
                             changed = true;
                         }
-                        if r.double_clicked() {
+                        if slider_double_clicked(ui, &r) {
                             t.tom_tuning_semitones[slot] = def.tom_tuning_semitones[slot];
                             changed = true;
                         }
@@ -2799,16 +2872,15 @@ fn add_cymbal_slider_row(
     if resp.changed() {
         *changed = true;
     }
-    if resp.double_clicked() {
+    if slider_double_clicked(ui, &resp) {
         *val = def_val;
         *changed = true;
     }
     ui.end_row();
 }
 
-fn render_hihat_params_grid(ui: &mut egui::Ui, h: &mut HiHatParams) -> bool {
+fn render_hihat_params_grid(ui: &mut egui::Ui, h: &mut HiHatParams, def: HiHatParams) -> bool {
     let mut changed = false;
-    let def = HiHatParams::default();
 
     ui.group(|ui| {
         ui.label(egui::RichText::new("Volumes, Decays & Fast-Path Excitation:").strong());
@@ -3062,15 +3134,9 @@ fn render_single_cymbal_params_grid(
     ui: &mut egui::Ui,
     role: DrumRole,
     c: &mut SingleCymbalParams,
+    def: SingleCymbalParams,
 ) -> bool {
     let mut changed = false;
-    let def = match role {
-        DrumRole::Crash2 => SingleCymbalParams::crash2_default(),
-        DrumRole::Ride2 => SingleCymbalParams::ride2_default(),
-        DrumRole::Splash => SingleCymbalParams::splash_default(),
-        DrumRole::China => SingleCymbalParams::china_default(),
-        _ => SingleCymbalParams::crash1_default(),
-    };
 
     ui.group(|ui| {
         ui.label(egui::RichText::new("Output, Decay & Stage 1 Dispersion Loop:").strong());
@@ -3339,9 +3405,12 @@ fn render_single_cymbal_params_grid(
     changed
 }
 
-fn render_ride_and_bell_params_grid(ui: &mut egui::Ui, r: &mut RideCymbalParams) -> bool {
+fn render_ride_and_bell_params_grid(
+    ui: &mut egui::Ui,
+    r: &mut RideCymbalParams,
+    def: RideCymbalParams,
+) -> bool {
     let mut changed = false;
-    let def = RideCymbalParams::default();
 
     ui.group(|ui| {
         ui.label(egui::RichText::new("Ride & Bell Output, Decays & Stage 1 Dispersion Loop:").strong());
@@ -3641,9 +3710,14 @@ fn render_ride_and_bell_params_grid(ui: &mut egui::Ui, r: &mut RideCymbalParams)
     changed
 }
 
-fn render_perc_aux_params_grid(ui: &mut egui::Ui, role: DrumRole, a: &mut PercAuxParams) -> bool {
+fn render_perc_aux_params_grid(
+    ui: &mut egui::Ui,
+    role: DrumRole,
+    a: &mut PercAuxParams,
+    def: PercAuxParams,
+) -> bool {
     let mut changed = false;
-    let (def, f1_range, f2_range, decay_range) = match role {
+    let (_, f1_range, f2_range, decay_range) = match role {
         DrumRole::Agogo => (
             PercAuxParams::agogo_default(),
             200.0..=4000.0,
@@ -3697,7 +3771,7 @@ fn render_perc_aux_params_grid(ui: &mut egui::Ui, role: DrumRole, a: &mut PercAu
                         .clamping(egui::SliderClamping::Never),
                 );
                 if r1.changed() { changed = true; }
-                if r1.double_clicked() { a.freq1_hz = def.freq1_hz; changed = true; }
+                if slider_double_clicked(ui, &r1) { a.freq1_hz = def.freq1_hz; changed = true; }
                 ui.end_row();
 
                 ui.label("Harmonic Mode 2:");
@@ -3707,7 +3781,7 @@ fn render_perc_aux_params_grid(ui: &mut egui::Ui, role: DrumRole, a: &mut PercAu
                         .clamping(egui::SliderClamping::Never),
                 );
                 if r2.changed() { changed = true; }
-                if r2.double_clicked() { a.freq2_hz = def.freq2_hz; changed = true; }
+                if slider_double_clicked(ui, &r2) { a.freq2_hz = def.freq2_hz; changed = true; }
                 ui.end_row();
 
                 ui.label("Detune / Spread:");
@@ -3717,7 +3791,7 @@ fn render_perc_aux_params_grid(ui: &mut egui::Ui, role: DrumRole, a: &mut PercAu
                         .clamping(egui::SliderClamping::Never),
                 );
                 if r3.changed() { changed = true; }
-                if r3.double_clicked() { a.detune = def.detune; changed = true; }
+                if slider_double_clicked(ui, &r3) { a.detune = def.detune; changed = true; }
                 ui.end_row();
 
                 ui.label("Resonator Bandpass Q:");
@@ -3726,7 +3800,7 @@ fn render_perc_aux_params_grid(ui: &mut egui::Ui, role: DrumRole, a: &mut PercAu
                         .clamping(egui::SliderClamping::Never),
                 );
                 if r4.changed() { changed = true; }
-                if r4.double_clicked() { a.bandpass_q = def.bandpass_q; changed = true; }
+                if slider_double_clicked(ui, &r4) { a.bandpass_q = def.bandpass_q; changed = true; }
                 ui.end_row();
 
                 ui.label("Ring Decay Time:");
@@ -3736,7 +3810,7 @@ fn render_perc_aux_params_grid(ui: &mut egui::Ui, role: DrumRole, a: &mut PercAu
                         .clamping(egui::SliderClamping::Never),
                 );
                 if r5.changed() { changed = true; }
-                if r5.double_clicked() { a.decay_ms = def.decay_ms; changed = true; }
+                if slider_double_clicked(ui, &r5) { a.decay_ms = def.decay_ms; changed = true; }
                 ui.end_row();
 
                 add_hit_variation_slider_row(
@@ -3755,9 +3829,10 @@ fn render_shaker_effect_params_grid(
     ui: &mut egui::Ui,
     role: DrumRole,
     s: &mut ShakerAndEffectParams,
+    def: ShakerAndEffectParams,
 ) -> bool {
     let mut changed = false;
-    let (def, bright_label, bright_range, texture_label, decay_label, decay_range) = match role {
+    let (_, bright_label, bright_range, texture_label, decay_label, decay_range) = match role {
         DrumRole::Tambourine => (
             ShakerAndEffectParams::tambourine_default(),
             "Jingle Metallic Pitch / Brightness:",
@@ -3855,7 +3930,7 @@ fn render_shaker_effect_params_grid(
                         .clamping(egui::SliderClamping::Never),
                 );
                 if r1.changed() { changed = true; }
-                if r1.double_clicked() { s.pitch_scale = def.pitch_scale; changed = true; }
+                if slider_double_clicked(ui, &r1) { s.pitch_scale = def.pitch_scale; changed = true; }
                 ui.end_row();
 
                 ui.label(bright_label);
@@ -3865,7 +3940,7 @@ fn render_shaker_effect_params_grid(
                         .clamping(egui::SliderClamping::Never),
                 );
                 if r2.changed() { changed = true; }
-                if r2.double_clicked() { s.brightness_hz = def.brightness_hz; changed = true; }
+                if slider_double_clicked(ui, &r2) { s.brightness_hz = def.brightness_hz; changed = true; }
                 ui.end_row();
 
                 ui.label(decay_label);
@@ -3875,7 +3950,7 @@ fn render_shaker_effect_params_grid(
                         .clamping(egui::SliderClamping::Never),
                 );
                 if r3.changed() { changed = true; }
-                if r3.double_clicked() { s.decay_ms = def.decay_ms; changed = true; }
+                if slider_double_clicked(ui, &r3) { s.decay_ms = def.decay_ms; changed = true; }
                 ui.end_row();
 
                 // Role-specific auxiliary physical-modeling controls:
@@ -3889,7 +3964,7 @@ fn render_shaker_effect_params_grid(
                                 .clamping(egui::SliderClamping::Never),
                         );
                         if ra.changed() { changed = true; }
-                        if ra.double_clicked() { s.aux_decay_ms = def.aux_decay_ms; changed = true; }
+                        if slider_double_clicked(ui, &ra) { s.aux_decay_ms = def.aux_decay_ms; changed = true; }
                         ui.end_row();
                     }
                     DrumRole::Guiro => {
@@ -3901,7 +3976,7 @@ fn render_shaker_effect_params_grid(
                                 .clamping(egui::SliderClamping::Never),
                         );
                         if ra.changed() { changed = true; }
-                        if ra.double_clicked() { s.aux_decay_ms = def.aux_decay_ms; changed = true; }
+                        if slider_double_clicked(ui, &ra) { s.aux_decay_ms = def.aux_decay_ms; changed = true; }
                         ui.end_row();
                     }
                     DrumRole::Maracas => {
@@ -3912,7 +3987,7 @@ fn render_shaker_effect_params_grid(
                                 .clamping(egui::SliderClamping::Never),
                         );
                         if ra.changed() { changed = true; }
-                        if ra.double_clicked() { s.aux_amount = def.aux_amount; changed = true; }
+                        if slider_double_clicked(ui, &ra) { s.aux_amount = def.aux_amount; changed = true; }
                         ui.end_row();
                     }
                     DrumRole::Whistle => {
@@ -3924,7 +3999,7 @@ fn render_shaker_effect_params_grid(
                                 .clamping(egui::SliderClamping::Never),
                         );
                         if rd.changed() { changed = true; }
-                        if rd.double_clicked() { s.aux_decay_ms = def.aux_decay_ms; changed = true; }
+                        if slider_double_clicked(ui, &rd) { s.aux_decay_ms = def.aux_decay_ms; changed = true; }
                         ui.end_row();
 
                         ui.label("Accent Pitch Bend (Louder = Higher):")
@@ -3934,7 +4009,7 @@ fn render_shaker_effect_params_grid(
                                 .clamping(egui::SliderClamping::Never),
                         );
                         if ra.changed() { changed = true; }
-                        if ra.double_clicked() { s.aux_amount = def.aux_amount; changed = true; }
+                        if slider_double_clicked(ui, &ra) { s.aux_amount = def.aux_amount; changed = true; }
                         ui.end_row();
                     }
                     _ => {}
@@ -3946,7 +4021,7 @@ fn render_shaker_effect_params_grid(
                         .clamping(egui::SliderClamping::Never),
                 );
                 if r4.changed() { changed = true; }
-                if r4.double_clicked() { s.texture_rate = def.texture_rate; changed = true; }
+                if slider_double_clicked(ui, &r4) { s.texture_rate = def.texture_rate; changed = true; }
                 ui.end_row();
 
                 ui.label("Body Resonance Q:");
@@ -3955,7 +4030,7 @@ fn render_shaker_effect_params_grid(
                         .clamping(egui::SliderClamping::Never),
                 );
                 if r5.changed() { changed = true; }
-                if r5.double_clicked() { s.resonance_q = def.resonance_q; changed = true; }
+                if slider_double_clicked(ui, &r5) { s.resonance_q = def.resonance_q; changed = true; }
                 ui.end_row();
 
                 add_hit_variation_slider_row(
@@ -3974,6 +4049,7 @@ fn render_shaker_effect_params_grid(
 fn render_fm_tab(ui: &mut egui::Ui, app: &mut MnxEditorApp, commands: &mut Vec<SynthCommand>) {
     let mut changed = false;
     let mut fmp = app.synth_lab.preset.fm_params;
+    let base_fmp = active_preset_baseline(app, false).fm_params;
     let target_idx = app.synth_lab.target_part_idx;
 
     ui.group(|ui| {
@@ -3989,49 +4065,94 @@ fn render_fm_tab(ui: &mut egui::Ui, app: &mut MnxEditorApp, commands: &mut Vec<S
                         .step_by(0.25),
                 );
                 if r1.changed() { changed = true; }
+                if slider_double_clicked(ui, &r1) { fmp.mod_ratio = base_fmp.mod_ratio; changed = true; }
                 ui.end_row();
 
                 ui.label("Peak Modulation Index:");
                 let r2 = ui.add(egui::Slider::new(&mut fmp.mod_index, 0.0..=10.0));
                 if r2.changed() { changed = true; }
+                if slider_double_clicked(ui, &r2) { fmp.mod_index = base_fmp.mod_index; changed = true; }
                 ui.end_row();
 
                 ui.label("Modulator Self-Feedback:");
                 let r3 = ui.add(egui::Slider::new(&mut fmp.feedback, 0.0..=1.5));
                 if r3.changed() { changed = true; }
+                if slider_double_clicked(ui, &r3) { fmp.feedback = base_fmp.feedback; changed = true; }
                 ui.end_row();
             });
     });
 
-    ui.horizontal(|ui| {
-        // Carrier ADSR
-        ui.group(|ui| {
-            ui.label(egui::RichText::new("Carrier Envelope (ADSR):").strong());
-            let c_adsr = &mut fmp.carrier_adsr;
+    ui.add_space(4.0);
 
-            ui.label("Attack:");
-            if ui.add(egui::Slider::new(&mut c_adsr.attack_ms, 0.5..=500.0).suffix(" ms")).changed() { changed = true; }
-            ui.label("Decay:");
-            if ui.add(egui::Slider::new(&mut c_adsr.decay_ms, 10.0..=2000.0).suffix(" ms")).changed() { changed = true; }
-            ui.label("Sustain:");
-            if ui.add(egui::Slider::new(&mut c_adsr.sustain, 0.0..=1.0)).changed() { changed = true; }
-            ui.label("Release:");
-            if ui.add(egui::Slider::new(&mut c_adsr.release_ms, 10.0..=3000.0).suffix(" ms")).changed() { changed = true; }
+    ui.columns(2, |cols| {
+        cols[0].group(|ui| {
+            ui.label(egui::RichText::new("Carrier Envelope (ADSR):").strong());
+            ui.add_space(2.0);
+            let c_adsr = &mut fmp.carrier_adsr;
+            let bc = &base_fmp.carrier_adsr;
+            egui::Grid::new("fm_carrier_adsr_grid")
+                .num_columns(2)
+                .spacing([8.0, 4.0])
+                .show(ui, |ui| {
+                    ui.label("Attack:");
+                    let r = ui.add(egui::Slider::new(&mut c_adsr.attack_ms, 0.5..=500.0).suffix(" ms"));
+                    if r.changed() { changed = true; }
+                    if slider_double_clicked(ui, &r) { c_adsr.attack_ms = bc.attack_ms; changed = true; }
+                    ui.end_row();
+
+                    ui.label("Decay:");
+                    let r = ui.add(egui::Slider::new(&mut c_adsr.decay_ms, 10.0..=2000.0).suffix(" ms"));
+                    if r.changed() { changed = true; }
+                    if slider_double_clicked(ui, &r) { c_adsr.decay_ms = bc.decay_ms; changed = true; }
+                    ui.end_row();
+
+                    ui.label("Sustain:");
+                    let r = ui.add(egui::Slider::new(&mut c_adsr.sustain, 0.0..=1.0));
+                    if r.changed() { changed = true; }
+                    if slider_double_clicked(ui, &r) { c_adsr.sustain = bc.sustain; changed = true; }
+                    ui.end_row();
+
+                    ui.label("Release:");
+                    let r = ui.add(egui::Slider::new(&mut c_adsr.release_ms, 10.0..=3000.0).suffix(" ms"));
+                    if r.changed() { changed = true; }
+                    if slider_double_clicked(ui, &r) { c_adsr.release_ms = bc.release_ms; changed = true; }
+                    ui.end_row();
+                });
         });
 
-        // Modulator ADSR
-        ui.group(|ui| {
+        cols[1].group(|ui| {
             ui.label(egui::RichText::new("Modulator Envelope (ADSR):").strong());
+            ui.add_space(2.0);
             let m_adsr = &mut fmp.mod_adsr;
+            let bm = &base_fmp.mod_adsr;
+            egui::Grid::new("fm_modulator_adsr_grid")
+                .num_columns(2)
+                .spacing([8.0, 4.0])
+                .show(ui, |ui| {
+                    ui.label("Attack:");
+                    let r = ui.add(egui::Slider::new(&mut m_adsr.attack_ms, 0.5..=500.0).suffix(" ms"));
+                    if r.changed() { changed = true; }
+                    if slider_double_clicked(ui, &r) { m_adsr.attack_ms = bm.attack_ms; changed = true; }
+                    ui.end_row();
 
-            ui.label("Attack:");
-            if ui.add(egui::Slider::new(&mut m_adsr.attack_ms, 0.5..=500.0).suffix(" ms")).changed() { changed = true; }
-            ui.label("Decay:");
-            if ui.add(egui::Slider::new(&mut m_adsr.decay_ms, 10.0..=2000.0).suffix(" ms")).changed() { changed = true; }
-            ui.label("Sustain:");
-            if ui.add(egui::Slider::new(&mut m_adsr.sustain, 0.0..=1.0)).changed() { changed = true; }
-            ui.label("Release:");
-            if ui.add(egui::Slider::new(&mut m_adsr.release_ms, 10.0..=3000.0).suffix(" ms")).changed() { changed = true; }
+                    ui.label("Decay:");
+                    let r = ui.add(egui::Slider::new(&mut m_adsr.decay_ms, 10.0..=2000.0).suffix(" ms"));
+                    if r.changed() { changed = true; }
+                    if slider_double_clicked(ui, &r) { m_adsr.decay_ms = bm.decay_ms; changed = true; }
+                    ui.end_row();
+
+                    ui.label("Sustain:");
+                    let r = ui.add(egui::Slider::new(&mut m_adsr.sustain, 0.0..=1.0));
+                    if r.changed() { changed = true; }
+                    if slider_double_clicked(ui, &r) { m_adsr.sustain = bm.sustain; changed = true; }
+                    ui.end_row();
+
+                    ui.label("Release:");
+                    let r = ui.add(egui::Slider::new(&mut m_adsr.release_ms, 10.0..=3000.0).suffix(" ms"));
+                    if r.changed() { changed = true; }
+                    if slider_double_clicked(ui, &r) { m_adsr.release_ms = bm.release_ms; changed = true; }
+                    ui.end_row();
+                });
         });
     });
 
@@ -4046,58 +4167,126 @@ fn render_fm_tab(ui: &mut egui::Ui, app: &mut MnxEditorApp, commands: &mut Vec<S
     }
 }
 
-/// Helper to strum the open strings of the active tab part using microtonal tuning.
-fn strum_current_part_open_strings(app: &mut MnxEditorApp) {
+/// Helper to strum the open strings of the active tab part using microtonal tuning with a natural roll delay.
+pub(crate) fn strum_current_part_open_strings(app: &mut MnxEditorApp) {
     let _ = app.ensure_synth_engine();
     let target_p = app.synth_lab.target_part_idx as u8;
     let active_p = app.selected_part_idx as u8;
 
-    if let Some(doc) = &app.parsed_mnx {
-        if let Some(part) = doc
-            .parts
-            .get(app.synth_lab.target_part_idx)
-            .or_else(|| doc.parts.first())
-        {
-            if part.is_percussion() {
-                if let Some(engine) = &mut app.synth_engine {
-                    engine.send(SynthCommand::SetActivePart(target_p));
-                    for (line, _id, comp) in part.ordered_kit_lines() {
-                        engine.send(SynthCommand::TriggerDrum {
-                            gm_drum_note: comp.sound.unwrap_or(38).min(127),
-                            velocity: app.synth_lab.velocity,
-                        });
-                        let _ = line;
-                    }
-                    if target_p != active_p {
-                        engine.send(SynthCommand::SetActivePart(active_p));
-                    }
-                }
-            } else {
-                let table = crate::tuning_table::FretboardFrequencyTable::from_doc_part(doc, part);
-                let n_str = part.num_strings() as u8;
-                let pluck_pos = app.synth_lab.preset.string_params.pluck_pos;
-                let palm_mute = app.synth_lab.palm_mute;
-                let velocity = app.synth_lab.velocity;
+    let Some(doc) = app.parsed_mnx.as_ref().cloned() else {
+        return;
+    };
+    let Some(part) = doc
+        .parts
+        .get(app.synth_lab.target_part_idx)
+        .or_else(|| doc.parts.first())
+    else {
+        return;
+    };
 
-                if let Some(engine) = &mut app.synth_engine {
-                    engine.send(SynthCommand::SetActivePart(target_p));
-                    for s in (1..=n_str).rev() {
-                        if let Some(hz) = table.string_fret_to_frequency_hz(part, s, 0) {
-                            engine.send(SynthCommand::TriggerString {
-                                string_idx: s,
-                                freq_hz: hz,
-                                velocity,
-                                pluck_pos,
-                                palm_mute,
-                                harmonic_node: app.synth_lab.harmonic_node,
-                            });
-                        }
-                    }
-                    if target_p != active_p {
-                        engine.send(SynthCommand::SetActivePart(active_p));
-                    }
+    if part.is_percussion() {
+        if let Some(engine) = &mut app.synth_engine {
+            engine.send(SynthCommand::SetActivePart(target_p));
+            for (_line, _id, comp) in part.ordered_kit_lines() {
+                engine.send(SynthCommand::TriggerDrum {
+                    gm_drum_note: comp.sound.unwrap_or(38).min(127),
+                    velocity: app.synth_lab.velocity,
+                });
+            }
+            if target_p != active_p {
+                engine.send(SynthCommand::SetActivePart(active_p));
+            }
+        }
+    } else {
+        let table = crate::tuning_table::FretboardFrequencyTable::from_doc_part(&doc, part);
+        let n_str = part.num_strings() as u8;
+        let pluck_pos = app.synth_lab.preset.string_params.pluck_pos;
+        let palm_mute = app.synth_lab.palm_mute;
+        let velocity = app.synth_lab.velocity;
+
+        app.synth_lab.pending_strum_notes.clear();
+        let step_ms: u64 = if n_str > 1 {
+            (90 / (n_str as u64 - 1)).clamp(15, 28)
+        } else {
+            0
+        };
+        let now = std::time::Instant::now();
+        let mut cmds: Vec<(u64, SynthCommand)> = Vec::with_capacity(n_str as usize);
+        let mut strum_idx: u64 = 0;
+
+        for s in (1..=n_str).rev() {
+            if let Some(hz) = table.string_fret_to_frequency_hz(part, s, 0) {
+                cmds.push((
+                    strum_idx * step_ms,
+                    SynthCommand::TriggerString {
+                        string_idx: s,
+                        freq_hz: hz,
+                        velocity,
+                        pluck_pos,
+                        palm_mute,
+                        harmonic_node: app.synth_lab.harmonic_node,
+                    },
+                ));
+                strum_idx += 1;
+            }
+        }
+
+        if let Some((_, first_cmd)) = cmds.first().cloned() {
+            if let Some(engine) = &mut app.synth_engine {
+                engine.send(SynthCommand::SetActivePart(target_p));
+                engine.send(first_cmd);
+                if target_p != active_p {
+                    engine.send(SynthCommand::SetActivePart(active_p));
                 }
             }
+            for (delay_ms, cmd) in cmds.into_iter().skip(1) {
+                app.synth_lab.pending_strum_notes.push((
+                    now + std::time::Duration::from_millis(delay_ms),
+                    target_p,
+                    cmd,
+                ));
+            }
+        }
+    }
+}
+
+impl MnxEditorApp {
+    /// Drains any scheduled rolled-strum open-string audition notes whose fire time has arrived.
+    pub(crate) fn process_pending_synth_strums(&mut self, ctx: &egui::Context) {
+        if self.synth_lab.pending_strum_notes.is_empty() {
+            return;
+        }
+        let now = std::time::Instant::now();
+        let active_p = self.selected_part_idx as u8;
+        let mut due = Vec::new();
+        let mut remaining = Vec::new();
+        for item in self.synth_lab.pending_strum_notes.drain(..) {
+            if now >= item.0 {
+                due.push(item);
+            } else {
+                remaining.push(item);
+            }
+        }
+        self.synth_lab.pending_strum_notes = remaining;
+
+        if !due.is_empty() {
+            if let Some(engine) = &mut self.synth_engine {
+                let mut switched = false;
+                for (_, target_p, cmd) in due {
+                    if target_p != active_p {
+                        engine.send(SynthCommand::SetActivePart(target_p));
+                        switched = true;
+                    }
+                    engine.send(cmd);
+                }
+                if switched {
+                    engine.send(SynthCommand::SetActivePart(active_p));
+                }
+            }
+        }
+
+        if !self.synth_lab.pending_strum_notes.is_empty() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(8));
         }
     }
 }
@@ -4175,5 +4364,30 @@ mod drum_palette_tests {
         // Verify Congas entry groups 62, 63, 64 together
         let congas_entry = latin_palette.iter().find(|e| e.role == DrumRole::Congas).unwrap();
         assert_eq!(congas_entry.mapped_notes, vec![62, 63, 64]);
+    }
+
+    #[test]
+    fn test_synth_lab_clean_instrument_label_and_rolled_open_strum_queue() {
+        let mut app = MnxEditorApp::new_with_optional_example(Some(
+            MnxEditorApp::default_empty_yaml(),
+        ));
+        let doc = app.parsed_mnx.as_ref().unwrap();
+        let label = format_part_synth_label(0, &doc.parts[0]);
+        assert!(label.starts_with("1: "));
+        assert!(!label.contains('['));
+        assert!(!label.contains(" - "));
+
+        // Trigger rolled strum on default 6-string guitar: string 6 fires immediately, strings 5..1 queue staggered
+        app.synth_lab.target_part_idx = 0;
+        strum_current_part_open_strings(&mut app);
+        assert_eq!(
+            app.synth_lab.pending_strum_notes.len(),
+            5,
+            "6-string guitar should queue 5 staggered string strikes after immediate string 6"
+        );
+        for w in app.synth_lab.pending_strum_notes.windows(2) {
+            let delta = w[1].0.duration_since(w[0].0);
+            assert!(delta.as_millis() >= 15 && delta.as_millis() <= 28);
+        }
     }
 }

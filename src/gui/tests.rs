@@ -9563,5 +9563,38 @@ parts:
         assert_eq!(part0.get_string_tuning(6).unwrap().step, "D");
         assert_eq!(part0.events().next().unwrap().notes[0].fret, Some(2));
     }
+
+    #[test]
+    fn test_create_tuplet_dynamic_base_duration_update() {
+        let mut app = MnxEditorApp::new_with_optional_example(Some(
+            MnxEditorApp::default_empty_yaml(),
+        ));
+        app.selected_event_idx = Some(0);
+        let original_base = app
+            .get_selected_event_duration()
+            .map(|d| d.base)
+            .unwrap_or_else(|| "quarter".to_string());
+
+        app.active_dialog = ActiveDialog::CreateTuplet {
+            inner_multiple: 3,
+            outer_multiple: 2,
+            base: "eighth".to_string(),
+            from_select_mode: false,
+            event_idx: 0,
+        };
+
+        // Clicking a Left Palette duration button updates the dialog's base duration dynamically
+        // without mutating the underlying event behind the dialog.
+        app.change_selected_duration_base("16th");
+
+        match &app.active_dialog {
+            ActiveDialog::CreateTuplet { base, .. } => assert_eq!(base, "16th"),
+            other => panic!("Expected CreateTuplet dialog, got {:?}", other),
+        }
+        assert_eq!(
+            app.get_selected_event_duration().map(|d| d.base),
+            Some(original_base)
+        );
+    }
 }
 

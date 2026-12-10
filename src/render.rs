@@ -773,6 +773,8 @@ pub fn draw_tablature(
     Option<(usize, usize)>,
     Option<(usize, usize)>,
     Option<(usize, usize)>,
+    Option<(usize, usize)>,
+    Option<usize>,
 ) {
     let part = opts.part;
     let global = opts.global;
@@ -786,7 +788,16 @@ pub fn draw_tablature(
 
     let num_strings = part.num_strings();
     if num_strings == 0 {
-        return (ui.label("No strings found."), None, false, None, None, None);
+        return (
+            ui.label("No strings found."),
+            None,
+            false,
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
     }
 
     // ── Layout constants (zoom-scaled) ────────────────────────────────────────
@@ -865,6 +876,8 @@ pub fn draw_tablature(
     let mut current_ts_check: Option<TimeSignature> = None;
     let mut clicked_tempo: Option<(usize, usize)> = None;
     let mut double_clicked_tempo: Option<(usize, usize)> = None;
+    let mut double_clicked_tempo_change: Option<(usize, usize)> = None;
+    let mut double_clicked_text_marking: Option<usize> = None;
     for m_idx in 0..part.measures.len() {
         let m_ts = global
             .and_then(|g| g.measures.get(m_idx))
@@ -1396,7 +1409,7 @@ pub fn draw_tablature(
                 {
 
                         // Check for tempo_changes
-                        for tc in &gm.tempo_changes {
+                        for (tc_idx, tc) in gm.tempo_changes.iter().enumerate() {
                             let tc_beat = if let Some(s) = &tc.location {
                                 if let Some((n, d)) = s.split_once('/') {
                                     if let (Ok(num), Ok(den)) = (n.parse::<f64>(), d.parse::<f64>()) {
@@ -1455,6 +1468,18 @@ pub fn draw_tablature(
                                     egui::FontId::new(15.0 * z, egui::FontFamily::Proportional).clone(),
                                     note_color,
                                 );
+
+                                let tc_resp = ui.interact(
+                                    text_rect.expand(4.0),
+                                    egui::Id::new(("tempo_change_hit", opts.part_idx, m_idx, tc_idx)),
+                                    egui::Sense::click(),
+                                );
+                                if tc_resp.hovered() {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                                if tc_resp.double_clicked() {
+                                    double_clicked_tempo_change = Some((m_idx, tc_idx));
+                                }
                                 
                                 active_tempo_changes.push(ActiveTempoChange {
                                     start_x: text_rect.max.x + 5.0 * z,
@@ -1886,7 +1911,7 @@ pub fn draw_tablature(
                     {
                         tm_y -= 16.0;
                     }
-                    for tm in &event.text_markings {
+                    for (tm_idx, tm) in event.text_markings.iter().enumerate() {
                         if tm.text.trim().is_empty() {
                             continue;
                         }
@@ -1922,6 +1947,24 @@ pub fn draw_tablature(
                         painter.galley(draw_pos, galley.clone(), note_color);
                         if tm.bold {
                             painter.galley(draw_pos + egui::vec2(0.7, 0.0), galley, note_color);
+                        }
+                        let tm_rect = Rect::from_min_size(draw_pos, size).expand(3.0);
+                        let tm_resp = ui.interact(
+                            tm_rect,
+                            egui::Id::new((
+                                "text_marking_hit",
+                                opts.part_idx,
+                                m_idx,
+                                flat_event_idx,
+                                tm_idx,
+                            )),
+                            egui::Sense::click(),
+                        );
+                        if tm_resp.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if tm_resp.double_clicked() {
+                            double_clicked_text_marking = Some(flat_event_idx);
                         }
                         tm_y -= size.y + 4.0;
                     }
@@ -3178,6 +3221,8 @@ pub fn draw_tablature(
         double_clicked_lyric,
         clicked_tempo,
         double_clicked_tempo,
+        double_clicked_tempo_change,
+        double_clicked_text_marking,
     )
 }
 
@@ -3248,7 +3293,8 @@ mod tests {
                 min_name_col_width: None,
                 is_active_part: true,
             };
-            let (_resp, _clicked, _add_bar, _lyric_dc, _c_tempo, _dc_tempo) = draw_tablature(ui, opts);
+            let (_resp, _clicked, _add_bar, _lyric_dc, _c_tempo, _dc_tempo, _dc_tc, _dc_tm) =
+                draw_tablature(ui, opts);
         });
         output.textures_delta.clear();
     }

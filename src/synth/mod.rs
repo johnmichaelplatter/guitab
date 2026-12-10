@@ -121,6 +121,8 @@ pub struct SynthTestLabState {
     pub save_dialog_open: bool,
     pub save_preset_name: String,
     pub preview_peak_level: f32,
+    /// Queued delayed audition commands for rolled open-string strum (`(fire_at, part_idx, command)`).
+    pub pending_strum_notes: Vec<(std::time::Instant, u8, SynthCommand)>,
 }
 
 impl Default for SynthTestLabState {
@@ -157,6 +159,7 @@ impl Default for SynthTestLabState {
             save_dialog_open: false,
             save_preset_name: "My Custom Preset".to_string(),
             preview_peak_level: 0.0,
+            pending_strum_notes: Vec::new(),
         }
     }
 }

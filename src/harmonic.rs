@@ -609,6 +609,61 @@ impl HarmonicLookupTable {
         Vec::new()
     }
 
+    /// Returns up to `count` nearest distinct harmonic nodes to the left (`touch_fret < touch - 0.05`)
+    /// and up to `count` nearest distinct harmonic nodes to the right (`touch_fret > touch + 0.05`),
+    /// each ordered in ascending fret position. Multiple harmonics at the same fret location are
+    /// deduplicated by keeping the lowest `harmonic_number` (strongest acoustic node).
+    pub fn find_nearest_neighbors(
+        &self,
+        string: u8,
+        touch: f64,
+        count: usize,
+    ) -> (Vec<&HarmonicNode>, Vec<&HarmonicNode>) {
+        let nodes = match self.nodes_by_string.get(&string) {
+            Some(n) => n,
+            None => return (Vec::new(), Vec::new()),
+        };
+
+        // Deduplicate nodes that sit at the same touch fret, preferring lowest harmonic_number.
+        let mut sorted: Vec<&HarmonicNode> = nodes.iter().collect();
+        sorted.sort_by(|a, b| {
+            a.touch_fret
+                .partial_cmp(&b.touch_fret)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.harmonic_number.cmp(&b.harmonic_number))
+        });
+
+        let mut deduped: Vec<&HarmonicNode> = Vec::with_capacity(sorted.len());
+        for node in sorted {
+            if let Some(last) = deduped.last_mut() {
+                if (last.touch_fret - node.touch_fret).abs() < 0.05 {
+                    if node.harmonic_number < last.harmonic_number {
+                        *last = node;
+                    }
+                    continue;
+                }
+            }
+            deduped.push(node);
+        }
+
+        let mut left: Vec<&HarmonicNode> = deduped
+            .iter()
+            .copied()
+            .filter(|n| n.touch_fret < touch - 0.05)
+            .collect();
+        if left.len() > count {
+            left = left.split_off(left.len() - count);
+        }
+
+        let mut right: Vec<&HarmonicNode> = deduped
+            .into_iter()
+            .filter(|n| n.touch_fret > touch + 0.05)
+            .collect();
+        right.truncate(count);
+
+        (left, right)
+    }
+
     /// Validates a `Harmonic` definition on a specific string.
     ///
     /// Returns `Ok(&HarmonicNode)` if valid, or a descriptive `HarmonicValidationError` on failure.
@@ -1144,7 +1199,7 @@ mod tests {
     #[test]
     fn test_custom_fretboard_natural_harmonics_and_yaml_cleanup() {
         use crate::fretboard_editor::{CustomFret, FretLocationSpec};
-        use crate::mnx::{Harmonic, Note, NoteExt, Part, PartExt, Pitch, PitchExt, StringTuning};
+        use crate::mnx::{Harmonic, Note, NoteExt, Part, PartExt, Pitch, StringTuning};
 
         // Construct a part with String 1 = G4 (open), String 2 = D4 (open)
         let tunings = vec![
@@ -1154,7 +1209,7 @@ mod tests {
                     step: "G".to_string(),
                     alter: None,
                     octave: 4,
-                    ext: PitchExt::default(),
+                    ext: crate::mnx::PitchExt::default(),
                 },
             },
             StringTuning {
@@ -1163,7 +1218,7 @@ mod tests {
                     step: "D".to_string(),
                     alter: None,
                     octave: 4,
-                    ext: PitchExt::default(),
+                    ext: crate::mnx::PitchExt::default(),
                 },
             },
         ];
@@ -1308,7 +1363,7 @@ mod tests {
                         step: "E".to_string(),
                         alter: None,
                         octave: 4,
-                        ext: PitchExt::default(),
+                        ext: crate::mnx::PitchExt::default(),
                     },
                 }]),
                 custom_frets: Some(edo_frets),
@@ -1359,7 +1414,7 @@ mod tests {
                         step: "E".to_string(),
                         alter: None,
                         octave: 4,
-                        ext: PitchExt::default(),
+                        ext: crate::mnx::PitchExt::default(),
                     },
                 }]),
                 custom_frets: Some(kite_frets),
@@ -1419,5 +1474,39 @@ parts:
             yaml_out.contains("customFrets"),
             "YAML should contain customFrets"
         );
+    }
+
+    #[test]
+    fn test_find_nearest_neighbors_returns_two_left_and_two_right_deduplicated() {
+        let mut p = Part::default();
+        p.ext.micro_fret_divisions = Some(12);
+        p.ext.fret_step_multiplier = Some(1);
+        p.ext.tuning = Some(vec![crate::mnx::StringTuning {
+            string: 1,
+            pitch: Pitch {
+                step: "E".to_string(),
+                alter: None,
+                octave: 4,
+                ext: crate::mnx::PitchExt::default(),
+            },
+        }]);
+        let table = HarmonicLookupTable::from_part(&p);
+
+        assert!(table.find_nodes_at_touch(1, 6.0).is_empty());
+        let (left, right) = table.find_nearest_neighbors(1, 6.0, 2);
+        assert_eq!(left.len(), 2, "Expected 2 closest harmonics left of fret 6.0");
+        assert_eq!(right.len(), 2, "Expected 2 closest harmonics right of fret 6.0");
+
+        assert!(left[0].touch_fret < left[1].touch_fret);
+        assert!(left[1].touch_fret < 6.0);
+        assert!(6.0 < right[0].touch_fret);
+        assert!(right[0].touch_fret < right[1].touch_fret);
+
+        assert!((left[1].touch_fret - left[0].touch_fret).abs() >= 0.05);
+        assert!((right[1].touch_fret - right[0].touch_fret).abs() >= 0.05);
+        for n in left.iter().chain(right.iter()) {
+            assert!(n.fraction.0 >= 1 && n.fraction.1 >= 2);
+            assert!(!n.sounding_pitch.step.is_empty());
+        }
     }
 }

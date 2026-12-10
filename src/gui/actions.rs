@@ -635,6 +635,10 @@ impl MnxEditorApp {
     }
 
     pub fn change_selected_duration_base(&mut self, new_base: &str) {
+        if let ActiveDialog::CreateTuplet { ref mut base, .. } = self.active_dialog {
+            *base = new_base.to_string();
+            return;
+        }
         let p_idx = self.selected_part_idx;
         if let Some(e_idx) = self.selected_event_idx {
             let cur_dur =
@@ -2682,6 +2686,15 @@ impl crate::gui::MnxEditorApp {
         self.mutate_doc(|doc| {
             let layout = doc.layout.get_or_insert_with(Default::default);
             layout.measure_numbers = setting.to_string();
+            Some(())
+        });
+    }
+
+    pub(crate) fn action_set_layout_scale_factor(&mut self, scale: f32) {
+        let clamped = scale.clamp(0.40, 1.50);
+        self.mutate_doc(|doc| {
+            let layout = doc.layout.get_or_insert_with(Default::default);
+            layout.scale_factor = clamped;
             Some(())
         });
     }

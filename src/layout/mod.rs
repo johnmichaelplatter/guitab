@@ -5,55 +5,70 @@ pub mod justification;
 
 pub use display_list::{DisplayList, DrawItem, DrawKind};
 pub use sizing::{compute_measure_metrics, compute_measure_metrics_for_parts, MeasureMetrics};
-pub use breaking::{break_measures_into_systems, pack_systems_into_pages, PageLayout, SystemLayout};
+pub use breaking::{
+    break_measures_into_systems, pack_systems_into_pages, pack_systems_into_pages_variable_heights,
+    PageLayout, SystemLayout,
+};
 pub use justification::justify_systems;
 
 use crate::mnx::{MnxDocument, PageMargins};
 
 pub const DEFAULT_LAYOUT_BASE_SPACING: f32 = 16.0;
 
-/// Computes the vertical height allocated to a single part staff inside a system (including stems and lyrics).
-pub fn compute_part_staff_block_height(part: &crate::mnx::Part) -> f32 {
+/// Computes the vertical height allocated to a single part staff for a specific measure range
+/// (accounting only for lyrics and above-staff markings actually present in that system).
+pub fn compute_part_staff_block_height_for_range(
+    part: &crate::mnx::Part,
+    measure_range: std::ops::Range<usize>,
+) -> f32 {
     let num_strings = part.num_strings();
     let line_spacing = 11.0_f32;
     let staff_height = (num_strings as f32 - 1.0).max(0.0) * line_spacing;
 
-    let max_lyric_lines = part
-        .measures
-        .iter()
-        .map(|m| {
-            m.sequences
-                .iter()
-                .map(|s| {
-                    s.flattened_events()
-                        .iter()
-                        .map(|e| {
-                            e.lyrics
-                                .as_ref()
-                                .map(|l| {
-                                    l.lines
-                                        .keys()
-                                        .filter_map(|k| k.parse::<usize>().ok())
-                                        .max()
-                                        .unwrap_or(l.lines.len())
-                                })
-                                .unwrap_or(0)
-                        })
-                        .max()
-                        .unwrap_or(0)
-                })
-                .max()
-                .unwrap_or(0)
-        })
-        .max()
-        .unwrap_or(0);
+    let end = measure_range.end.min(part.measures.len());
+    let start = measure_range.start.min(end);
+    let mut max_lyric_lines = 0usize;
+    let mut has_above_markings = false;
 
-    let lyrics_extra = if max_lyric_lines > 0 {
-        (max_lyric_lines as f32) * 14.0_f32
+    for m in &part.measures[start..end] {
+        for s in &m.sequences {
+            for e in s.events() {
+                if let Some(l) = &e.lyrics {
+                    let count = l
+                        .lines
+                        .keys()
+                        .filter_map(|k| k.parse::<usize>().ok())
+                        .max()
+                        .unwrap_or(l.lines.len());
+                    max_lyric_lines = max_lyric_lines.max(count);
+                }
+                if !e.text_markings.is_empty()
+                    || e.markings.as_ref().and_then(|mk| mk.accent.as_ref()).is_some()
+                {
+                    has_above_markings = true;
+                }
+            }
+        }
+    }
+
+    let lyrics_extra = (max_lyric_lines as f32) * 14.0_f32;
+    let above_extra = if has_above_markings { 12.0_f32 } else { 0.0_f32 };
+    if part.is_percussion() {
+        if max_lyric_lines == 0 {
+            staff_height + 40.0 + above_extra
+        } else {
+            staff_height + 46.0 + lyrics_extra + above_extra
+        }
+    } else if max_lyric_lines == 0 {
+        staff_height + 48.0 + above_extra
     } else {
-        0.0_f32
-    };
-    staff_height + 56.0 + lyrics_extra
+        staff_height + 56.0 + lyrics_extra + above_extra
+    }
+}
+
+/// Computes the vertical height allocated to a single part staff across the whole score (legacy helper).
+pub fn compute_part_staff_block_height(part: &crate::mnx::Part) -> f32 {
+    compute_part_staff_block_height_for_range(part, 0..part.measures.len())
 }
 
 /// Vertical spacing between stacked instrument blocks within a single system.
@@ -101,6 +116,19 @@ pub fn compute_score_layout_for_parts(
         margins.bottom *= scale;
     }
     let justify_last = layout_cfg.map(|l| l.justify_last_system).unwrap_or(false);
+    let content_scale = layout_cfg
+        .map(|l| l.scale_factor)
+        .unwrap_or(1.0)
+        .clamp(0.40, 1.50);
+
+    let virt_page_w = page_w / content_scale;
+    let virt_page_h = page_h / content_scale;
+    let virt_margins = PageMargins {
+        top: margins.top / content_scale,
+        bottom: margins.bottom / content_scale,
+        left: margins.left / content_scale,
+        right: margins.right / content_scale,
+    };
 
     let valid_parts: Vec<usize> = active_parts
         .iter()
@@ -112,19 +140,6 @@ pub fn compute_score_layout_for_parts(
     } else {
         valid_parts
     };
-
-    let mut system_height = 0.0_f32;
-    for (i, &p_idx) in effective_parts.iter().enumerate() {
-        if let Some(part) = doc.parts.get(p_idx) {
-            if i > 0 {
-                system_height += INTER_PART_SYSTEM_GAP;
-            }
-            system_height += compute_part_staff_block_height(part);
-        }
-    }
-    if system_height <= 0.0 {
-        system_height = 111.0;
-    }
 
     let system_gap = 14.0_f32;
     let first_page_header_height = 75.0_f32;
@@ -181,23 +196,48 @@ pub fn compute_score_layout_for_parts(
     } else {
         0.0
     };
-    let max_indent = (page_w - margins.left - margins.right - 220.0).max(0.0);
+    let max_indent = (virt_page_w - virt_margins.left - virt_margins.right - 220.0).max(0.0);
     let system_left_indent = prefix_w.max(name_w).min(max_indent);
 
-    let content_w = (page_w - margins.left - system_left_indent - margins.right).max(200.0);
+    let content_w = (virt_page_w - virt_margins.left - system_left_indent - virt_margins.right).max(200.0);
     let locked_systems = doc.layout.as_ref().map(|l| l.locked_systems.as_slice()).unwrap_or(&[]);
     let system_breaks = break_measures_into_systems(&metrics, content_w, locked_systems);
-    let mut pages = pack_systems_into_pages(
+
+    let system_heights: Vec<f32> = system_breaks
+        .iter()
+        .map(|s_break| {
+            let mut h = 0.0_f32;
+            for (i, &p_idx) in effective_parts.iter().enumerate() {
+                if let Some(part) = doc.parts.get(p_idx) {
+                    if i > 0 {
+                        h += INTER_PART_SYSTEM_GAP;
+                    }
+                    h += compute_part_staff_block_height_for_range(
+                        part,
+                        s_break.measure_range.clone(),
+                    );
+                }
+            }
+            if h <= 0.0 {
+                111.0
+            } else {
+                h
+            }
+        })
+        .collect();
+
+    let mut pages = pack_systems_into_pages_variable_heights(
         system_breaks,
-        page_w,
-        page_h,
-        &margins,
-        system_height,
+        virt_page_w,
+        virt_page_h,
+        &virt_margins,
+        &system_heights,
         system_gap,
         first_page_header_height,
     );
     for page in &mut pages {
         page.left_indent = system_left_indent;
+        page.content_scale = content_scale;
     }
     justify_systems(&mut pages, &metrics, justify_last);
 
@@ -335,5 +375,135 @@ mod tests {
         } else {
             panic!("Expected line item");
         }
+    }
+
+    #[test]
+    fn test_variable_part_block_height_only_reserves_lyrics_on_systems_with_lyrics() {
+        let yaml = r#"mnx:
+  version: 1
+global:
+  measures:
+    - time: { count: 4, unit: 4 }
+    - time: { count: 4, unit: 4 }
+parts:
+  - name: "Guitar"
+    _x:
+      tuning:
+        - { string: 1, pitch: { step: E, octave: 4 } }
+        - { string: 2, pitch: { step: B, octave: 3 } }
+        - { string: 3, pitch: { step: G, octave: 3 } }
+        - { string: 4, pitch: { step: D, octave: 3 } }
+        - { string: 5, pitch: { step: A, octave: 2 } }
+        - { string: 6, pitch: { step: E, octave: 2 } }
+    measures:
+      - sequences:
+          - content:
+              - duration: { base: whole }
+                notes:
+                  - { pitch: { step: E, octave: 2 }, _x: { string: 6, fret: 0 } }
+      - sequences:
+          - content:
+              - duration: { base: whole }
+                notes:
+                  - { pitch: { step: E, octave: 2 }, _x: { string: 6, fret: 0 } }
+                lyrics:
+                  lines:
+                    "1": { text: "la" }
+"#;
+        let mut doc = serde_saphyr::from_str::<MnxDocument>(yaml).expect("valid yaml");
+        let h_no_lyrics = compute_part_staff_block_height_for_range(&doc.parts[0], 0..1);
+        let h_with_lyrics = compute_part_staff_block_height_for_range(&doc.parts[0], 1..2);
+        assert!(
+            h_no_lyrics < h_with_lyrics,
+            "Measure range without lyrics ({}) should be shorter than measure range with lyrics ({})",
+            h_no_lyrics,
+            h_with_lyrics
+        );
+
+        let mut layout = crate::mnx::ScoreLayout::default();
+        layout.locked_systems.push([0, 0]);
+        doc.layout = Some(layout);
+
+        let pages = compute_score_layout_for_parts(&doc, DEFAULT_LAYOUT_BASE_SPACING, &[0]);
+        assert_eq!(pages.len(), 1);
+        assert_eq!(pages[0].systems.len(), 2);
+        assert!(
+            pages[0].systems[0].height < pages[0].systems[1].height,
+            "System 0 without lyrics ({}) should be shorter than system 1 with lyrics ({})",
+            pages[0].systems[0].height,
+            pages[0].systems[1].height
+        );
+    }
+
+    #[test]
+    fn test_layout_scale_factor_yaml_and_pdf_page_size() {
+        let yaml_default = r#"mnx:
+  version: 1
+global:
+  measures:
+    - time: { count: 4, unit: 4 }
+_x:
+  layout:
+    pageSize: letter
+    orientation: portrait
+parts:
+  - name: "Guitar"
+    measures:
+      - sequences:
+          - content:
+              - duration: { base: whole }
+                rest: {}
+"#;
+        let mut doc = serde_saphyr::from_str::<MnxDocument>(yaml_default).expect("parsed default");
+        let ser_default = serde_saphyr::to_string(&doc).expect("serialize default");
+        assert!(
+            !ser_default.contains("scaleFactor"),
+            "Default scaleFactor=1.0 should be omitted from YAML:\n{}",
+            ser_default
+        );
+
+        let default_pages = compute_score_layout_for_parts(&doc, DEFAULT_LAYOUT_BASE_SPACING, &[0]);
+        let pdf_default =
+            crate::pdf_export::generate_score_pdf_bytes_for_parts(&doc, &default_pages, &[0])
+                .expect("Default PDF generation should succeed");
+
+        doc.layout.as_mut().unwrap().scale_factor = 0.75;
+        let ser_scaled = serde_saphyr::to_string(&doc).expect("serialize scaled");
+        assert!(
+            ser_scaled.contains("scaleFactor: 0.75"),
+            "Non-default scaleFactor should serialize:\n{}",
+            ser_scaled
+        );
+        let roundtrip = serde_saphyr::from_str::<MnxDocument>(&ser_scaled).expect("roundtrip");
+        assert!((roundtrip.layout.as_ref().unwrap().scale_factor - 0.75).abs() < 1e-4);
+
+        let pages = compute_score_layout_for_parts(&roundtrip, DEFAULT_LAYOUT_BASE_SPACING, &[0]);
+        assert!(!pages.is_empty());
+        assert!((pages[0].content_scale - 0.75).abs() < 1e-4);
+        assert!(
+            pages[0].width > 1000.0,
+            "Virtual page width should expand inversely with content_scale (got {})",
+            pages[0].width
+        );
+        assert!((pages[0].width * pages[0].content_scale - default_pages[0].width).abs() < 1e-2);
+        assert!((pages[0].height * pages[0].content_scale - default_pages[0].height).abs() < 1e-2);
+
+        let pdf_bytes =
+            crate::pdf_export::generate_score_pdf_bytes_for_parts(&roundtrip, &pages, &[0])
+                .expect("PDF generation should succeed");
+        let pdf_default_text = String::from_utf8_lossy(&pdf_default);
+        let pdf_text = String::from_utf8_lossy(&pdf_bytes);
+        assert!(pdf_text.starts_with("%PDF-"));
+        let extract_mediabox = |s: &str| -> Option<String> {
+            let idx = s.find("/MediaBox")?;
+            let rest = &s[idx..];
+            let end = rest.find(']')?;
+            Some(rest[..=end].to_string())
+        };
+        assert_eq!(
+            extract_mediabox(&pdf_text),
+            extract_mediabox(&pdf_default_text),
+            "Physical Letter MediaBox should remain identical when scale_factor is 0.75"
+        );
     }
 }

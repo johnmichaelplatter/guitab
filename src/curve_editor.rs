@@ -13,6 +13,20 @@ pub struct MonotonicCurveEditor {
     pub last_rect: Option<Rect>,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum CurveGridMode {
+    PitchBend {
+        pitch_bend_range: u8,
+        micro_fret_divisions: u32,
+        total_beats: f64,
+        beat_unit: u32,
+    },
+    Tempo {
+        start_bpm: f64,
+        end_bpm: f64,
+    },
+}
+
 impl MonotonicCurveEditor {
     pub fn new(rect: Rect) -> Self {
         let bottom_left = rect.left_bottom();
@@ -187,6 +201,56 @@ impl MonotonicCurveEditor {
         }
     }
 
+    /// Removes an interior anchor node at `idx`. Endpoints (`0` and `len - 1`) and
+    /// two-node curves cannot be removed. Preserves monotonic handle bounds.
+    pub fn remove_node(&mut self, idx: usize) -> bool {
+        if self.nodes.len() <= 2 || idx == 0 || idx + 1 >= self.nodes.len() {
+            return false;
+        }
+        self.nodes.remove(idx);
+        let prev_x = self.nodes[idx - 1].anchor.x;
+        let next_x = self.nodes[idx].anchor.x;
+        self.nodes[idx - 1].right_handle.x =
+            self.nodes[idx - 1].right_handle.x.clamp(prev_x, next_x);
+        self.nodes[idx].left_handle.x =
+            self.nodes[idx].left_handle.x.clamp(prev_x, next_x);
+        if self.nodes[idx - 1].right_handle.x > self.nodes[idx].left_handle.x {
+            let mid = (self.nodes[idx - 1].right_handle.x + self.nodes[idx].left_handle.x) * 0.5;
+            self.nodes[idx - 1].right_handle.x = mid;
+            self.nodes[idx].left_handle.x = mid;
+        }
+        if let Some(rect) = self.last_rect {
+            self.enforce_bounds(rect);
+        }
+        true
+    }
+
+    fn enforce_bounds(&mut self, rect: Rect) {
+        for i in 0..self.nodes.len() {
+            let (l_min, l_max) = self.handle_x_bounds(i, false);
+            self.nodes[i].left_handle.x = self.nodes[i].left_handle.x.clamp(l_min, l_max);
+            self.nodes[i].left_handle.y =
+                self.nodes[i].left_handle.y.clamp(rect.min.y, rect.max.y);
+
+            let (r_min, r_max) = self.handle_x_bounds(i, true);
+            self.nodes[i].right_handle.x = self.nodes[i].right_handle.x.clamp(r_min, r_max);
+            self.nodes[i].right_handle.y =
+                self.nodes[i].right_handle.y.clamp(rect.min.y, rect.max.y);
+
+            self.nodes[i].anchor.x = self.nodes[i].anchor.x.clamp(rect.min.x, rect.max.x);
+            self.nodes[i].anchor.y = self.nodes[i].anchor.y.clamp(rect.min.y, rect.max.y);
+        }
+
+        // Ensure handles between adjacent nodes never cross (which breaks monotonicity)
+        for i in 0..self.nodes.len().saturating_sub(1) {
+            if self.nodes[i].right_handle.x > self.nodes[i + 1].left_handle.x {
+                let mid = (self.nodes[i].right_handle.x + self.nodes[i + 1].left_handle.x) / 2.0;
+                self.nodes[i].right_handle.x = mid;
+                self.nodes[i + 1].left_handle.x = mid;
+            }
+        }
+    }
+
     pub fn ui(
         &mut self,
         ui: &mut Ui,
@@ -194,13 +258,27 @@ impl MonotonicCurveEditor {
         pitch_bend_range: u8,
         micro_fret_divisions: u32,
     ) -> Response {
+        self.ui_with_mode(
+            ui,
+            rect,
+            CurveGridMode::PitchBend {
+                pitch_bend_range,
+                micro_fret_divisions,
+                total_beats: 0.0,
+                beat_unit: 4,
+            },
+        )
+    }
+
+    /// Renders the monotonic Bezier curve editor with mode-specific background grid,
+    /// beat ticks, BPM badges, and double-click point add/remove interactions.
+    pub fn ui_with_mode(&mut self, ui: &mut Ui, rect: Rect, mode: CurveGridMode) -> Response {
         if let Some(last) = self.last_rect {
             if last != rect {
-                // Remap all nodes to new rect
                 for node in &mut self.nodes {
                     let map_pos = |p: Pos2| -> Pos2 {
-                        let nx = (p.x - last.min.x) / last.width();
-                        let ny = (p.y - last.min.y) / last.height();
+                        let nx = (p.x - last.min.x) / last.width().max(1.0);
+                        let ny = (p.y - last.min.y) / last.height().max(1.0);
                         Pos2::new(
                             rect.min.x + nx * rect.width(),
                             rect.min.y + ny * rect.height(),
@@ -217,100 +295,196 @@ impl MonotonicCurveEditor {
         }
 
         let response = ui.allocate_rect(rect, Sense::click_and_drag());
+        self.enforce_bounds(rect);
+
         let painter = ui.painter().clone();
-
-        // Enforce bounds globally every frame to handle anchor dragging invalidating adjacent handles
-        for i in 0..self.nodes.len() {
-            let (l_min, l_max) = self.handle_x_bounds(i, false);
-            self.nodes[i].left_handle.x = self.nodes[i].left_handle.x.clamp(l_min, l_max);
-            self.nodes[i].left_handle.y = self.nodes[i].left_handle.y.clamp(rect.min.y, rect.max.y);
-
-            let (r_min, r_max) = self.handle_x_bounds(i, true);
-            self.nodes[i].right_handle.x = self.nodes[i].right_handle.x.clamp(r_min, r_max);
-            self.nodes[i].right_handle.y =
-                self.nodes[i].right_handle.y.clamp(rect.min.y, rect.max.y);
-
-            // Also clamp anchors to rect Y bounds
-            self.nodes[i].anchor.y = self.nodes[i].anchor.y.clamp(rect.min.y, rect.max.y);
-        }
-
-        // Ensure handles between adjacent nodes never cross (which breaks monotonicity)
-        for i in 0..self.nodes.len().saturating_sub(1) {
-            if self.nodes[i].right_handle.x > self.nodes[i + 1].left_handle.x {
-                let mid = (self.nodes[i].right_handle.x + self.nodes[i + 1].left_handle.x) / 2.0;
-                self.nodes[i].right_handle.x = mid;
-                self.nodes[i + 1].left_handle.x = mid;
-            }
-        }
-
-        // Draw grid
-        painter.rect_filled(rect, 0.0, Color32::from_rgb(30, 30, 30));
-
-        let pb_semitones = pitch_bend_range.max(1) as f32;
-        let step_semitones = 12.0 / micro_fret_divisions as f32;
-
-        // Number of steps that fit in the pitch bend range
-        let total_steps = pb_semitones / step_semitones;
-
-        let max_step = total_steps.floor() as u32;
-
-        // Draw top line and bottom line always
-        painter.line_segment(
-            [
-                Pos2::new(rect.min.x, rect.min.y),
-                Pos2::new(rect.max.x, rect.min.y),
-            ],
-            Stroke::new(1.0, Color32::from_rgb(100, 100, 100)),
-        );
-        painter.line_segment(
-            [
-                Pos2::new(rect.min.x, rect.max.y),
-                Pos2::new(rect.max.x, rect.max.y),
-            ],
-            Stroke::new(1.0, Color32::from_rgb(100, 100, 100)),
-        );
-
-        // Draw horizontal guide lines for each step
-        for i in 1..=max_step {
-            // Calculate y position:
-            // rect.max.y is 0 bend, rect.min.y is max bend.
-            // step i represents i * step_semitones
-            // The fraction of the box height is (i * step_semitones) / pb_semitones
-            let fraction = (i as f32 * step_semitones) / pb_semitones;
-            let y = rect.max.y - fraction * rect.height();
-
-            // Draw a slightly brighter line for integer steps
-            painter.line_segment(
-                [Pos2::new(rect.min.x, y), Pos2::new(rect.max.x, y)],
-                Stroke::new(1.0, Color32::from_rgb(60, 60, 60)),
-            );
-
-            // Draw step number label on the left
-            painter.text(
-                Pos2::new(rect.min.x + 4.0, y - 6.0),
-                eframe::egui::Align2::LEFT_BOTTOM,
-                format!("+{} step{}", i, if i == 1 { "" } else { "s" }),
-                eframe::egui::FontId::proportional(10.0),
-                Color32::from_rgb(120, 120, 120),
-            );
-        }
-
+        let point_radius = 6.0;
         let curve_stroke = Stroke::new(3.0, Color32::LIGHT_BLUE);
         let handle_line_stroke = Stroke::new(1.5, Color32::GRAY);
-        let point_radius = 6.0;
 
-        if response.double_clicked() {
-            if let Some(pos) = response.interact_pointer_pos() {
-                self.insert_node_at_x(pos);
+        // Pass A: Anchor & handle interaction before painting so additions/removals apply cleanly.
+        let mut double_clicked_anchor = false;
+        let mut removed_idx: Option<usize> = None;
+        let node_count = self.nodes.len();
+        for i in 0..node_count {
+            let anchor_rect =
+                Rect::from_center_size(self.nodes[i].anchor, Vec2::splat(point_radius * 3.0));
+            let anchor_resp = ui.interact(
+                anchor_rect,
+                ui.id().with(("anchor", i)),
+                Sense::click_and_drag(),
+            );
+            if anchor_resp.double_clicked() {
+                double_clicked_anchor = true;
+                if i > 0 && i + 1 < node_count && node_count > 2 {
+                    removed_idx = Some(i);
+                }
+            } else if anchor_resp.dragged() {
+                let delta = anchor_resp.drag_delta();
+                let bounds = self.anchor_x_bounds(i, rect);
+                self.nodes[i].anchor.x =
+                    (self.nodes[i].anchor.x + delta.x).clamp(bounds.0, bounds.1);
+                self.nodes[i].anchor.y =
+                    (self.nodes[i].anchor.y + delta.y).clamp(rect.min.y, rect.max.y);
+                self.nodes[i].left_handle += delta;
+                self.nodes[i].right_handle += delta;
             }
         }
 
+        if removed_idx.is_none() && !double_clicked_anchor {
+            for i in 0..node_count {
+                if i < node_count - 1 {
+                    self.interact_handle(ui, i, true, point_radius);
+                }
+                if i > 0 {
+                    self.interact_handle(ui, i, false, point_radius);
+                }
+            }
+        }
+
+        if let Some(idx) = removed_idx {
+            self.remove_node(idx);
+        } else if !double_clicked_anchor && response.double_clicked() {
+            if let Some(pos) = response.interact_pointer_pos() {
+                let near_existing = self
+                    .nodes
+                    .iter()
+                    .any(|n| n.anchor.distance(pos) <= point_radius * 2.5);
+                if !near_existing {
+                    self.insert_node_at_x(pos);
+                }
+            }
+        }
+
+        self.enforce_bounds(rect);
+
+        // Pass B: Background & mode-specific gridlines.
+        painter.rect_filled(rect, 0.0, Color32::from_rgb(30, 30, 30));
+        painter.line_segment(
+            [Pos2::new(rect.min.x, rect.min.y), Pos2::new(rect.max.x, rect.min.y)],
+            Stroke::new(1.0, Color32::from_rgb(100, 100, 100)),
+        );
+        painter.line_segment(
+            [Pos2::new(rect.min.x, rect.max.y), Pos2::new(rect.max.x, rect.max.y)],
+            Stroke::new(1.0, Color32::from_rgb(100, 100, 100)),
+        );
+
+        match mode {
+            CurveGridMode::PitchBend {
+                pitch_bend_range,
+                micro_fret_divisions,
+                total_beats,
+                beat_unit,
+            } => {
+                let pb_semitones = pitch_bend_range.max(1) as f32;
+                let step_semitones = 12.0 / micro_fret_divisions.max(1) as f32;
+                let max_step = (pb_semitones / step_semitones).floor() as u32;
+
+                for i in 1..=max_step {
+                    let fraction = (i as f32 * step_semitones) / pb_semitones;
+                    let y = rect.max.y - fraction * rect.height();
+                    painter.line_segment(
+                        [Pos2::new(rect.min.x, y), Pos2::new(rect.max.x, y)],
+                        Stroke::new(1.0, Color32::from_rgb(60, 60, 60)),
+                    );
+                    painter.text(
+                        Pos2::new(rect.min.x + 4.0, y - 6.0),
+                        eframe::egui::Align2::LEFT_BOTTOM,
+                        format!("+{} step{}", i, if i == 1 { "" } else { "s" }),
+                        eframe::egui::FontId::proportional(10.0),
+                        Color32::from_rgb(120, 120, 120),
+                    );
+                }
+
+                if total_beats > 0.0 {
+                    let sub_step = if total_beats >= 2.0 {
+                        0.5
+                    } else if total_beats > 0.5 {
+                        0.25
+                    } else {
+                        (total_beats / 4.0).max(0.0625)
+                    };
+                    let (_, _) = ui.allocate_exact_size(Vec2::new(rect.width(), 18.0), Sense::hover());
+                    let tick_label_color = ui.visuals().weak_text_color();
+
+                    // Vertical sub-beat guide lines and ticks
+                    let mut b = sub_step;
+                    while b < total_beats - 1e-4 {
+                        let frac = (b / total_beats) as f32;
+                        let x = rect.min.x + frac * rect.width();
+                        let is_whole_beat = (b - b.round()).abs() < 1e-4;
+                        let (line_color, tick_len) = if is_whole_beat {
+                            (Color32::from_rgb(82, 82, 92), 7.0)
+                        } else {
+                            (Color32::from_rgb(48, 48, 54), 4.0)
+                        };
+                        painter.line_segment(
+                            [Pos2::new(x, rect.min.y), Pos2::new(x, rect.max.y)],
+                            Stroke::new(if is_whole_beat { 1.2 } else { 1.0 }, line_color),
+                        );
+                        painter.line_segment(
+                            [Pos2::new(x, rect.max.y), Pos2::new(x, rect.max.y + tick_len)],
+                            Stroke::new(1.0, tick_label_color),
+                        );
+                        if is_whole_beat {
+                            painter.text(
+                                Pos2::new(x, rect.max.y + 8.0),
+                                eframe::egui::Align2::CENTER_TOP,
+                                format!("{}", b.round() as i32),
+                                eframe::egui::FontId::proportional(9.5),
+                                tick_label_color,
+                            );
+                        }
+                        b += sub_step;
+                    }
+
+                    // Endpoint ticks (0 and total_beats)
+                    painter.line_segment(
+                        [Pos2::new(rect.min.x, rect.max.y), Pos2::new(rect.min.x, rect.max.y + 7.0)],
+                        Stroke::new(1.0, tick_label_color),
+                    );
+                    painter.text(
+                        Pos2::new(rect.min.x, rect.max.y + 8.0),
+                        eframe::egui::Align2::LEFT_TOP,
+                        "0",
+                        eframe::egui::FontId::proportional(9.5),
+                        tick_label_color,
+                    );
+                    painter.line_segment(
+                        [Pos2::new(rect.max.x, rect.max.y), Pos2::new(rect.max.x, rect.max.y + 7.0)],
+                        Stroke::new(1.0, tick_label_color),
+                    );
+                    let end_beat_txt = if (total_beats - total_beats.round()).abs() < 0.01 {
+                        format!("{} (1/{} beat)", total_beats.round() as i32, beat_unit.max(1))
+                    } else {
+                        format!("{:.2} (1/{} beat)", total_beats, beat_unit.max(1))
+                    };
+                    painter.text(
+                        Pos2::new(rect.max.x, rect.max.y + 8.0),
+                        eframe::egui::Align2::RIGHT_TOP,
+                        end_beat_txt,
+                        eframe::egui::FontId::proportional(9.5),
+                        tick_label_color,
+                    );
+                }
+            }
+            CurveGridMode::Tempo { .. } => {
+                for frac in [0.25_f32, 0.5, 0.75] {
+                    let y = rect.max.y - frac * rect.height();
+                    painter.line_segment(
+                        [Pos2::new(rect.min.x, y), Pos2::new(rect.max.x, y)],
+                        Stroke::new(1.0, Color32::from_rgb(55, 55, 62)),
+                    );
+                }
+            }
+        }
+
+        // Bezier segments
         for i in 0..self.nodes.len().saturating_sub(1) {
             let p0 = self.nodes[i].anchor;
             let p1 = self.nodes[i].right_handle;
             let p2 = self.nodes[i + 1].left_handle;
             let p3 = self.nodes[i + 1].anchor;
-
             let bezier = eframe::epaint::CubicBezierShape::from_points_stroke(
                 [p0, p1, p2, p3],
                 false,
@@ -320,23 +494,13 @@ impl MonotonicCurveEditor {
             painter.add(bezier);
         }
 
+        // Handles and anchors
         for i in 0..self.nodes.len() {
-            let anchor_rect =
-                Rect::from_center_size(self.nodes[i].anchor, Vec2::splat(point_radius * 3.0));
-            let anchor_resp = ui.interact(anchor_rect, ui.id().with(("anchor", i)), Sense::drag());
-
-            if anchor_resp.dragged() {
-                let delta = anchor_resp.drag_delta();
-                let bounds = self.anchor_x_bounds(i, rect);
-
-                self.nodes[i].anchor.x =
-                    (self.nodes[i].anchor.x + delta.x).clamp(bounds.0, bounds.1);
-                // Clamp Y bounds strictly! (Guitar strings only bend up, so y is clamped to rect bounds)
-                self.nodes[i].anchor.y =
-                    (self.nodes[i].anchor.y + delta.y).clamp(rect.min.y, rect.max.y);
-
-                self.nodes[i].left_handle += delta;
-                self.nodes[i].right_handle += delta;
+            if i < self.nodes.len() - 1 {
+                self.paint_handle(&painter, i, true, handle_line_stroke, point_radius);
+            }
+            if i > 0 {
+                self.paint_handle(&painter, i, false, handle_line_stroke, point_radius);
             }
             painter.circle_filled(self.nodes[i].anchor, point_radius, Color32::WHITE);
             painter.circle_stroke(
@@ -344,49 +508,61 @@ impl MonotonicCurveEditor {
                 point_radius,
                 Stroke::new(1.0, Color32::BLACK),
             );
+        }
 
-            if i < self.nodes.len() - 1 {
-                self.draw_and_interact_handle(
-                    ui,
-                    &painter,
-                    i,
-                    true,
-                    handle_line_stroke,
-                    point_radius,
+        // Mode-specific anchor overlays (exact BPM box on each Tempo node)
+        if let CurveGridMode::Tempo { start_bpm, end_bpm } = mode {
+            let min_bpm = start_bpm.min(end_bpm);
+            let max_bpm = start_bpm.max(end_bpm);
+            for node in &self.nodes {
+                let ny = ((rect.max.y - node.anchor.y) / rect.height().max(1.0)).clamp(0.0, 1.0)
+                    as f64;
+                let bpm = min_bpm + ny * (max_bpm - min_bpm);
+                let label = if (bpm - bpm.round()).abs() < 0.05 {
+                    format!("{:.0}", bpm.round())
+                } else {
+                    format!("{:.1}", bpm)
+                };
+                let galley = painter.layout_no_wrap(
+                    label,
+                    eframe::egui::FontId::proportional(10.0),
+                    Color32::WHITE,
                 );
-            }
-            if i > 0 {
-                self.draw_and_interact_handle(
-                    ui,
-                    &painter,
-                    i,
-                    false,
-                    handle_line_stroke,
-                    point_radius,
+                let pad = Vec2::new(4.0, 2.0);
+                let box_size = galley.size() + pad * 2.0;
+                let place_below = (node.anchor.y - rect.min.y) < (box_size.y + 12.0);
+                let box_y = if place_below {
+                    (node.anchor.y + point_radius + 4.0).min(rect.max.y - box_size.y - 2.0)
+                } else {
+                    (node.anchor.y - point_radius - box_size.y - 4.0).max(rect.min.y + 2.0)
+                };
+                let box_x = (node.anchor.x - box_size.x * 0.5)
+                    .clamp(rect.min.x + 2.0, (rect.max.x - box_size.x - 2.0).max(rect.min.x + 2.0));
+                let box_rect = Rect::from_min_size(Pos2::new(box_x, box_y), box_size);
+                painter.rect_filled(
+                    box_rect,
+                    3.0,
+                    Color32::from_rgba_unmultiplied(18, 18, 28, 225),
                 );
+                painter.rect_stroke(
+                    box_rect,
+                    3.0,
+                    Stroke::new(1.0, Color32::from_rgb(130, 140, 170)),
+                    eframe::egui::StrokeKind::Inside,
+                );
+                painter.galley(box_rect.min + pad, galley, Color32::WHITE);
             }
         }
 
         response
     }
 
-    fn draw_and_interact_handle(
-        &mut self,
-        ui: &mut Ui,
-        painter: &eframe::egui::Painter,
-        index: usize,
-        is_right: bool,
-        stroke: Stroke,
-        radius: f32,
-    ) {
-        let (handle_pos, anchor_pos) = if is_right {
-            (self.nodes[index].right_handle, self.nodes[index].anchor)
+    fn interact_handle(&mut self, ui: &mut Ui, index: usize, is_right: bool, radius: f32) {
+        let handle_pos = if is_right {
+            self.nodes[index].right_handle
         } else {
-            (self.nodes[index].left_handle, self.nodes[index].anchor)
+            self.nodes[index].left_handle
         };
-
-        painter.line_segment([anchor_pos, handle_pos], stroke);
-
         let rect = Rect::from_center_size(handle_pos, Vec2::splat(radius * 3.0));
         let id = ui.id().with(("handle", index, is_right));
         let resp = ui.interact(rect, id, Sense::drag());
@@ -398,11 +574,25 @@ impl MonotonicCurveEditor {
             } else {
                 &mut self.nodes[index].left_handle
             };
-
             target.x = (target.x + resp.drag_delta().x).clamp(bounds.0, bounds.1);
             target.y += resp.drag_delta().y;
         }
+    }
 
+    fn paint_handle(
+        &self,
+        painter: &eframe::egui::Painter,
+        index: usize,
+        is_right: bool,
+        stroke: Stroke,
+        radius: f32,
+    ) {
+        let (handle_pos, anchor_pos) = if is_right {
+            (self.nodes[index].right_handle, self.nodes[index].anchor)
+        } else {
+            (self.nodes[index].left_handle, self.nodes[index].anchor)
+        };
+        painter.line_segment([anchor_pos, handle_pos], stroke);
         painter.circle_filled(handle_pos, radius * 0.8, Color32::YELLOW);
         painter.circle_stroke(handle_pos, radius * 0.8, Stroke::new(1.0, Color32::BLACK));
     }
@@ -417,6 +607,9 @@ impl MonotonicCurveEditor {
         };
 
         self.nodes.insert(insert_idx, new_node);
+        if let Some(rect) = self.last_rect {
+            self.enforce_bounds(rect);
+        }
     }
 }
 
@@ -470,5 +663,40 @@ impl MonotonicCurveEditor {
             }
         }
         0.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui::pos2;
+
+    #[test]
+    fn test_remove_node_preserves_endpoints_and_monotonicity() {
+        let rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(100.0, 100.0));
+        let mut editor = MonotonicCurveEditor::new(rect);
+        assert_eq!(editor.nodes.len(), 2);
+
+        editor.insert_node_at_x(pos2(30.0, 70.0));
+        editor.insert_node_at_x(pos2(70.0, 25.0));
+        assert_eq!(editor.nodes.len(), 4);
+
+        // Endpoints cannot be removed
+        assert!(!editor.remove_node(0));
+        assert!(!editor.remove_node(3));
+        assert_eq!(editor.nodes.len(), 4);
+
+        // Interior node removal succeeds and keeps monotonic bounds
+        assert!(editor.remove_node(1));
+        assert_eq!(editor.nodes.len(), 3);
+        assert!((editor.nodes[0].anchor.x - 0.0).abs() < 1e-4);
+        assert!((editor.nodes[1].anchor.x - 70.0).abs() < 1e-4);
+        assert!((editor.nodes[2].anchor.x - 100.0).abs() < 1e-4);
+
+        for i in 0..editor.nodes.len() - 1 {
+            assert!(editor.nodes[i].anchor.x <= editor.nodes[i].right_handle.x + 1e-4);
+            assert!(editor.nodes[i].right_handle.x <= editor.nodes[i + 1].left_handle.x + 1e-4);
+            assert!(editor.nodes[i + 1].left_handle.x <= editor.nodes[i + 1].anchor.x + 1e-4);
+        }
     }
 }

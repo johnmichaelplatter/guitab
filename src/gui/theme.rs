@@ -351,39 +351,39 @@ impl UiThemeTokens {
         }
     }
 
-    /// Light theme: crisp violet-tinted paper neutrals with royal-to-electric purple accents.
+    /// Light theme: near-white canvas with breezy neutral-grey chrome and crisp royal/neon purple accents.
     pub fn editorial_violet() -> Self {
         Self {
             name: "Editorial Violet".to_string(),
             dark_mode: false,
-            bg_app: ThemeColor::rgb(0xF3, 0xF1, 0xFA),
-            bg_canvas: ThemeColor::rgb(0xFC, 0xFB, 0xFD),
-            bg_panel: ThemeColor::rgb(0xFF, 0xFF, 0xFF),
-            bg_toolbar_group: ThemeColor::rgb(0xED, 0xE9, 0xF8),
+            bg_app: ThemeColor::rgb(0xEC, 0xEE, 0xF2),
+            bg_canvas: ThemeColor::rgb(0xFD, 0xFD, 0xFE),
+            bg_panel: ThemeColor::rgb(0xF3, 0xF4, 0xF6),
+            bg_toolbar_group: ThemeColor::rgb(0xE8, 0xEA, 0xEF),
             bg_elevated: ThemeColor::rgb(0xFF, 0xFF, 0xFF),
-            bg_input: ThemeColor::rgb(0xF7, 0xF5, 0xFC),
-            bg_highlight: ThemeColor::rgb(0xEC, 0xED, 0xF0),
-            border_subtle: ThemeColor::rgb(0xDD, 0xD6, 0xEE),
-            border_strong: ThemeColor::rgb(0xB7, 0x9C, 0xED),
-            text_primary: ThemeColor::rgb(0x18, 0x15, 0x26),
-            text_secondary: ThemeColor::rgb(0x4C, 0x46, 0x63),
-            text_muted: ThemeColor::rgb(0x76, 0x6F, 0x8F),
-            icon_default: ThemeColor::rgb(0x31, 0x2B, 0x47),
+            bg_input: ThemeColor::rgb(0xFF, 0xFF, 0xFF),
+            bg_highlight: ThemeColor::rgb(0xE4, 0xE6, 0xEC),
+            border_subtle: ThemeColor::rgb(0xD6, 0xD9, 0xE0),
+            border_strong: ThemeColor::rgb(0xB4, 0xBA, 0xC8),
+            text_primary: ThemeColor::rgb(0x14, 0x16, 0x1F),
+            text_secondary: ThemeColor::rgb(0x4B, 0x50, 0x60),
+            text_muted: ThemeColor::rgb(0x6E, 0x74, 0x85),
+            icon_default: ThemeColor::rgb(0x2D, 0x31, 0x42),
             icon_active: ThemeColor::rgb(0xFF, 0xFF, 0xFF),
             accent_royal: ThemeColor::rgb(0x6D, 0x28, 0xD9),
-            accent_neon: ThemeColor::rgb(0x93, 0x33, 0xEA),
+            accent_neon: ThemeColor::rgb(0x8B, 0x5C, 0xF6),
             accent_edit: ThemeColor::rgb(0xD9, 0x77, 0x06),
             accent_grid: ThemeColor::rgb(0xE1, 0x1D, 0x48),
-            accent_play: ThemeColor::rgb(0x7E, 0x22, 0xCE),
+            accent_play: ThemeColor::rgb(0x7C, 0x3A, 0xED),
             status_ok: ThemeColor::rgb(0x05, 0x96, 0x69),
             status_warn: ThemeColor::rgb(0xD9, 0x77, 0x06),
             status_error: ThemeColor::rgb(0xDC, 0x26, 0x26),
-            staff_line: ThemeColor::rgb(0x8F, 0x87, 0xA8),
-            barline: ThemeColor::rgb(0x45, 0x3D, 0x63),
-            fret_text: ThemeColor::rgb(0x18, 0x15, 0x26),
-            fret_halo: ThemeColor::rgb(0xFC, 0xFB, 0xFD),
-            selection_column_fill: ThemeColor::rgba(0x7C, 0x3A, 0xED, 0x28),
-            selection_box_stroke: ThemeColor::rgb(0x93, 0x33, 0xEA),
+            staff_line: ThemeColor::rgb(0x94, 0x99, 0xA8),
+            barline: ThemeColor::rgb(0x3F, 0x44, 0x54),
+            fret_text: ThemeColor::rgb(0x14, 0x16, 0x1F),
+            fret_halo: ThemeColor::rgb(0xFD, 0xFD, 0xFE),
+            selection_column_fill: ThemeColor::rgba(0x6D, 0x28, 0xD9, 0x20),
+            selection_box_stroke: ThemeColor::rgb(0x7C, 0x3A, 0xED),
             radius_sm: 4.0,
             radius_md: 6.0,
             radius_lg: 10.0,
@@ -481,7 +481,7 @@ impl UiThemeTokens {
         visuals.widgets.hovered.bg_fill = if self.dark_mode {
             self.bg_elevated.to_color32()
         } else {
-            self.bg_toolbar_group.to_color32()
+            Color32::from_rgb(0xE2, 0xE5, 0xEC)
         };
         visuals.widgets.hovered.weak_bg_fill = menu_hover_fill;
         visuals.widgets.hovered.bg_stroke = Stroke::new(
@@ -498,7 +498,7 @@ impl UiThemeTokens {
         let active_bg = if self.dark_mode {
             self.accent_royal.to_color32()
         } else {
-            self.border_strong.to_color32()
+            Color32::from_rgb(0xDC, 0xD6, 0xF7)
         };
         let active_fg = if self.dark_mode {
             self.icon_active.to_color32()
@@ -1105,5 +1105,25 @@ mod tests {
             mgr.render_theme_studio(ui.ctx());
         });
         out.textures_delta.clear();
+    }
+
+    #[test]
+    fn test_editorial_violet_light_mode_surfaces_and_contrast() {
+        let light = UiThemeTokens::editorial_violet();
+        assert!(!light.dark_mode);
+
+        let lum = |c: ThemeColor| -> f32 {
+            (0.2126 * c.0[0] as f32 + 0.7152 * c.0[1] as f32 + 0.0722 * c.0[2] as f32) / 255.0
+        };
+
+        // Canvas should be near-white and brighter than grey panel/app chrome
+        assert!(lum(light.bg_canvas) > 0.96);
+        assert!(lum(light.bg_canvas) > lum(light.bg_panel));
+        assert!(lum(light.bg_panel) > lum(light.bg_app));
+        assert!(lum(light.bg_elevated) > lum(light.bg_panel));
+
+        // Primary and secondary text must be dark with strong contrast against canvas and panels
+        assert!(lum(light.text_primary) < 0.12);
+        assert!(lum(light.text_secondary) < 0.40);
     }
 }

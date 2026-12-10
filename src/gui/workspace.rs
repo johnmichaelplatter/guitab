@@ -132,6 +132,138 @@ impl MnxEditorApp {
         };
     }
 
+    fn parse_tempo_change_location_beats(loc: &Option<String>) -> f64 {
+        if let Some(s) = loc {
+            if let Some((n, d)) = s.split_once('/') {
+                if let (Ok(num), Ok(den)) = (n.parse::<f64>(), d.parse::<f64>()) {
+                    if den > 0.0 {
+                        return (num / den) * 4.0;
+                    }
+                }
+            }
+        }
+        0.0
+    }
+
+    fn compute_tempo_beat_tables(doc: &crate::mnx::MnxDocument, part_idx: usize) -> (Vec<f64>, Vec<f64>) {
+        let mut measure_start_beats = Vec::new();
+        let mut event_beats = Vec::new();
+        let mut cur_beat = 0.0;
+        if let Some(part) = doc.parts.get(part_idx).or_else(|| doc.parts.first()) {
+            for m in &part.measures {
+                measure_start_beats.push(cur_beat);
+                let mut measure_beats: f64 = 0.0;
+                for seq in &m.sequences {
+                    let mut events_scaled = Vec::new();
+                    crate::midi::walk_events_with_scaling(&seq.content, &mut events_scaled, 1.0);
+                    let mut seq_beat: f64 = 0.0;
+                    for (ev, scale) in events_scaled {
+                        event_beats.push(cur_beat + seq_beat);
+                        seq_beat += crate::validate::duration_to_quarter_beats(&ev.duration) * scale;
+                    }
+                    measure_beats = measure_beats.max(seq_beat);
+                }
+                cur_beat += measure_beats;
+            }
+        }
+        (measure_start_beats, event_beats)
+    }
+
+    fn resolve_tempo_at_beat(
+        doc: &crate::mnx::MnxDocument,
+        measure_start_beats: &[f64],
+        target_beat: f64,
+        exclude_target_id: Option<&str>,
+    ) -> f64 {
+        let mut resolved = 120.0;
+        for (m_idx, gm) in doc.global.measures.iter().enumerate() {
+            let m_start = measure_start_beats.get(m_idx).copied().unwrap_or(0.0);
+            for t in &gm.tempos {
+                if exclude_target_id.is_some() && t.id.as_deref() == exclude_target_id {
+                    continue;
+                }
+                let t_beat = m_start
+                    + t.location
+                        .as_ref()
+                        .map(|p| p.to_quarter_beats())
+                        .unwrap_or(0.0);
+                if t_beat <= target_beat + 0.001 {
+                    resolved = t.bpm;
+                }
+            }
+        }
+        resolved
+    }
+
+    /// Opens the Ritardando / Accelerando editor for an existing `tempo_change` on measure `m_idx`.
+    pub(crate) fn open_tempo_change_dialog_for(&mut self, m_idx: usize, tc_idx: usize) {
+        let Some(doc) = &self.parsed_mnx else {
+            return;
+        };
+        let Some(tc) = doc
+            .global
+            .measures
+            .get(m_idx)
+            .and_then(|gm| gm.tempo_changes.get(tc_idx))
+        else {
+            return;
+        };
+
+        let (measure_start_beats, event_beats) =
+            Self::compute_tempo_beat_tables(doc, self.selected_part_idx);
+        let m_start = measure_start_beats.get(m_idx).copied().unwrap_or(0.0);
+        let tc_beat = m_start + Self::parse_tempo_change_location_beats(&tc.location);
+        let start_bpm =
+            Self::resolve_tempo_at_beat(doc, &measure_start_beats, tc_beat, tc.target.as_deref());
+
+        let mut end_bpm = start_bpm;
+        let mut dur_beats = 4.0;
+        if let Some(tid) = &tc.target {
+            'target_lookup: for (m2, gm2) in doc.global.measures.iter().enumerate() {
+                let m_start2 = measure_start_beats.get(m2).copied().unwrap_or(0.0);
+                for t in &gm2.tempos {
+                    if t.id.as_ref() == Some(tid) {
+                        let t_beat = m_start2
+                            + t.location
+                                .as_ref()
+                                .map(|p| p.to_quarter_beats())
+                                .unwrap_or(0.0);
+                        end_bpm = t.bpm;
+                        dur_beats = (t_beat - tc_beat).max(0.25);
+                        break 'target_lookup;
+                    }
+                }
+            }
+        }
+
+        let curve_rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 100.0));
+        let ce = tc
+            .bend
+            .as_deref()
+            .filter(|b| !b.trim().is_empty())
+            .map(|b| crate::curve_editor::parse_bend_string(b, curve_rect))
+            .unwrap_or_else(|| crate::curve_editor::MonotonicCurveEditor::new(curve_rect));
+
+        let mut best_idx = 0;
+        let mut best_diff = f64::MAX;
+        for (idx, &eb) in event_beats.iter().enumerate() {
+            let diff = (eb - tc_beat).abs();
+            if diff < best_diff {
+                best_diff = diff;
+                best_idx = idx;
+            }
+        }
+
+        self.active_dialog = ActiveDialog::InsertTempoChange {
+            event_idx: best_idx,
+            start_bpm,
+            ending_tempo: end_bpm.to_string(),
+            duration_beats: dur_beats.to_string(),
+            curve_editor: ce,
+            existing_target_id: tc.target.clone(),
+        };
+    }
+
     fn open_insert_tempo_change_dialog(&mut self) {
         let mut start_event_idx = self
             .selected_event_range_for_part(self.selected_part_idx)
@@ -152,74 +284,23 @@ impl MnxEditorApp {
             }
         }
 
-        let mut ce = crate::curve_editor::MonotonicCurveEditor::new(egui::Rect::from_min_size(
-            egui::pos2(0.0, 0.0),
-            egui::vec2(100.0, 100.0),
-        ));
+        let curve_rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 100.0));
+        let mut ce = crate::curve_editor::MonotonicCurveEditor::new(curve_rect);
         let mut existing_target = None;
-        let mut start_bpm = "120".to_string();
+        let mut start_bpm_val = 120.0;
+        let mut end_bpm_str = "120".to_string();
 
         if let Some(doc) = &self.parsed_mnx {
-            let mut event_beats = Vec::new();
-            let mut cur_beat = 0.0;
-            if let Some(part) = doc
-                .parts
-                .get(self.selected_part_idx)
-                .or_else(|| doc.parts.first())
-            {
-                for m in &part.measures {
-                    let mut measure_beats: f64 = 0.0;
-                    for seq in &m.sequences {
-                        let mut seq_beat: f64 = 0.0;
-                        for item in &seq.content {
-                            event_beats.push(cur_beat + seq_beat);
-                            seq_beat += item.total_beats();
-                        }
-                        measure_beats = measure_beats.max(seq_beat);
-                    }
-                    cur_beat += measure_beats;
-                }
-            }
+            let (measure_start_beats, event_beats) =
+                Self::compute_tempo_beat_tables(doc, self.selected_part_idx);
             let cursor_beat = event_beats.get(start_event_idx).copied().unwrap_or(0.0);
-
-            let parse_loc = |loc: &Option<String>| -> f64 {
-                if let Some(s) = loc {
-                    if let Some((n, d)) = s.split_once('/') {
-                        if let (Ok(num), Ok(den)) = (n.parse::<f64>(), d.parse::<f64>()) {
-                            if den > 0.0 {
-                                return (num / den) * 4.0;
-                            }
-                        }
-                    }
-                }
-                0.0
-            };
-
-            let mut measure_start_beats = Vec::new();
-            let mut cb = 0.0;
-            if let Some(part) = doc
-                .parts
-                .get(self.selected_part_idx)
-                .or_else(|| doc.parts.first())
-            {
-                for m in &part.measures {
-                    measure_start_beats.push(cb);
-                    let mut mb = 0.0;
-                    for seq in &m.sequences {
-                        let mut sb = 0.0;
-                        for item in &seq.content {
-                            sb += item.total_beats();
-                        }
-                        mb = f64::max(mb, sb);
-                    }
-                    cb += mb;
-                }
-            }
+            start_bpm_val = Self::resolve_tempo_at_beat(doc, &measure_start_beats, cursor_beat, None);
+            end_bpm_str = start_bpm_val.to_string();
 
             'tc_search: for (m_idx, gm) in doc.global.measures.iter().enumerate() {
                 let m_start = measure_start_beats.get(m_idx).copied().unwrap_or(0.0);
                 for tc in &gm.tempo_changes {
-                    let tc_beat = m_start + parse_loc(&tc.location);
+                    let tc_beat = m_start + Self::parse_tempo_change_location_beats(&tc.location);
                     if cursor_beat >= tc_beat - 0.001 {
                         if let Some(tid) = &tc.target {
                             for (m_idx2, gm2) in doc.global.measures.iter().enumerate() {
@@ -233,15 +314,18 @@ impl MnxEditorApp {
                                                 .unwrap_or(0.0);
                                         if cursor_beat <= t_beat + 0.001 {
                                             existing_target = Some(tid.clone());
-                                            start_bpm = t.bpm.to_string();
-                                            default_beats = t_beat - tc_beat;
+                                            start_bpm_val = Self::resolve_tempo_at_beat(
+                                                doc,
+                                                &measure_start_beats,
+                                                tc_beat,
+                                                Some(tid.as_str()),
+                                            );
+                                            end_bpm_str = t.bpm.to_string();
+                                            default_beats = (t_beat - tc_beat).max(0.25);
                                             if let Some(bend) = &tc.bend {
                                                 ce = crate::curve_editor::parse_bend_string(
                                                     bend,
-                                                    egui::Rect::from_min_size(
-                                                        egui::pos2(0.0, 0.0),
-                                                        egui::vec2(100.0, 100.0),
-                                                    ),
+                                                    curve_rect,
                                                 );
                                             }
 
@@ -268,7 +352,8 @@ impl MnxEditorApp {
 
         self.active_dialog = ActiveDialog::InsertTempoChange {
             event_idx: start_event_idx,
-            ending_tempo: start_bpm,
+            start_bpm: start_bpm_val,
+            ending_tempo: end_bpm_str,
             duration_beats: default_beats.to_string(),
             curve_editor: ce,
             existing_target_id: existing_target,
@@ -432,8 +517,41 @@ impl MnxEditorApp {
                         let is_testing = self.midi_player.is_sync_testing()
                             && self.sync_test_target == Some((dialog_p_idx, port_id));
                         ui.horizontal(|ui| {
-                            ui.label("MIDI <=> Synth Sync:");
-                            if ui
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            ui.label("MIDI");
+                            let (arrow_rect, _) = ui.allocate_exact_size(
+                                egui::vec2(14.0, 12.0),
+                                egui::Sense::hover(),
+                            );
+                            if ui.is_rect_visible(arrow_rect) {
+                                let c = arrow_rect.center();
+                                let col = theme.text_secondary.to_color32();
+                                let st = egui::Stroke::new(1.4, col);
+                                let lx = arrow_rect.min.x + 1.5;
+                                let rx = arrow_rect.max.x - 1.5;
+                                ui.painter().line_segment(
+                                    [egui::pos2(lx, c.y), egui::pos2(rx, c.y)],
+                                    st,
+                                );
+                                ui.painter().line_segment(
+                                    [egui::pos2(lx, c.y), egui::pos2(lx + 3.5, c.y - 3.0)],
+                                    st,
+                                );
+                                ui.painter().line_segment(
+                                    [egui::pos2(lx, c.y), egui::pos2(lx + 3.5, c.y + 3.0)],
+                                    st,
+                                );
+                                ui.painter().line_segment(
+                                    [egui::pos2(rx, c.y), egui::pos2(rx - 3.5, c.y - 3.0)],
+                                    st,
+                                );
+                                ui.painter().line_segment(
+                                    [egui::pos2(rx, c.y), egui::pos2(rx - 3.5, c.y + 3.0)],
+                                    st,
+                                );
+                            }
+                            ui.label("Synth Sync:");
+                            let sync_resp = ui
                                 .add(
                                     egui::DragValue::new(&mut offset_ms)
                                         .range(
@@ -453,19 +571,21 @@ impl MnxEditorApp {
                                 .on_hover_text(
                                     "Per-MIDI-port latency compensation (saved on this computer).\n\
                                      +ms: Fires MIDI earlier.\n\
-                                     -ms: Delays MIDI.",
-                                )
-                                .changed()
-                            {
-                                self.set_midi_port_sync_offset_ms(port_id, offset_ms);
-                            }
-                            if offset_ms != 0
-                                && ui
-                                    .small_button("0")
-                                    .on_hover_text("Reset sync offset to 0 ms")
-                                    .clicked()
-                            {
+                                     -ms: Delays MIDI.\n\
+                                     Double-click to reset to 0 ms.",
+                                );
+                            let sync_double_clicked = sync_resp.double_clicked()
+                                || ui.input(|i| {
+                                    i.pointer.button_double_clicked(egui::PointerButton::Primary)
+                                        && i.pointer
+                                            .interact_pos()
+                                            .is_some_and(|p| sync_resp.rect.contains(p))
+                                });
+                            if sync_double_clicked {
                                 self.set_midi_port_sync_offset_ms(port_id, 0);
+                                ui.memory_mut(|m| m.surrender_focus(sync_resp.id));
+                            } else if sync_resp.changed() {
+                                self.set_midi_port_sync_offset_ms(port_id, offset_ms);
                             }
                             let clicked_test = if is_testing {
                                 let fill = theme.accent_edit.to_color32();
@@ -2376,6 +2496,70 @@ impl MnxEditorApp {
                                 }
                             });
                         });
+
+                        if self.view_mode == ViewMode::Layout {
+                            ui.add_space(4.0);
+                            ui.label(
+                                egui::RichText::new("Scale Factor")
+                                    .size(11.0)
+                                    .strong()
+                                    .color(theme.text_muted.to_color32()),
+                            );
+                            toolbar_pill_group(ui, |ui| {
+                                ui.vertical(|ui| {
+                                    let cur_scale = self
+                                        .parsed_mnx
+                                        .as_ref()
+                                        .and_then(|d| d.layout.as_ref())
+                                        .map(|l| l.scale_factor)
+                                        .unwrap_or(1.0)
+                                        .clamp(0.40, 1.50);
+                                    let mut pct = (cur_scale * 100.0).round();
+                                    let mut apply_pct: Option<f32> = None;
+
+                                    let dv_resp = ui
+                                        .add_sized(
+                                            egui::vec2(62.0, 22.0),
+                                            egui::DragValue::new(&mut pct)
+                                                .range(40.0..=150.0)
+                                                .speed(1.0)
+                                                .fixed_decimals(0)
+                                                .suffix("%"),
+                                        )
+                                        .on_hover_text(
+                                            "Layout page scale factor (40%–150%). Double-click to reset to 100%.",
+                                        );
+                                    if dv_resp.double_clicked() {
+                                        apply_pct = Some(100.0);
+                                        ui.memory_mut(|m| m.surrender_focus(dv_resp.id));
+                                    } else if dv_resp.changed() {
+                                        apply_pct = Some(pct);
+                                    }
+
+                                    ui.horizontal(|ui| {
+                                        let step_btn = egui::vec2(29.0, 20.0);
+                                        if ui
+                                            .add_sized(step_btn, egui::Button::new("-"))
+                                            .on_hover_text("Decrease Scale Factor by 5%")
+                                            .clicked()
+                                        {
+                                            apply_pct = Some((pct - 5.0).max(40.0));
+                                        }
+                                        if ui
+                                            .add_sized(step_btn, egui::Button::new("+"))
+                                            .on_hover_text("Increase Scale Factor by 5%")
+                                            .clicked()
+                                        {
+                                            apply_pct = Some((pct + 5.0).min(150.0));
+                                        }
+                                    });
+
+                                    if let Some(new_pct) = apply_pct {
+                                        self.action_set_layout_scale_factor(new_pct / 100.0);
+                                    }
+                                });
+                            });
+                        }
                     });
             });
 
@@ -3131,18 +3315,25 @@ impl MnxEditorApp {
                     |ui: &mut egui::Ui,
                      title: &str,
                      add_contents: &dyn Fn(&mut egui::Ui)| {
-                        let r_md =
-                            egui::CornerRadius::same(theme.radius_md.round().clamp(0.0, 24.0) as u8);
+                        let r_md_u8 = theme.radius_md.round().clamp(0.0, 24.0) as u8;
+                        let r_md = egui::CornerRadius::same(r_md_u8);
+                        let orig_spacing_y = ui.spacing().item_spacing.y;
                         egui::Frame::new()
                             .fill(theme.bg_panel.to_color32())
                             .stroke(egui::Stroke::new(1.0, theme.border_subtle.to_color32()))
                             .corner_radius(r_md)
-                            .inner_margin(egui::Margin::same(10))
+                            .inner_margin(egui::Margin::ZERO)
                             .show(ui, |ui| {
-                                egui::Frame::new()
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                let hdr_resp = egui::Frame::new()
                                     .fill(theme.bg_highlight.to_color32())
-                                    .corner_radius(egui::CornerRadius::same(4))
-                                    .inner_margin(egui::Margin::symmetric(8, 4))
+                                    .corner_radius(egui::CornerRadius {
+                                        nw: r_md_u8,
+                                        ne: r_md_u8,
+                                        sw: 0,
+                                        se: 0,
+                                    })
+                                    .inner_margin(egui::Margin::symmetric(10, 5))
                                     .show(ui, |ui| {
                                         ui.set_min_width(ui.available_width());
                                         ui.label(
@@ -3152,8 +3343,22 @@ impl MnxEditorApp {
                                                 .color(theme.text_primary.to_color32()),
                                         );
                                     });
-                                ui.add_space(5.0);
-                                add_contents(ui);
+                                let b_rect = hdr_resp.response.rect;
+                                ui.painter().line_segment(
+                                    [b_rect.left_bottom(), b_rect.right_bottom()],
+                                    egui::Stroke::new(1.0, theme.border_subtle.to_color32()),
+                                );
+                                egui::Frame::new()
+                                    .inner_margin(egui::Margin {
+                                        left: 10,
+                                        right: 10,
+                                        top: 6,
+                                        bottom: 8,
+                                    })
+                                    .show(ui, |ui| {
+                                        ui.spacing_mut().item_spacing.y = orig_spacing_y;
+                                        add_contents(ui);
+                                    });
                             });
                     };
 

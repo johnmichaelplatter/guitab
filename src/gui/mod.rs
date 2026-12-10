@@ -368,6 +368,7 @@ pub enum ActiveDialog {
     },
     InsertTempoChange {
         event_idx: usize,
+        start_bpm: f64,
         ending_tempo: String,
         duration_beats: String,
         curve_editor: crate::curve_editor::MonotonicCurveEditor,
@@ -4220,6 +4221,7 @@ impl eframe::App for MnxEditorApp {
         }
 
         self.poll_wav_export_task(ui.ctx());
+        self.process_pending_synth_strums(ui.ctx());
 
         let event_ranges = std::sync::Arc::clone(&self.cached_event_ranges);
         let total_events = self.active_part_event_count();
