@@ -154,6 +154,7 @@ pub struct MnxEditorApp {
     pub(crate) setup_embedded_initial_part: Option<crate::mnx::Part>,
     pub(crate) setup_embedded_initial_global_tuning: Option<Option<crate::mnx::GlobalTuningExt>>,
     pub(crate) preset_dialog_return_to_embedded: bool,
+    pub(crate) pending_setup_continuation: Option<SetupExitContinuation>,
     pub(crate) show_string_channels_popup: bool, // Toggle state for String Channels dropdown panel
     pub(crate) show_grid_controllers_popup: bool, // Toggle state for Grid Controllers dropdown panel
     pub(crate) undo_stack: std::collections::VecDeque<UndoSnapshot>,
@@ -399,12 +400,16 @@ pub enum ActiveDialog {
         new_edo: u8,
         new_step_multiplier: u8,
         new_tunings: Vec<crate::mnx::StringTuning>,
+        tuning_mode: InstrumentTuningMode,
+        custom_fretboard: Option<crate::fretboard_editor::FretboardEditorState>,
     },
     ConfirmTuningChange {
         new_num_strings: u8,
         new_edo: u8,
         new_step_multiplier: u8,
         new_tunings: Vec<crate::mnx::StringTuning>,
+        tuning_mode: InstrumentTuningMode,
+        custom_fretboard: Option<crate::fretboard_editor::FretboardEditorState>,
     },
     BendEditor {
         event_idx: usize,
@@ -444,6 +449,24 @@ pub enum ActiveDialog {
         normalize_peak: bool,
         max_tail_seconds: f32,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SetupExitContinuation {
+    SwitchViewMode(ViewMode),
+    SelectPart(usize),
+    OpenSynthLabForPart(usize),
+    OpenMidiInspectorForPart(usize),
+    Play {
+        start_from_selected: bool,
+        current_part_only: bool,
+    },
+    Save,
+    SaveAs,
+    ExportPdf,
+    ExportAllPartsPdf,
+    ExportMnx,
+    OpenWavExport,
 }
 
 impl Default for MnxEditorApp {
@@ -595,6 +618,7 @@ impl MnxEditorApp {
             setup_embedded_initial_part: None,
             setup_embedded_initial_global_tuning: None,
             preset_dialog_return_to_embedded: false,
+            pending_setup_continuation: None,
             show_string_channels_popup: false,
             show_grid_controllers_popup: false,
             undo_stack: std::collections::VecDeque::new(),
@@ -1190,6 +1214,12 @@ impl MnxEditorApp {
         start_from_selected: bool,
         current_part_only: bool,
     ) {
+        if !self.guard_setup_tuning_change(SetupExitContinuation::Play {
+            start_from_selected,
+            current_part_only,
+        }) {
+            return;
+        }
         self.sync_test_target = None;
 
         let Some(doc) = self.parsed_mnx.clone() else {
@@ -3090,7 +3120,7 @@ impl MnxEditorApp {
             || self.setup_embedded_is_percussion != part_perc;
 
         if needs_rebuild {
-            if !same_part || self.setup_embedded_initial_part.is_none() {
+            if force || !same_part || self.setup_embedded_initial_part.is_none() {
                 self.setup_embedded_initial_part = self
                     .parsed_mnx
                     .as_ref()
@@ -3660,6 +3690,9 @@ impl MnxEditorApp {
     }
 
     pub(crate) fn save_file(&mut self) -> bool {
+        if !self.guard_setup_tuning_change(SetupExitContinuation::Save) {
+            return false;
+        }
         // If we have a known file path, save to it. Otherwise, trigger "Save As".
         if let Some(path) = self.current_file_path.clone() {
             self.ensure_yaml_synced();
@@ -3677,6 +3710,9 @@ impl MnxEditorApp {
     }
 
     pub(crate) fn save_as_file(&mut self) -> bool {
+        if !self.guard_setup_tuning_change(SetupExitContinuation::SaveAs) {
+            return false;
+        }
         if let Some(path) = rfd::FileDialog::new()
             .add_filter("YAML Documents", &["yaml", "yml"])
             .set_file_name("untitled.yaml")
@@ -3699,6 +3735,9 @@ impl MnxEditorApp {
     }
 
     pub(crate) fn export_pdf_file(&mut self) -> bool {
+        if !self.guard_setup_tuning_change(SetupExitContinuation::ExportPdf) {
+            return false;
+        }
         let default_name = self
             .current_file_path
             .as_ref()
@@ -3796,6 +3835,9 @@ impl MnxEditorApp {
     }
 
     pub(crate) fn export_all_parts_pdf_files(&mut self) -> bool {
+        if !self.guard_setup_tuning_change(SetupExitContinuation::ExportAllPartsPdf) {
+            return false;
+        }
         let Some(dir) = rfd::FileDialog::new()
             .set_title("Choose Folder for Part PDFs")
             .pick_folder()
@@ -3819,6 +3861,9 @@ impl MnxEditorApp {
     }
 
     pub(crate) fn export_mnx_file(&mut self) -> bool {
+        if !self.guard_setup_tuning_change(SetupExitContinuation::ExportMnx) {
+            return false;
+        }
         let default_name = self
             .current_file_path
             .as_ref()
@@ -3862,6 +3907,9 @@ impl MnxEditorApp {
 
     pub(crate) fn open_wav_export_dialog(&mut self) {
         if self.wav_export_task.is_some() {
+            return;
+        }
+        if !self.guard_setup_tuning_change(SetupExitContinuation::OpenWavExport) {
             return;
         }
         let opts = &self.last_wav_export_options;

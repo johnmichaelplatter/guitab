@@ -105,7 +105,7 @@ pub fn sanitize_tab_letter_mapping_input(raw: &str, prev: &str) -> String {
         .unwrap_or_default()
 }
 
-enum DialogAction {
+pub(crate) enum DialogAction {
     InsertTempo {
         bpm: f64,
         duration_value: String,
@@ -159,12 +159,16 @@ enum DialogAction {
         new_edo: u8,
         new_step_multiplier: u8,
         new_tunings: Vec<crate::mnx::StringTuning>,
+        tuning_mode: InstrumentTuningMode,
+        custom_fretboard: Option<crate::fretboard_editor::FretboardEditorState>,
     },
     StartNewTab {
         num_strings: u8,
         edo: u8,
         step_multiplier: u8,
         tunings: Vec<crate::mnx::StringTuning>,
+        tuning_mode: InstrumentTuningMode,
+        custom_fretboard: Option<crate::fretboard_editor::FretboardEditorState>,
     },
     OpenSavePresetDialog(Box<InstrumentSetupForm>),
     SaveInstrumentPreset {
@@ -1225,6 +1229,174 @@ fn render_instrument_setup_contents(
     (apply_action, close_dialog, reset_embedded)
 }
 
+pub(crate) fn part_has_written_notes(part: &crate::mnx::Part) -> bool {
+    part.events().any(|ev| !ev.notes.is_empty())
+}
+
+fn effective_part_tunings(part: &crate::mnx::Part) -> Vec<crate::mnx::StringTuning> {
+    let n = part.num_strings() as u8;
+    (1..=n)
+        .filter_map(|s| {
+            part.get_string_tuning(s)
+                .map(|pitch| crate::mnx::StringTuning { string: s, pitch })
+        })
+        .collect()
+}
+
+struct ParsedInstrumentSetup {
+    num_strings: u8,
+    edo: u8,
+    step_multiplier: u8,
+    tuning_mode: InstrumentTuningMode,
+    tunings: Vec<crate::mnx::StringTuning>,
+    fb_state: crate::fretboard_editor::FretboardEditorState,
+}
+
+fn parse_instrument_setup_form(
+    form: &InstrumentSetupForm,
+) -> Result<ParsedInstrumentSetup, (String, String)> {
+    let num_strings = form.num_strings;
+    let edo = form.edo;
+    let step_multiplier = form.step_multiplier;
+    let tuning_mode = form.tuning_mode;
+    let tuning_calc = crate::edo::EdoTuning::new(edo as u32);
+    let mut tunings = Vec::with_capacity(num_strings as usize);
+
+    if tuning_mode == InstrumentTuningMode::RatioCents {
+        if !crate::fretboard_editor::is_valid_ups_downs_name(
+            &form.fretboard_editor.reference_note_step,
+        ) {
+            return Err((
+                "Invalid Reference Pitch".to_string(),
+                "Reference pitch (1/1) must have a valid ups/downs pitch class (e.g. D, C, vE)."
+                    .to_string(),
+            ));
+        }
+        for s in 0..num_strings as usize {
+            let Some((norm_step, _)) =
+                crate::fretboard_editor::parse_ratio_or_cents_to_cents(&form.tunings_text[s])
+            else {
+                return Err((
+                    "Invalid String Tuning".to_string(),
+                    format!(
+                        "String {} must specify a valid ratio (e.g. 4/3) or cents (e.g. 498.0).",
+                        s + 1
+                    ),
+                ));
+            };
+            if !crate::fretboard_editor::is_valid_ups_downs_name(&form.tunings_name[s]) {
+                return Err((
+                    "Invalid Pitch Name".to_string(),
+                    format!(
+                        "String {} must have a valid ups/downs pitch name (e.g. G, vB).",
+                        s + 1
+                    ),
+                ));
+            }
+            tunings.push(crate::mnx::StringTuning {
+                string: (s + 1) as u8,
+                pitch: crate::mnx::Pitch {
+                    step: norm_step,
+                    alter: None,
+                    octave: form.tunings_octave[s],
+                    ext: crate::mnx::PitchExt {
+                        name: Some(form.tunings_name[s].trim().to_string()),
+                    },
+                },
+            });
+        }
+    } else {
+        for s in 0..num_strings as usize {
+            let text = &form.tunings_text[s];
+            let Some(pitch) = tuning_calc.parse_pitch_string(text, form.tunings_octave[s]) else {
+                return Err((
+                    "Invalid String".to_string(),
+                    format!("String {} has an invalid name.", s + 1),
+                ));
+            };
+            tunings.push(crate::mnx::StringTuning {
+                string: (s + 1) as u8,
+                pitch,
+            });
+        }
+    }
+
+    let mut fb_state = form.fretboard_editor.clone();
+    fb_state.sync_num_strings(num_strings);
+
+    Ok(ParsedInstrumentSetup {
+        num_strings,
+        edo,
+        step_multiplier,
+        tuning_mode,
+        tunings,
+        fb_state,
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PendingSetupChangeKind {
+    FretPattern,
+    StringTuning,
+}
+
+fn classify_pending_setup_change(
+    doc: &crate::mnx::MnxDocument,
+    part_idx: usize,
+    part: &crate::mnx::Part,
+    parsed: &ParsedInstrumentSetup,
+) -> Option<PendingSetupChangeKind> {
+    let old_num_strings = part.num_strings() as u8;
+    let old_edo = part.edo() as u8;
+    let old_step = part.step_multiplier() as u8;
+    let old_fb = crate::fretboard_editor::FretboardEditorState::from_doc_part(doc, part_idx);
+    let old_tuning_mode = if part
+        .ext
+        .tuning
+        .as_ref()
+        .is_some_and(|t| t.iter().any(|st| st.pitch.is_ratio_or_cents_step()))
+    {
+        InstrumentTuningMode::RatioCents
+    } else {
+        InstrumentTuningMode::Edo
+    };
+    let old_tunings = effective_part_tunings(part);
+
+    let new_is_pure_ratio_frets = !parsed.fb_state.frets.is_empty()
+        && matches!(
+            crate::fretboard_editor::classify_fretboard_alter_mode(
+                &parsed.fb_state.frets,
+                parsed.fb_state.reference_frequency_hz,
+            ),
+            crate::fretboard_editor::CustomFretboardAlterMode::PureRatio { .. }
+        );
+
+    if parsed.tuning_mode != old_tuning_mode
+        || parsed.fb_state.frets != old_fb.frets
+        || (parsed.tuning_mode == InstrumentTuningMode::Edo
+            && !new_is_pure_ratio_frets
+            && (parsed.edo != old_edo || parsed.step_multiplier != old_step))
+    {
+        return Some(PendingSetupChangeKind::FretPattern);
+    }
+
+    if parsed.num_strings != old_num_strings || parsed.tunings != old_tunings {
+        return Some(PendingSetupChangeKind::StringTuning);
+    }
+
+    if parsed.tuning_mode == InstrumentTuningMode::RatioCents || !parsed.fb_state.frets.is_empty() {
+        if parsed.fb_state.reference_note_step != old_fb.reference_note_step
+            || parsed.fb_state.reference_note_octave != old_fb.reference_note_octave
+            || (parsed.fb_state.reference_frequency_hz - old_fb.reference_frequency_hz).abs()
+                > 1e-3
+        {
+            return Some(PendingSetupChangeKind::StringTuning);
+        }
+    }
+
+    None
+}
+
 impl MnxEditorApp {
     pub(crate) fn render_embedded_instrument_setup(
         &mut self,
@@ -1276,9 +1448,9 @@ impl MnxEditorApp {
             body_scroll_max_h,
         );
 
-        let live_changed = name_buf != before_name
-            || perc_lines != before_perc_lines
-            || form.num_strings != before_num_strings
+        let name_changed = name_buf != before_name;
+        let perc_lines_changed = perc_lines != before_perc_lines;
+        let tuning_fields_changed = form.num_strings != before_num_strings
             || form.edo != before_edo
             || form.step_multiplier != before_step
             || form.tuning_mode != before_tuning_mode
@@ -1289,14 +1461,33 @@ impl MnxEditorApp {
             || form.fretboard_editor.reference_note_step != before_ref_step
             || form.fretboard_editor.reference_note_octave != before_ref_oct
             || (form.fretboard_editor.reference_frequency_hz - before_ref_freq).abs() > 1e-6;
+        let live_changed = name_changed || perc_lines_changed || tuning_fields_changed;
 
         self.setup_embedded_is_percussion = is_perc;
         self.setup_embedded_name_buf = name_buf;
         self.setup_embedded_percussion_lines = perc_lines;
         self.setup_embedded_form = Some(form);
 
+        if !is_perc && self.has_pending_setup_tuning_change() {
+            ui.add_space(4.0);
+            egui::Frame::new()
+                .fill(theme.bg_highlight.to_color32())
+                .corner_radius(4.0)
+                .inner_margin(egui::Margin::symmetric(8, 4))
+                .show(ui, |ui| {
+                    ui.label(
+                        egui::RichText::new(
+                            "Pending tuning/fret changes — existing notes will be converted when you leave Setup, switch instruments, play, save, or export.",
+                        )
+                        .small()
+                        .color(theme.text_secondary.to_color32()),
+                    );
+                });
+        }
+
         if reset_embedded {
             self.end_interactive_gesture();
+            self.pending_setup_continuation = None;
             let p_idx = self.selected_part_idx;
             if let Some(orig_part) = self.setup_embedded_initial_part.clone() {
                 let orig_global_tuning = self
@@ -1334,7 +1525,213 @@ impl MnxEditorApp {
             if is_perc {
                 self.apply_embedded_percussion_live(p_idx);
             } else {
-                self.apply_embedded_stringed_live(p_idx);
+                if name_changed {
+                    self.apply_embedded_name_only(p_idx);
+                }
+                if tuning_fields_changed {
+                    let has_notes = self
+                        .parsed_mnx
+                        .as_ref()
+                        .and_then(|d| d.parts.get(p_idx))
+                        .is_some_and(part_has_written_notes);
+                    if !has_notes {
+                        self.apply_embedded_stringed_live(p_idx);
+                    }
+                }
+            }
+        }
+    }
+
+    fn apply_embedded_name_only(&mut self, part_idx: usize) {
+        let name = self.setup_embedded_name_buf.trim().to_string();
+        if name.is_empty() {
+            return;
+        }
+        let changed = self.mutate_doc_interactive(|doc| {
+            let Some(p) = doc.parts.get_mut(part_idx) else {
+                return false;
+            };
+            if p.name.as_deref() == Some(name.as_str()) {
+                return false;
+            }
+            p.name = Some(name);
+            true
+        });
+        if changed && (self.show_yaml_panel || cfg!(test)) {
+            self.ensure_yaml_synced();
+            self.refresh_cached_event_ranges();
+        }
+    }
+
+    pub(crate) fn has_pending_setup_tuning_change(&self) -> bool {
+        if self.view_mode != ViewMode::Setup || self.setup_embedded_is_percussion {
+            return false;
+        }
+        let p_idx = self.selected_part_idx;
+        if self.setup_embedded_part_idx != Some(p_idx) {
+            return false;
+        }
+        let (Some(doc), Some(form)) = (self.parsed_mnx.as_ref(), self.setup_embedded_form.as_ref())
+        else {
+            return false;
+        };
+        let Some(part) = doc.parts.get(p_idx) else {
+            return false;
+        };
+        if !part_has_written_notes(part) {
+            return false;
+        }
+        match parse_instrument_setup_form(form) {
+            Ok(parsed) => classify_pending_setup_change(doc, p_idx, part, &parsed).is_some(),
+            Err(_) => true,
+        }
+    }
+
+    /// Checks for staged tuning/EDO/custom-fretboard edits in Setup Mode before executing
+    /// `continuation`. Returns `true` if the caller may proceed immediately, or `false` if a
+    /// confirmation/validation dialog was opened (and `continuation` will be resumed on confirm).
+    pub(crate) fn guard_setup_tuning_change(&mut self, continuation: SetupExitContinuation) -> bool {
+        if self.view_mode != ViewMode::Setup || self.setup_embedded_is_percussion {
+            return true;
+        }
+        if matches!(
+            self.active_dialog,
+            ActiveDialog::ConfirmEdoChange { .. } | ActiveDialog::ConfirmTuningChange { .. }
+        ) {
+            return false;
+        }
+        let p_idx = self.selected_part_idx;
+        if self.setup_embedded_part_idx != Some(p_idx) {
+            return true;
+        }
+        let Some(form) = self.setup_embedded_form.as_ref().cloned() else {
+            return true;
+        };
+        let (parsed, change_kind, has_notes) = {
+            let Some(doc) = self.parsed_mnx.as_ref() else {
+                return true;
+            };
+            let Some(part) = doc.parts.get(p_idx) else {
+                return true;
+            };
+            let parsed = match parse_instrument_setup_form(&form) {
+                Ok(p) => p,
+                Err((title, text)) => {
+                    self.active_dialog = ActiveDialog::Message { title, text };
+                    return false;
+                }
+            };
+            let Some(kind) = classify_pending_setup_change(doc, p_idx, part, &parsed) else {
+                return true;
+            };
+            (parsed, kind, part_has_written_notes(part))
+        };
+
+        if !has_notes {
+            self.apply_embedded_stringed_live(p_idx);
+            self.sync_embedded_setup_if_needed(true);
+            return true;
+        }
+
+        self.end_interactive_gesture();
+        self.apply_embedded_name_only(p_idx);
+        self.instrument_setup_name_buf = self.setup_embedded_name_buf.clone();
+        self.pending_setup_continuation = Some(continuation);
+
+        self.active_dialog = match change_kind {
+            PendingSetupChangeKind::FretPattern => ActiveDialog::ConfirmEdoChange {
+                new_num_strings: parsed.num_strings,
+                new_edo: parsed.edo,
+                new_step_multiplier: parsed.step_multiplier,
+                new_tunings: parsed.tunings,
+                tuning_mode: parsed.tuning_mode,
+                custom_fretboard: Some(parsed.fb_state),
+            },
+            PendingSetupChangeKind::StringTuning => ActiveDialog::ConfirmTuningChange {
+                new_num_strings: parsed.num_strings,
+                new_edo: parsed.edo,
+                new_step_multiplier: parsed.step_multiplier,
+                new_tunings: parsed.tunings,
+                tuning_mode: parsed.tuning_mode,
+                custom_fretboard: Some(parsed.fb_state),
+            },
+        };
+        false
+    }
+
+    fn run_pending_setup_continuation(&mut self) {
+        let Some(cont) = self.pending_setup_continuation.take() else {
+            return;
+        };
+        match cont {
+            SetupExitContinuation::SwitchViewMode(mode) => {
+                self.stop_sync_test();
+                self.view_mode = mode;
+            }
+            SetupExitContinuation::SelectPart(idx) => {
+                let max_idx = self
+                    .parsed_mnx
+                    .as_ref()
+                    .map(|d| d.parts.len().saturating_sub(1))
+                    .unwrap_or(0);
+                self.stop_sync_test();
+                self.select_part(idx.min(max_idx));
+                self.sync_embedded_setup_if_needed(true);
+            }
+            SetupExitContinuation::OpenSynthLabForPart(idx) => {
+                let max_idx = self
+                    .parsed_mnx
+                    .as_ref()
+                    .map(|d| d.parts.len().saturating_sub(1))
+                    .unwrap_or(0);
+                let p = idx.min(max_idx);
+                self.stop_sync_test();
+                self.select_part(p);
+                self.sync_embedded_setup_if_needed(true);
+                self.synth_lab.open = true;
+                self.synth_lab.target_part_idx = p;
+                let preset = self.get_part_synth_preset(p);
+                self.synth_lab.preset = preset.clone();
+                self.synth_lab.profile = preset.body_params.profile_base;
+                let _ = self.ensure_synth_engine();
+            }
+            SetupExitContinuation::OpenMidiInspectorForPart(idx) => {
+                let max_idx = self
+                    .parsed_mnx
+                    .as_ref()
+                    .map(|d| d.parts.len().saturating_sub(1))
+                    .unwrap_or(0);
+                let p = idx.min(max_idx);
+                self.stop_sync_test();
+                self.select_part(p);
+                self.sync_embedded_setup_if_needed(true);
+                self.show_yaml_panel = true;
+                self.inspector_tab = InspectorTab::Midi;
+                self.string_channel_dialog_part_idx = p;
+            }
+            SetupExitContinuation::Play {
+                start_from_selected,
+                current_part_only,
+            } => {
+                self.start_midi_playback_with_options(start_from_selected, current_part_only);
+            }
+            SetupExitContinuation::Save => {
+                self.save_file();
+            }
+            SetupExitContinuation::SaveAs => {
+                self.save_as_file();
+            }
+            SetupExitContinuation::ExportPdf => {
+                self.export_pdf_file();
+            }
+            SetupExitContinuation::ExportAllPartsPdf => {
+                self.export_all_parts_pdf_files();
+            }
+            SetupExitContinuation::ExportMnx => {
+                self.export_mnx_file();
+            }
+            SetupExitContinuation::OpenWavExport => {
+                self.open_wav_export_dialog();
             }
         }
     }
@@ -2492,20 +2889,43 @@ impl MnxEditorApp {
                 new_edo,
                 new_step_multiplier,
                 new_tunings,
+                tuning_mode,
+                custom_fretboard,
             } => {
+                let has_custom_frets = custom_fretboard
+                    .as_ref()
+                    .is_some_and(|fb| !fb.frets.is_empty());
+                let (prompt_text, translate_btn_label) = if has_custom_frets {
+                    (
+                        "Do you want to translate the current music to this new fretboard or start a new tab?",
+                        "Translate to Custom Fretboard".to_string(),
+                    )
+                } else if *tuning_mode == InstrumentTuningMode::RatioCents {
+                    (
+                        "Do you want to translate the current music to this new tuning system or start a new tab?",
+                        "Translate to Ratio / Cents".to_string(),
+                    )
+                } else {
+                    (
+                        "Do you want to translate the current music to this new EDO or start a new tab?",
+                        format!("Translate to {} EDO", new_edo),
+                    )
+                };
                 egui::Window::new("Fret pattern has changed")
                     .collapsible(false)
                     .resizable(false)
                     .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
                     .show(ctx, |ui| {
-                        ui.label("Do you want to translate the current music to this new EDO or start a new tab?");
+                        ui.label(prompt_text);
                         ui.horizontal(|ui| {
-                            if ui.button(format!("Translate to {} EDO", new_edo)).clicked() {
+                            if ui.button(translate_btn_label).clicked() {
                                 apply_action = Some(DialogAction::TranslateInstrumentSetup {
                                     new_num_strings: *new_num_strings,
                                     new_edo: *new_edo,
                                     new_step_multiplier: *new_step_multiplier,
                                     new_tunings: new_tunings.clone(),
+                                    tuning_mode: *tuning_mode,
+                                    custom_fretboard: custom_fretboard.clone(),
                                 });
                                 close_dialog = true;
                             }
@@ -2515,11 +2935,15 @@ impl MnxEditorApp {
                                     edo: *new_edo,
                                     step_multiplier: *new_step_multiplier,
                                     tunings: new_tunings.clone(),
+                                    tuning_mode: *tuning_mode,
+                                    custom_fretboard: custom_fretboard.clone(),
                                 });
                                 close_dialog = true;
                             }
-                            if ui.button("Cancel").clicked() {
+                            let esc_pressed = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                            if ui.button("Cancel").clicked() || esc_pressed {
                                 self.is_adding_instrument_in_dialog = false;
+                                self.pending_setup_continuation = None;
                                 close_dialog = true;
                             }
                         });
@@ -2588,6 +3012,8 @@ impl MnxEditorApp {
                 new_edo,
                 new_step_multiplier,
                 new_tunings,
+                tuning_mode,
+                custom_fretboard,
             } => {
                 egui::Window::new("String tuning has changed")
                     .collapsible(false)
@@ -2604,6 +3030,8 @@ impl MnxEditorApp {
                                     new_edo: *new_edo,
                                     new_step_multiplier: *new_step_multiplier,
                                     new_tunings: new_tunings.clone(),
+                                    tuning_mode: *tuning_mode,
+                                    custom_fretboard: custom_fretboard.clone(),
                                 });
                                 close_dialog = true;
                             }
@@ -2613,11 +3041,15 @@ impl MnxEditorApp {
                                     edo: *new_edo,
                                     step_multiplier: *new_step_multiplier,
                                     tunings: new_tunings.clone(),
+                                    tuning_mode: *tuning_mode,
+                                    custom_fretboard: custom_fretboard.clone(),
                                 });
                                 close_dialog = true;
                             }
-                            if ui.button("Cancel").clicked() {
+                            let esc_pressed = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                            if ui.button("Cancel").clicked() || esc_pressed {
                                 self.is_adding_instrument_in_dialog = false;
+                                self.pending_setup_continuation = None;
                                 close_dialog = true;
                             }
                         });
@@ -3202,7 +3634,7 @@ impl MnxEditorApp {
         self.render_synth_lab_window(ctx);
     }
 
-    fn execute_dialog_action(&mut self, action: DialogAction) {
+    pub(crate) fn execute_dialog_action(&mut self, action: DialogAction) {
         match action {
                 DialogAction::InsertTempoChange { event_idx, end_bpm, dur_beats, bend_str, existing_target_id } => {
                     self.action_insert_tempo_change(event_idx, end_bpm, dur_beats, &bend_str, existing_target_id);
@@ -3437,31 +3869,39 @@ impl MnxEditorApp {
                         || tuning_mode == InstrumentTuningMode::RatioCents
                     {
                         let new_name = self.instrument_setup_name_buf.trim().to_string();
-                        self.mutate_doc(|doc| {
-                            if let Some(p) = doc.parts.get_mut(p_idx) {
-                                if !new_name.is_empty() {
+                        if !new_name.is_empty() {
+                            self.mutate_doc(|doc| {
+                                if let Some(p) = doc.parts.get_mut(p_idx) {
                                     p.name = Some(new_name.clone());
                                 }
-                                if !fb_state.frets.is_empty() {
-                                    p.custom_frets = Some(fb_state.frets.clone());
-                                    if tuning_mode == InstrumentTuningMode::Edo {
-                                        p.micro_fret_divisions = Some(edo);
-                                        p.fret_step_multiplier = Some(step_multiplier);
-                                    } else {
-                                        p.micro_fret_divisions = None;
-                                        p.fret_step_multiplier = None;
-                                    }
-                                } else {
-                                    p.custom_frets = None;
-                                    p.micro_fret_divisions = Some(edo);
-                                    p.fret_step_multiplier = Some(step_multiplier);
-                                }
-                                p.tuning = Some(tunings.clone());
-                            }
-                            Some(())
-                        });
-                        self.apply_custom_fretboard_state(fb_state);
-                        self.active_dialog = ActiveDialog::None;
+                                Some(())
+                            });
+                        }
+                        let has_notes = self
+                            .parsed_mnx
+                            .as_ref()
+                            .and_then(|d| d.parts.get(p_idx))
+                            .is_some_and(part_has_written_notes);
+                        if has_notes {
+                            self.active_dialog = ActiveDialog::ConfirmEdoChange {
+                                new_num_strings: num_strings,
+                                new_edo: edo,
+                                new_step_multiplier: step_multiplier,
+                                new_tunings: tunings,
+                                tuning_mode,
+                                custom_fretboard: Some(fb_state),
+                            };
+                        } else {
+                            self.translate_instrument_setup(
+                                num_strings,
+                                edo,
+                                step_multiplier,
+                                tunings,
+                                tuning_mode,
+                                Some(fb_state),
+                            );
+                            self.active_dialog = ActiveDialog::None;
+                        }
                     } else if edo != old_edo || step_multiplier != old_step {
                         let new_name = self.instrument_setup_name_buf.trim().to_string();
                         if !new_name.is_empty() {
@@ -3472,14 +3912,33 @@ impl MnxEditorApp {
                                 Some(())
                             });
                         }
-                        self.active_dialog = ActiveDialog::ConfirmEdoChange {
-                            new_num_strings: num_strings,
-                            new_edo: edo,
-                            new_step_multiplier: step_multiplier,
-                            new_tunings: tunings,
-                        };
+                        let has_notes = self
+                            .parsed_mnx
+                            .as_ref()
+                            .and_then(|d| d.parts.get(p_idx))
+                            .is_some_and(part_has_written_notes);
+                        if has_notes {
+                            self.active_dialog = ActiveDialog::ConfirmEdoChange {
+                                new_num_strings: num_strings,
+                                new_edo: edo,
+                                new_step_multiplier: step_multiplier,
+                                new_tunings: tunings,
+                                tuning_mode,
+                                custom_fretboard: Some(fb_state),
+                            };
+                        } else {
+                            self.translate_instrument_setup(
+                                num_strings,
+                                edo,
+                                step_multiplier,
+                                tunings,
+                                tuning_mode,
+                                Some(fb_state),
+                            );
+                            self.active_dialog = ActiveDialog::None;
+                        }
                     } else if num_strings != old_num_strings
-                        || part.and_then(|p| p.tuning.as_ref()) != Some(&tunings)
+                        || part.map(effective_part_tunings).as_ref() != Some(&tunings)
                     {
                         let new_name = self.instrument_setup_name_buf.trim().to_string();
                         if !new_name.is_empty() {
@@ -3490,12 +3949,31 @@ impl MnxEditorApp {
                                 Some(())
                             });
                         }
-                        self.active_dialog = ActiveDialog::ConfirmTuningChange {
-                            new_num_strings: num_strings,
-                            new_edo: edo,
-                            new_step_multiplier: step_multiplier,
-                            new_tunings: tunings,
-                        };
+                        let has_notes = self
+                            .parsed_mnx
+                            .as_ref()
+                            .and_then(|d| d.parts.get(p_idx))
+                            .is_some_and(part_has_written_notes);
+                        if has_notes {
+                            self.active_dialog = ActiveDialog::ConfirmTuningChange {
+                                new_num_strings: num_strings,
+                                new_edo: edo,
+                                new_step_multiplier: step_multiplier,
+                                new_tunings: tunings,
+                                tuning_mode,
+                                custom_fretboard: Some(fb_state),
+                            };
+                        } else {
+                            self.translate_instrument_setup(
+                                num_strings,
+                                edo,
+                                step_multiplier,
+                                tunings,
+                                tuning_mode,
+                                Some(fb_state),
+                            );
+                            self.active_dialog = ActiveDialog::None;
+                        }
                     } else {
                         let new_name = self.instrument_setup_name_buf.trim().to_string();
                         if !new_name.is_empty()
@@ -3516,21 +3994,36 @@ impl MnxEditorApp {
                     new_edo,
                     new_step_multiplier,
                     new_tunings,
+                    tuning_mode,
+                    custom_fretboard,
                 } => {
                     self.translate_instrument_setup(
                         new_num_strings,
                         new_edo,
                         new_step_multiplier,
                         new_tunings,
+                        tuning_mode,
+                        custom_fretboard,
                     );
+                    self.sync_embedded_setup_if_needed(true);
+                    self.run_pending_setup_continuation();
                 }
                 DialogAction::StartNewTab {
                     num_strings,
                     edo,
                     step_multiplier,
                     tunings,
+                    tuning_mode,
+                    custom_fretboard,
                 } => {
                     self.start_new_tab(num_strings, edo, step_multiplier, tunings);
+                    if let Some(fb) = custom_fretboard {
+                        if !fb.frets.is_empty() || tuning_mode == InstrumentTuningMode::RatioCents {
+                            self.apply_custom_fretboard_state(fb);
+                        }
+                    }
+                    self.sync_embedded_setup_if_needed(true);
+                    self.run_pending_setup_continuation();
                 }
                 DialogAction::StartupNewTab => {
                     self.prompt_new_tab_instrument_setup();
@@ -3630,6 +4123,17 @@ impl MnxEditorApp {
                         self.setup_embedded_form = Some(*form);
                         self.active_dialog = ActiveDialog::None;
                         self.preset_dialog_return_to_embedded = false;
+                        if !self.setup_embedded_is_percussion {
+                            let p_idx = self.selected_part_idx;
+                            let has_notes = self
+                                .parsed_mnx
+                                .as_ref()
+                                .and_then(|d| d.parts.get(p_idx))
+                                .is_some_and(part_has_written_notes);
+                            if !has_notes {
+                                self.apply_embedded_stringed_live(p_idx);
+                            }
+                        }
                     } else {
                         self.active_dialog = ActiveDialog::InstrumentSetup(form);
                     }
@@ -4172,6 +4676,8 @@ impl MnxEditorApp {
         new_edo: u8,
         new_step_multiplier: u8,
         new_tunings: Vec<crate::mnx::StringTuning>,
+        tuning_mode: InstrumentTuningMode,
+        custom_fretboard: Option<crate::fretboard_editor::FretboardEditorState>,
     ) {
         let p_idx = self.selected_part_idx;
         let mut doc = match self.parsed_mnx.clone() {
@@ -4182,7 +4688,23 @@ impl MnxEditorApp {
             return;
         }
 
-        let old_edo = doc.parts[p_idx].edo() as u32;
+        let old_doc = doc.clone();
+        let old_part = doc.parts[p_idx].clone();
+        let old_edo = old_part.edo() as u32;
+        let old_has_custom = old_part.has_custom_frets();
+        let old_is_ratio = old_part
+            .ext
+            .tuning
+            .as_ref()
+            .is_some_and(|t| t.iter().any(|st| st.pitch.is_ratio_or_cents_step()));
+        let new_has_custom = custom_fretboard
+            .as_ref()
+            .is_some_and(|fb| !fb.frets.is_empty());
+        let new_is_ratio = tuning_mode == InstrumentTuningMode::RatioCents
+            || new_tunings.iter().any(|st| st.pitch.is_ratio_or_cents_step());
+        let use_freq_translation =
+            old_has_custom || old_is_ratio || new_has_custom || new_is_ratio;
+
         let old_tuning = crate::edo::EdoTuning::new(old_edo);
         let new_tuning = crate::edo::EdoTuning::new(new_edo as u32);
         let step_mult = (new_step_multiplier.max(1)) as i32;
@@ -4190,20 +4712,85 @@ impl MnxEditorApp {
         if doc.parts[p_idx].name.is_none() {
             doc.parts[p_idx].name = Some(format!("Instrument {}", p_idx + 1));
         }
-        let is_pure_ji = doc.parts[p_idx]
-            .ext
-            .tuning
-            .as_ref()
-            .map(|t| t.iter().any(|st| st.pitch.is_ratio_or_cents_step()))
-            .unwrap_or(false);
-        if is_pure_ji {
-            doc.parts[p_idx].micro_fret_divisions = None;
-            doc.parts[p_idx].fret_step_multiplier = None;
+
+        doc.parts[p_idx].ext.tuning = Some(new_tunings.clone());
+        let need_ref_note = if let Some(mut fb_state) = custom_fretboard {
+            fb_state.sync_num_strings(new_num_strings);
+            if !fb_state.frets.is_empty() {
+                let alter_mode = crate::fretboard_editor::classify_fretboard_alter_mode(
+                    &fb_state.frets,
+                    fb_state.reference_frequency_hz,
+                );
+                let is_pure_ratio = matches!(
+                    alter_mode,
+                    crate::fretboard_editor::CustomFretboardAlterMode::PureRatio { .. }
+                );
+                doc.parts[p_idx].ext.custom_frets = Some(fb_state.frets);
+                if new_is_ratio || is_pure_ratio {
+                    doc.parts[p_idx].ext.micro_fret_divisions = None;
+                    doc.parts[p_idx].ext.fret_step_multiplier = None;
+                } else {
+                    doc.parts[p_idx].ext.micro_fret_divisions = Some(new_edo);
+                    doc.parts[p_idx].ext.fret_step_multiplier = Some(new_step_multiplier);
+                }
+                if new_is_ratio || is_pure_ratio {
+                    Some((
+                        fb_state.reference_note_step,
+                        fb_state.reference_note_octave,
+                        fb_state.reference_frequency_hz,
+                    ))
+                } else {
+                    None
+                }
+            } else {
+                doc.parts[p_idx].ext.custom_frets = None;
+                if new_is_ratio {
+                    doc.parts[p_idx].ext.micro_fret_divisions = None;
+                    doc.parts[p_idx].ext.fret_step_multiplier = None;
+                    Some((
+                        fb_state.reference_note_step,
+                        fb_state.reference_note_octave,
+                        fb_state.reference_frequency_hz,
+                    ))
+                } else {
+                    doc.parts[p_idx].ext.micro_fret_divisions = Some(new_edo);
+                    doc.parts[p_idx].ext.fret_step_multiplier = Some(new_step_multiplier);
+                    None
+                }
+            }
         } else {
-            doc.parts[p_idx].micro_fret_divisions = Some(new_edo);
-            doc.parts[p_idx].fret_step_multiplier = Some(new_step_multiplier);
+            doc.parts[p_idx].ext.custom_frets = None;
+            if new_is_ratio {
+                doc.parts[p_idx].ext.micro_fret_divisions = None;
+                doc.parts[p_idx].ext.fret_step_multiplier = None;
+            } else {
+                doc.parts[p_idx].ext.micro_fret_divisions = Some(new_edo);
+                doc.parts[p_idx].ext.fret_step_multiplier = Some(new_step_multiplier);
+            }
+            None
+        };
+
+        if let Some((ref_step, ref_oct, ref_hz)) = need_ref_note {
+            doc.global.ext.tuning = Some(crate::mnx::GlobalTuningExt {
+                reference_note: Some(crate::mnx::ReferenceNoteSpec {
+                    pitch: crate::mnx::Pitch {
+                        step: ref_step,
+                        alter: None,
+                        octave: ref_oct,
+                        ext: crate::mnx::PitchExt::default(),
+                    },
+                    frequency_hz: ref_hz,
+                }),
+            });
+        } else if !doc.parts.iter().any(|p| {
+            p.ext
+                .tuning
+                .as_ref()
+                .is_some_and(|tunings| tunings.iter().any(|t| t.pitch.is_ratio_or_cents_step()))
+                || p.has_custom_frets()
+        }) {
+            doc.global.ext.tuning = None;
         }
-        doc.parts[p_idx].tuning = Some(new_tunings.clone());
 
         if let Some(s) = self.editing_string {
             if s > new_num_strings {
@@ -4212,6 +4799,231 @@ impl MnxEditorApp {
         }
 
         let part_clone = doc.parts[p_idx].clone();
+
+        if use_freq_translation {
+            let old_table =
+                crate::tuning_table::FretboardFrequencyTable::from_doc_part(&old_doc, &old_part);
+            let new_table =
+                crate::tuning_table::FretboardFrequencyTable::from_doc_part(&doc, &part_clone);
+            let ref_note = doc
+                .global
+                .ext
+                .tuning
+                .as_ref()
+                .and_then(|t| t.reference_note.as_ref())
+                .cloned();
+
+            let mut candidates_by_string: std::collections::HashMap<u8, Vec<(f64, f64)>> =
+                std::collections::HashMap::new();
+            for s in 1..=new_num_strings {
+                let mut cands = Vec::new();
+                let Some(open_hz) = new_table
+                    .get_hz(s, 0)
+                    .or_else(|| part_clone.get_string_tuning(s).map(|p| new_table.pitch_to_hz(&p)))
+                else {
+                    continue;
+                };
+                cands.push((0.0, open_hz));
+                if let Some(custom_frets) = part_clone.ext.custom_frets.as_ref() {
+                    if !custom_frets.is_empty() {
+                        for cf in custom_frets {
+                            if cf.has_string(s) {
+                                let hz = open_hz * 2.0_f64.powf(cf.cents() / 1200.0);
+                                cands.push((cf.fret_number, hz));
+                            }
+                        }
+                    } else {
+                        for f in 1..=(new_table.max_fret as i32) {
+                            if let Some(hz) = new_table.get_hz(s, f) {
+                                cands.push((f as f64, hz));
+                            }
+                        }
+                    }
+                } else {
+                    for f in 1..=(new_table.max_fret as i32) {
+                        if let Some(hz) = new_table.get_hz(s, f) {
+                            cands.push((f as f64, hz));
+                        }
+                    }
+                }
+                candidates_by_string.insert(s, cands);
+            }
+
+            #[allow(clippy::too_many_arguments)]
+            fn translate_items_freq(
+                items: &mut [crate::mnx::SequenceItem],
+                old_part: &crate::mnx::Part,
+                new_part: &crate::mnx::Part,
+                old_table: &crate::tuning_table::FretboardFrequencyTable,
+                candidates_by_string: &std::collections::HashMap<u8, Vec<(f64, f64)>>,
+                new_num_strings: u8,
+                ref_note: Option<&crate::mnx::ReferenceNoteSpec>,
+            ) {
+                let best_on_string = |s: u8, target_hz: f64| -> Option<(f64, f64)> {
+                    let cands = candidates_by_string.get(&s)?;
+                    let mut best: Option<(f64, f64)> = None;
+                    for &(fret_num, hz) in cands {
+                        let err = 1200.0 * (hz / target_hz).log2().abs();
+                        if best.is_none_or(|(_, best_err)| err < best_err) {
+                            best = Some((fret_num, err));
+                        }
+                    }
+                    best
+                };
+
+                for item in items {
+                    match item {
+                        crate::mnx::SequenceItem::Event(ev) => {
+                            let mut used_strings = std::collections::HashSet::new();
+                            for note in &ev.notes {
+                                if let Some(s) = note.string {
+                                    if s <= new_num_strings {
+                                        used_strings.insert(s);
+                                    }
+                                }
+                            }
+
+                            for note in &mut ev.notes {
+                                if let Some(string) = note.string {
+                                    if note.effective_fret().is_some() {
+                                        let target_hz = old_table
+                                            .note_to_frequency_hz(old_part, note)
+                                            .unwrap_or_else(|| old_table.pitch_to_hz(&note.pitch));
+
+                                        let mut best_string = string;
+                                        let mut best_fret = 0.0_f64;
+                                        let mut chosen = false;
+
+                                        if string <= new_num_strings {
+                                            let open_hz = candidates_by_string
+                                                .get(&string)
+                                                .and_then(|v| v.first())
+                                                .map(|&(_, hz)| hz)
+                                                .unwrap_or(0.0);
+                                            if target_hz >= open_hz * 2.0_f64.powf(-25.0 / 1200.0) {
+                                                if let Some((f, err)) =
+                                                    best_on_string(string, target_hz)
+                                                {
+                                                    if err <= 60.0 {
+                                                        best_string = string;
+                                                        best_fret = f;
+                                                        chosen = true;
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        if !chosen {
+                                            used_strings.remove(&string);
+                                            let mut best_overall: Option<(u8, f64, f64)> = None;
+                                            for s in 1..=new_num_strings {
+                                                if used_strings.contains(&s) {
+                                                    continue;
+                                                }
+                                                if let Some((f, err)) =
+                                                    best_on_string(s, target_hz)
+                                                {
+                                                    if best_overall
+                                                        .is_none_or(|(_, _, berr)| err < berr)
+                                                    {
+                                                        best_overall = Some((s, f, err));
+                                                    }
+                                                }
+                                            }
+                                            if let Some((s, f, _)) = best_overall {
+                                                best_string = s;
+                                                best_fret = f;
+                                            } else {
+                                                best_string = string.min(new_num_strings.max(1));
+                                                best_fret = best_on_string(best_string, target_hz)
+                                                    .map(|(f, _)| f)
+                                                    .unwrap_or(0.0);
+                                            }
+                                            used_strings.insert(best_string);
+                                        }
+
+                                        let int_fret = best_fret.round().max(0.0) as i32;
+                                        let is_decimal =
+                                            (best_fret - (int_fret as f64)).abs() >= 0.05;
+                                        note.string = Some(best_string);
+                                        note.fret = Some(int_fret);
+                                        note.decimal_fret = if is_decimal {
+                                            Some((best_fret * 10.0).round() / 10.0)
+                                        } else {
+                                            None
+                                        };
+                                        if let Some(new_pitch) =
+                                            crate::yaml_editor::calculate_pitch_for_string_decimal_fret_with_ref(
+                                                new_part,
+                                                best_string,
+                                                best_fret.max(0.0),
+                                                ref_note,
+                                            )
+                                        {
+                                            note.pitch = new_pitch;
+                                        }
+                                    } else {
+                                        let mut best_string = string;
+                                        if string > new_num_strings {
+                                            best_string = (1..=new_num_strings)
+                                                .rev()
+                                                .find(|s| !used_strings.contains(s))
+                                                .unwrap_or(new_num_strings.max(1));
+                                            used_strings.insert(best_string);
+                                            note.string = Some(best_string);
+                                        }
+                                        if let Some(st_pitch) =
+                                            new_part.get_string_tuning(best_string)
+                                        {
+                                            note.pitch = st_pitch;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        crate::mnx::SequenceItem::Tuplet(tup) => {
+                            translate_items_freq(
+                                &mut tup.content,
+                                old_part,
+                                new_part,
+                                old_table,
+                                candidates_by_string,
+                                new_num_strings,
+                                ref_note,
+                            );
+                        }
+                        crate::mnx::SequenceItem::Grace(g) => {
+                            translate_items_freq(
+                                &mut g.content,
+                                old_part,
+                                new_part,
+                                old_table,
+                                candidates_by_string,
+                                new_num_strings,
+                                ref_note,
+                            );
+                        }
+                    }
+                }
+            }
+
+            for m in &mut doc.parts[p_idx].measures {
+                for seq in &mut m.sequences {
+                    translate_items_freq(
+                        &mut seq.content,
+                        &old_part,
+                        &part_clone,
+                        &old_table,
+                        &candidates_by_string,
+                        new_num_strings,
+                        ref_note.as_ref(),
+                    );
+                }
+            }
+
+            self.apply_mutated_doc(doc);
+            return;
+        }
 
         fn translate_items(
             items: &mut [crate::mnx::SequenceItem],
@@ -4290,6 +5102,7 @@ impl MnxEditorApp {
                                 let final_fret = new_fret.max(0);
                                 note.string = Some(best_string);
                                 note.fret = Some(final_fret);
+                                note.decimal_fret = None;
 
                                 if let Some(final_st_pitch) =
                                     part_clone.get_string_tuning(best_string)

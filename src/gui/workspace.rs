@@ -2626,23 +2626,39 @@ impl MnxEditorApp {
                                     ui.add_space(4.0);
                                 }
                                 if let Some(p) = open_synth_for {
-                                    self.stop_sync_test();
-                                    self.select_part(p);
-                                    self.synth_lab.open = true;
-                                    self.synth_lab.target_part_idx = p;
-                                    let preset = self.get_part_synth_preset(p);
-                                    self.synth_lab.preset = preset.clone();
-                                    self.synth_lab.profile = preset.body_params.profile_base;
-                                    let _ = self.ensure_synth_engine();
+                                    if p == self.selected_part_idx
+                                        || self.guard_setup_tuning_change(
+                                            SetupExitContinuation::OpenSynthLabForPart(p),
+                                        )
+                                    {
+                                        self.stop_sync_test();
+                                        self.select_part(p);
+                                        self.synth_lab.open = true;
+                                        self.synth_lab.target_part_idx = p;
+                                        let preset = self.get_part_synth_preset(p);
+                                        self.synth_lab.preset = preset.clone();
+                                        self.synth_lab.profile = preset.body_params.profile_base;
+                                        let _ = self.ensure_synth_engine();
+                                    }
                                 } else if let Some(p) = open_midi_for {
-                                    self.stop_sync_test();
-                                    self.select_part(p);
-                                    self.show_yaml_panel = true;
-                                    self.inspector_tab = InspectorTab::Midi;
-                                    self.string_channel_dialog_part_idx = p;
+                                    if p == self.selected_part_idx
+                                        || self.guard_setup_tuning_change(
+                                            SetupExitContinuation::OpenMidiInspectorForPart(p),
+                                        )
+                                    {
+                                        self.stop_sync_test();
+                                        self.select_part(p);
+                                        self.show_yaml_panel = true;
+                                        self.inspector_tab = InspectorTab::Midi;
+                                        self.string_channel_dialog_part_idx = p;
+                                    }
                                 } else if let Some(new_idx) = clicked_part {
-                                    self.stop_sync_test();
-                                    self.select_part(new_idx);
+                                    if self.guard_setup_tuning_change(
+                                        SetupExitContinuation::SelectPart(new_idx),
+                                    ) {
+                                        self.stop_sync_test();
+                                        self.select_part(new_idx);
+                                    }
                                 }
 
                                 ui.add_space(4.0);

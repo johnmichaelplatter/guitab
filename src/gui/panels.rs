@@ -792,8 +792,14 @@ impl MnxEditorApp {
                         ] {
                             if ui.selectable_label(self.view_mode == mode, label).clicked() {
                                 if self.view_mode != mode {
-                                    self.stop_sync_test();
-                                    self.view_mode = mode;
+                                    if self.view_mode != ViewMode::Setup
+                                        || self.guard_setup_tuning_change(
+                                            SetupExitContinuation::SwitchViewMode(mode),
+                                        )
+                                    {
+                                        self.stop_sync_test();
+                                        self.view_mode = mode;
+                                    }
                                 }
                                 ui.close();
                             }
@@ -928,18 +934,26 @@ impl MnxEditorApp {
 
                 // Dorico-style Mode Tabs (~1.5x): Setup | Write | Layout
                 let prev_mode = self.view_mode;
+                let mut target_mode = self.view_mode;
                 if crate::gui::widgets::segmented_switch_sized(
                     ui,
-                    &mut self.view_mode,
+                    &mut target_mode,
                     &[
                         (ViewMode::Setup, "Setup"),
                         (ViewMode::Continuous, "Write"),
                         (ViewMode::Layout, "Layout"),
                     ],
                     1.5,
-                ) && prev_mode != self.view_mode
+                ) && prev_mode != target_mode
                 {
-                    self.stop_sync_test();
+                    if prev_mode != ViewMode::Setup
+                        || self.guard_setup_tuning_change(SetupExitContinuation::SwitchViewMode(
+                            target_mode,
+                        ))
+                    {
+                        self.stop_sync_test();
+                        self.view_mode = target_mode;
+                    }
                 }
 
                 ui.separator();

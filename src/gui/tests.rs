@@ -2505,7 +2505,14 @@ parts:
             },
         ];
 
-        app.translate_instrument_setup(4, 24, 2, new_tunings);
+        app.translate_instrument_setup(
+            4,
+            24,
+            2,
+            new_tunings,
+            InstrumentTuningMode::Edo,
+            None,
+        );
         assert!(
             app.validation_errors.is_empty(),
             "Expected 0 validation errors after translating all instrument setup params, got: {:?}",
@@ -9239,6 +9246,322 @@ parts:
             "Guitar embedded Instrument Setup should show all 6 string rows unclipped (got {} px)",
             embedded_height
         );
+    }
+
+    #[test]
+    fn test_setup_tuning_change_prompts_and_translates_on_exit() {
+        let mut app = MnxEditorApp::new_with_optional_example(Some(
+            MnxEditorApp::default_empty_yaml(),
+        ));
+        // Add a single note on string 6, fret 0 (open E2)
+        app.mutate_doc(|doc| {
+            if let Some(crate::mnx::SequenceItem::Event(ev)) =
+                doc.parts[0].measures[0].sequences[0].content.first_mut()
+            {
+                ev.rest = None;
+                ev.notes.push(crate::mnx::Note {
+                    id: None,
+                    pitch: crate::mnx::Pitch {
+                        step: "E".to_string(),
+                        octave: 2,
+                        alter: None,
+                        ext: Default::default(),
+                    },
+                    ext: crate::mnx::NoteExt {
+                        string: Some(6),
+                        fret: Some(0),
+                        decimal_fret: None,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                });
+            }
+            Some(())
+        });
+
+        app.view_mode = ViewMode::Setup;
+        app.select_part(0);
+        app.sync_embedded_setup_if_needed(true);
+
+        // Stage Drop-D tuning (string 6: E2 -> D2)
+        if let Some(form) = app.setup_embedded_form.as_mut() {
+            form.tunings_text[5] = "D".to_string();
+            form.tunings_octave[5] = 2;
+        }
+
+        // Document must remain untouched while edits are staged
+        assert!(app.has_pending_setup_tuning_change());
+        {
+            let part = &app.parsed_mnx.as_ref().unwrap().parts[0];
+            assert_eq!(part.get_string_tuning(6).unwrap().step, "E");
+            let note = &part.events().next().unwrap().notes[0];
+            assert_eq!(note.fret, Some(0));
+            assert_eq!(note.pitch.step, "E");
+        }
+
+        // Leaving Setup Mode -> Write must trigger ConfirmTuningChange and stay in Setup
+        let can_proceed = app.guard_setup_tuning_change(SetupExitContinuation::SwitchViewMode(
+            ViewMode::Continuous,
+        ));
+        assert!(!can_proceed);
+        assert_eq!(app.view_mode, ViewMode::Setup);
+
+        let action = match app.active_dialog.clone() {
+            ActiveDialog::ConfirmTuningChange {
+                new_num_strings,
+                new_edo,
+                new_step_multiplier,
+                new_tunings,
+                tuning_mode,
+                custom_fretboard,
+            } => crate::gui::dialogs::DialogAction::TranslateInstrumentSetup {
+                new_num_strings,
+                new_edo,
+                new_step_multiplier,
+                new_tunings,
+                tuning_mode,
+                custom_fretboard,
+            },
+            other => panic!("Expected ConfirmTuningChange, got {:?}", other),
+        };
+
+        app.active_dialog = ActiveDialog::None;
+        app.execute_dialog_action(action);
+
+        // Existing E2 note on string 6 should have moved from fret 0 -> fret 2 on D2 string,
+        // and deferred switch to Write mode should have completed!
+        assert_eq!(app.view_mode, ViewMode::Continuous);
+        assert!(!app.has_pending_setup_tuning_change());
+        let part = &app.parsed_mnx.as_ref().unwrap().parts[0];
+        assert_eq!(part.get_string_tuning(6).unwrap().step, "D");
+        let note = &part.events().next().unwrap().notes[0];
+        assert_eq!(note.string, Some(6));
+        assert_eq!(note.fret, Some(2));
+        assert_eq!(note.pitch.step, "E");
+        assert_eq!(note.pitch.octave, 2);
+    }
+
+    #[test]
+    fn test_setup_edo_and_custom_fretboard_prompts_and_translates() {
+        let mut app = MnxEditorApp::new_with_optional_example(Some(
+            MnxEditorApp::default_empty_yaml(),
+        ));
+        // Add a note on string 6, fret 7 (B2, a fifth above E2)
+        app.mutate_doc(|doc| {
+            if let Some(crate::mnx::SequenceItem::Event(ev)) =
+                doc.parts[0].measures[0].sequences[0].content.first_mut()
+            {
+                ev.rest = None;
+                ev.notes.push(crate::mnx::Note {
+                    id: None,
+                    pitch: crate::mnx::Pitch {
+                        step: "B".to_string(),
+                        octave: 2,
+                        alter: None,
+                        ext: Default::default(),
+                    },
+                    ext: crate::mnx::NoteExt {
+                        string: Some(6),
+                        fret: Some(7),
+                        decimal_fret: None,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                });
+            }
+            Some(())
+        });
+
+        app.view_mode = ViewMode::Setup;
+        app.select_part(0);
+        app.sync_embedded_setup_if_needed(true);
+
+        // Stage EDO 12 -> 19 change and trigger Play guard
+        if let Some(form) = app.setup_embedded_form.as_mut() {
+            form.edo = 19;
+        }
+        assert!(app.has_pending_setup_tuning_change());
+        app.start_midi_playback(false);
+        assert!(matches!(
+            app.active_dialog,
+            ActiveDialog::ConfirmEdoChange { new_edo: 19, .. }
+        ));
+        assert!(!app.midi_player.is_playing());
+
+        // Simulate Cancel: dialog closes, stays in Setup, staged form preserved, doc still 12-EDO
+        app.active_dialog = ActiveDialog::None;
+        app.pending_setup_continuation = None;
+        assert_eq!(app.parsed_mnx.as_ref().unwrap().parts[0].edo(), 12);
+        assert_eq!(app.setup_embedded_form.as_ref().unwrap().edo, 19);
+
+        // Now stage a Custom Fretboard with a 3/2 (702c) fret at fret 5 and an octave 2/1 at fret 12
+        if let Some(form) = app.setup_embedded_form.as_mut() {
+            form.edo = 12;
+            form.fretboard_editor.frets = vec![
+                crate::fretboard_editor::CustomFret {
+                    fret_number: 5.0,
+                    manual_number: Some(5.0),
+                    spec: crate::fretboard_editor::FretLocationSpec::Ratio { num: 3, den: 2 },
+                    strings: vec![1, 2, 3, 4, 5, 6],
+                    note_name: "G".to_string(),
+                },
+                crate::fretboard_editor::CustomFret {
+                    fret_number: 12.0,
+                    manual_number: Some(12.0),
+                    spec: crate::fretboard_editor::FretLocationSpec::Ratio { num: 2, den: 1 },
+                    strings: vec![1, 2, 3, 4, 5, 6],
+                    note_name: "C".to_string(),
+                },
+            ];
+        }
+
+        // Open WAV export dialog must be gated by ConfirmEdoChange
+        app.open_wav_export_dialog();
+        let action = match app.active_dialog.clone() {
+            ActiveDialog::ConfirmEdoChange {
+                new_num_strings,
+                new_edo,
+                new_step_multiplier,
+                new_tunings,
+                tuning_mode,
+                custom_fretboard,
+            } => {
+                assert!(custom_fretboard
+                    .as_ref()
+                    .is_some_and(|fb| fb.frets.len() == 2));
+                crate::gui::dialogs::DialogAction::TranslateInstrumentSetup {
+                    new_num_strings,
+                    new_edo,
+                    new_step_multiplier,
+                    new_tunings,
+                    tuning_mode,
+                    custom_fretboard,
+                }
+            }
+            other => panic!("Expected ConfirmEdoChange for custom fretboard, got {:?}", other),
+        };
+
+        app.active_dialog = ActiveDialog::None;
+        app.execute_dialog_action(action);
+
+        // B2 (~700c above E2) should map to custom fret 5 (3/2 = 701.96c) on string 6,
+        // and the deferred ExportWav dialog should now be open!
+        assert!(matches!(app.active_dialog, ActiveDialog::ExportWav { .. }));
+        let part = &app.parsed_mnx.as_ref().unwrap().parts[0];
+        assert!(part.has_custom_frets());
+        let note = &part.events().next().unwrap().notes[0];
+        assert_eq!(note.string, Some(6));
+        assert_eq!(note.fret, Some(5));
+    }
+
+    #[test]
+    fn test_setup_tuning_change_skips_prompt_when_part_is_empty() {
+        let mut app = MnxEditorApp::new_with_optional_example(Some(
+            MnxEditorApp::default_empty_yaml(),
+        ));
+        app.view_mode = ViewMode::Setup;
+        app.select_part(0);
+        app.sync_embedded_setup_if_needed(true);
+
+        // Stage Drop-D tuning on an empty part (rests only)
+        if let Some(form) = app.setup_embedded_form.as_mut() {
+            form.tunings_text[5] = "D".to_string();
+            form.tunings_octave[5] = 2;
+        }
+
+        // Empty parts have no written notes -> no pending conversion prompt, applies directly
+        assert!(!app.has_pending_setup_tuning_change());
+        let can_proceed = app.guard_setup_tuning_change(SetupExitContinuation::SwitchViewMode(
+            ViewMode::Continuous,
+        ));
+        assert!(can_proceed);
+        assert!(matches!(app.active_dialog, ActiveDialog::None));
+        assert_eq!(
+            app.parsed_mnx.as_ref().unwrap().parts[0]
+                .get_string_tuning(6)
+                .unwrap()
+                .step,
+            "D"
+        );
+    }
+
+    #[test]
+    fn test_setup_switching_instrument_prompts_and_resumes_part_switch() {
+        let mut app = MnxEditorApp::new_with_optional_example(Some(
+            MnxEditorApp::default_empty_yaml(),
+        ));
+        // Duplicate part 0 so we have 2 instruments, and write a note on part 0
+        app.mutate_doc(|doc| {
+            let mut part2 = doc.parts[0].clone();
+            part2.name = Some("Lead Guitar".to_string());
+            doc.parts.push(part2);
+            if let Some(crate::mnx::SequenceItem::Event(ev)) =
+                doc.parts[0].measures[0].sequences[0].content.first_mut()
+            {
+                ev.rest = None;
+                ev.notes.push(crate::mnx::Note {
+                    id: None,
+                    pitch: crate::mnx::Pitch {
+                        step: "E".to_string(),
+                        octave: 2,
+                        alter: None,
+                        ext: Default::default(),
+                    },
+                    ext: crate::mnx::NoteExt {
+                        string: Some(6),
+                        fret: Some(0),
+                        decimal_fret: None,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                });
+            }
+            Some(())
+        });
+
+        app.view_mode = ViewMode::Setup;
+        app.select_part(0);
+        app.sync_embedded_setup_if_needed(true);
+
+        if let Some(form) = app.setup_embedded_form.as_mut() {
+            form.tunings_text[5] = "D".to_string();
+            form.tunings_octave[5] = 2;
+        }
+
+        // Switching to part 1 in Setup Mode triggers ConfirmTuningChange
+        let can_switch =
+            app.guard_setup_tuning_change(SetupExitContinuation::SelectPart(1));
+        assert!(!can_switch);
+        assert_eq!(app.selected_part_idx, 0);
+
+        let action = match app.active_dialog.clone() {
+            ActiveDialog::ConfirmTuningChange {
+                new_num_strings,
+                new_edo,
+                new_step_multiplier,
+                new_tunings,
+                tuning_mode,
+                custom_fretboard,
+            } => crate::gui::dialogs::DialogAction::TranslateInstrumentSetup {
+                new_num_strings,
+                new_edo,
+                new_step_multiplier,
+                new_tunings,
+                tuning_mode,
+                custom_fretboard,
+            },
+            other => panic!("Expected ConfirmTuningChange, got {:?}", other),
+        };
+
+        app.active_dialog = ActiveDialog::None;
+        app.execute_dialog_action(action);
+
+        // Part 0 was translated and selection automatically switched to part 1!
+        assert_eq!(app.selected_part_idx, 1);
+        assert_eq!(app.setup_embedded_part_idx, Some(1));
+        let part0 = &app.parsed_mnx.as_ref().unwrap().parts[0];
+        assert_eq!(part0.get_string_tuning(6).unwrap().step, "D");
+        assert_eq!(part0.events().next().unwrap().notes[0].fret, Some(2));
     }
 }
 
