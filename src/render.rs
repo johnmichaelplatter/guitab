@@ -2904,7 +2904,7 @@ pub fn draw_tablature(
         // ── Dot (augmentation) ────────────────────────────────────────────────
         if note.is_dotted {
             painter.circle_filled(
-                Pos2::new(cx + 5.0, beam_anchor_y + beam_step_dir * 2.0),
+                Pos2::new(cx + 5.0, beam_anchor_y + beam_step_dir * 20.0),
                 1.5,
                 this_stem_color,
             );

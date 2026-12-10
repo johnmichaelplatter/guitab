@@ -58,6 +58,42 @@ fn format_beats(beats: f64) -> String {
     }
 }
 
+fn validate_tuplets_in_items(
+    items: &[crate::mnx::SequenceItem],
+    measure_idx_1based: usize,
+    errors: &mut Vec<ValidationError>,
+) {
+    for item in items {
+        if let crate::mnx::SequenceItem::Tuplet(t) = item {
+            let expected_inner = t.expected_inner_beats();
+            let actual_inner = t.actual_inner_beats();
+            if (actual_inner - expected_inner).abs() > 1e-4 {
+                let status = if actual_inner < expected_inner {
+                    "is incomplete for"
+                } else {
+                    "exceeds"
+                };
+                errors.push(ValidationError {
+                    measure_idx: measure_idx_1based,
+                    event_idx: 0,
+                    string: 0,
+                    fret: 0,
+                    message: format!(
+                        "Tuplet duration ({} inner beats) {} {}:{} {} tuplet ({} inner beats).",
+                        format_beats(actual_inner),
+                        status,
+                        t.inner.multiple,
+                        t.outer.multiple,
+                        t.inner.duration.base,
+                        format_beats(expected_inner),
+                    ),
+                });
+            }
+            validate_tuplets_in_items(&t.content, measure_idx_1based, errors);
+        }
+    }
+}
+
 pub fn validate_mnx(doc: &MnxDocument) -> Vec<ValidationError> {
     let mut errors = Vec::new();
 
@@ -86,6 +122,9 @@ pub fn validate_mnx(doc: &MnxDocument) -> Vec<ValidationError> {
             let expected_beats = time_sig.expected_quarter_beats();
 
             for seq in &measure.sequences {
+                // Validate tuplet internal durations against their inner ratios
+                validate_tuplets_in_items(&seq.content, m_idx + 1, &mut errors);
+
                 // Validate sequence total duration against measure time signature
                 let total_beats: f64 = seq.total_beats();
 

@@ -1576,7 +1576,7 @@ pub fn populate_page_display_list_for_parts(
                 dl.push(DrawItem {
                     id: stem_id,
                     kind: DrawKind::Circle {
-                        center: Pos2::new(cx + 5.0, beam_anchor_y + beam_step_dir * 2.0),
+                        center: Pos2::new(cx + 5.0, beam_anchor_y + beam_step_dir * 18.0),
                         radius: 1.5,
                         fill: barline_color,
                     },

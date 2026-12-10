@@ -1430,6 +1430,20 @@ fn classify_pending_setup_change(
 }
 
 impl MnxEditorApp {
+    /// Returns the SMuFL `BravuraText` note glyph (`U+ECA2`..`U+ECAD`) for a rhythmic duration base.
+    pub(crate) fn duration_base_smufl_glyph(dur: &str) -> &'static str {
+        match dur.to_lowercase().as_str() {
+            "whole" | "1" => "\u{ECA2}",
+            "half" | "1/2" => "\u{ECA3}",
+            "quarter" | "4th" | "1/4" => "\u{ECA5}",
+            "eighth" | "8th" | "1/8" => "\u{ECA7}",
+            "16th" | "sixteenth" | "1/16" => "\u{ECA9}",
+            "32nd" | "thirtysecond" | "thirty-second" | "1/32" => "\u{ECAB}",
+            "64th" | "sixtyfourth" | "sixty-fourth" | "1/64" => "\u{ECAD}",
+            _ => "\u{ECA7}",
+        }
+    }
+
     pub(crate) fn render_embedded_instrument_setup(
         &mut self,
         ui: &mut egui::Ui,
@@ -2818,16 +2832,33 @@ impl MnxEditorApp {
                         ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
                         ui.label(egui::RichText::new("Specify Tuplet Ratio:").strong());
                         ui.horizontal(|ui| {
-                            ui.label(format!("Base duration: {}", base.as_str()));
+                            ui.label("Base duration:");
+                            let smufl_font = egui::FontFamily::Name("BravuraText".into());
+                            let selected_glyph = egui::RichText::new(
+                                Self::duration_base_smufl_glyph(base.as_str()),
+                            )
+                            .family(smufl_font.clone())
+                            .size(20.0);
                             egui::ComboBox::from_id_salt("tuplet_base_duration_combo")
-                                .selected_text(base.as_str())
-                                .width(84.0)
+                                .selected_text(selected_glyph)
+                                .width(48.0)
                                 .show_ui(ui, |ui| {
-                                    for dur_name in [
-                                        "whole", "half", "quarter", "eighth", "16th", "32nd",
-                                        "64th",
+                                    for (dur_name, tooltip) in [
+                                        ("whole", "Whole Note"),
+                                        ("half", "Half Note"),
+                                        ("quarter", "Quarter Note"),
+                                        ("eighth", "Eighth Note"),
+                                        ("16th", "16th Note"),
+                                        ("32nd", "32nd Note"),
+                                        ("64th", "64th Note"),
                                     ] {
-                                        ui.selectable_value(base, dur_name.to_string(), dur_name);
+                                        let glyph = egui::RichText::new(
+                                            Self::duration_base_smufl_glyph(dur_name),
+                                        )
+                                        .family(smufl_font.clone())
+                                        .size(20.0);
+                                        ui.selectable_value(base, dur_name.to_string(), glyph)
+                                            .on_hover_text(tooltip);
                                     }
                                 });
                         });

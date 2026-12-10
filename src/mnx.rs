@@ -2843,6 +2843,41 @@ impl Sequence {
     }
 }
 
+impl Tuplet {
+    /// Expected total unscaled quarter-note beats inside this tuplet (`inner.duration * inner.multiple`).
+    pub fn expected_inner_beats(&self) -> f64 {
+        crate::validate::duration_to_quarter_beats(&self.inner.duration)
+            * (self.inner.multiple as f64)
+    }
+
+    /// Expected total scaled quarter-note beats occupied by this tuplet in its parent container (`outer.duration * outer.multiple`).
+    pub fn expected_outer_beats(&self) -> f64 {
+        crate::validate::duration_to_quarter_beats(&self.outer.duration)
+            * (self.outer.multiple as f64)
+    }
+
+    /// Actual unscaled quarter-note beats currently present in `self.content`.
+    pub fn actual_inner_beats(&self) -> f64 {
+        self.content.iter().map(|item| item.total_beats()).sum()
+    }
+
+    /// Scaling ratio (`expected_outer_beats / expected_inner_beats`) applied to inner durations.
+    pub fn scale_factor(&self) -> f64 {
+        let inner = self.expected_inner_beats();
+        if inner > 0.0 {
+            self.expected_outer_beats() / inner
+        } else {
+            1.0
+        }
+    }
+
+    /// Actual scaled quarter-note beats contributed by `self.content` to the parent sequence.
+    /// Equals `expected_outer_beats()` when `actual_inner_beats() == expected_inner_beats()`.
+    pub fn actual_scaled_beats(&self) -> f64 {
+        self.actual_inner_beats() * self.scale_factor()
+    }
+}
+
 impl SequenceItem {
     pub fn event_count(&self) -> usize {
         match self {
@@ -2854,10 +2889,7 @@ impl SequenceItem {
     pub fn total_beats(&self) -> f64 {
         match self {
             SequenceItem::Event(e) => crate::validate::duration_to_quarter_beats(&e.duration),
-            SequenceItem::Tuplet(t) => {
-                crate::validate::duration_to_quarter_beats(&t.outer.duration)
-                    * (t.outer.multiple as f64)
-            }
+            SequenceItem::Tuplet(t) => t.actual_scaled_beats(),
             SequenceItem::Grace(_) => 0.0,
         }
     }

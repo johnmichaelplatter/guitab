@@ -232,11 +232,15 @@ impl MnxEditorApp {
 
         for (m_idx, m) in part.measures.iter_mut().enumerate() {
             orig_measure_start_e.push(cur_e);
+            let expected_beats = expected_beats_per_measure.get(m_idx).copied().unwrap_or(4.0);
             let mut measure_touched = false;
 
             for seq in &mut m.sequences {
+                let mut curr_seq_beats = seq.total_beats();
+                let mut remaining_seq_items = seq.content.len();
                 let mut new_content = Vec::with_capacity(seq.content.len());
                 for item in seq.content.drain(..) {
+                    remaining_seq_items = remaining_seq_items.saturating_sub(1);
                     let item_ev_count = item.event_count();
                     if item_ev_count == 0 {
                         continue;
@@ -248,8 +252,18 @@ impl MnxEditorApp {
                         measure_touched = true;
                         match item {
                             crate::mnx::SequenceItem::Event(mut ev) => {
-                                Self::clear_event_to_rest(&mut ev, &mut erased_note_ids);
-                                new_content.push(crate::mnx::SequenceItem::Event(ev));
+                                if min_idx < max_idx
+                                    && !ev.has_any_notes()
+                                    && curr_seq_beats > expected_beats + 1e-4
+                                    && (new_content.len() + remaining_seq_items) >= 1
+                                {
+                                    let ev_beats =
+                                        crate::validate::duration_to_quarter_beats(&ev.duration);
+                                    curr_seq_beats -= ev_beats;
+                                } else {
+                                    Self::clear_event_to_rest(&mut ev, &mut erased_note_ids);
+                                    new_content.push(crate::mnx::SequenceItem::Event(ev));
+                                }
                             }
                             crate::mnx::SequenceItem::Tuplet(mut t) => {
                                 if item_start >= min_idx && item_end <= max_idx {
@@ -263,17 +277,38 @@ impl MnxEditorApp {
                                         outer_beats,
                                     ));
                                 } else {
-                                    for (k, sub_ev) in t.content.iter_mut().enumerate() {
+                                    let expected_inner = t.expected_inner_beats();
+                                    let mut curr_inner = t.actual_inner_beats();
+                                    let mut kept_sub = Vec::with_capacity(t.content.len());
+                                    let mut remaining_count = t.content.len();
+                                    for (k, mut sub_ev) in t.content.into_iter().enumerate() {
                                         let sub_idx = cur_e + k;
                                         if sub_idx >= min_idx && sub_idx <= max_idx {
-                                            if let crate::mnx::SequenceItem::Event(sev) = sub_ev {
+                                            let already_rest = matches!(
+                                                &sub_ev,
+                                                crate::mnx::SequenceItem::Event(sev) if !sev.has_any_notes()
+                                            );
+                                            if already_rest
+                                                && curr_inner > expected_inner + 1e-4
+                                                && (kept_sub.len() + remaining_count) > 1
+                                            {
+                                                curr_inner -= sub_ev.total_beats();
+                                                remaining_count -= 1;
+                                                continue;
+                                            }
+                                            if let crate::mnx::SequenceItem::Event(sev) =
+                                                &mut sub_ev
+                                            {
                                                 Self::clear_event_to_rest(
                                                     sev,
                                                     &mut erased_note_ids,
                                                 );
                                             }
                                         }
+                                        remaining_count -= 1;
+                                        kept_sub.push(sub_ev);
                                     }
+                                    t.content = kept_sub;
                                     new_content.push(crate::mnx::SequenceItem::Tuplet(t));
                                 }
                             }
@@ -335,7 +370,17 @@ impl MnxEditorApp {
                 .iter()
                 .flat_map(|s| s.events())
                 .any(|ev| ev.has_any_notes());
-            if !has_any_notes {
+            let has_overfilled_rhythm = m.sequences.iter().any(|s| {
+                s.total_beats() > expected_beats + 1e-4
+                    || s.content.iter().any(|it| {
+                        matches!(
+                            it,
+                            crate::mnx::SequenceItem::Tuplet(t)
+                                if t.actual_inner_beats() > t.expected_inner_beats() + 1e-4
+                        )
+                    })
+            });
+            if !has_any_notes && !has_overfilled_rhythm {
                 if let Some(seq) = m.sequences.first_mut() {
                     seq.content = crate::yaml_editor::make_rest_items_for_beats(expected_beats);
                 }

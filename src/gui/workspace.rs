@@ -1281,10 +1281,16 @@ impl MnxEditorApp {
                         let icon_size = egui::vec2(24.0, 24.0);
 
                         let current_dur = self.get_selected_event_duration();
-                        let current_base = current_dur
-                            .as_ref()
-                            .map(|d| d.base.to_lowercase())
-                            .unwrap_or_default();
+                        let current_base = if let ActiveDialog::CreateTuplet { base, .. } =
+                            &self.active_dialog
+                        {
+                            base.to_lowercase()
+                        } else {
+                            current_dur
+                                .as_ref()
+                                .map(|d| d.base.to_lowercase())
+                                .unwrap_or_default()
+                        };
                         let is_dotted = current_dur
                             .as_ref()
                             .map(|d| {

@@ -9595,6 +9595,35 @@ parts:
             app.get_selected_event_duration().map(|d| d.base),
             Some(original_base)
         );
+
+        // Verify all 7 tuplet duration options map to distinct SMuFL BravuraText note glyphs
+        let expected_glyphs = [
+            ("whole", "\u{ECA2}"),
+            ("half", "\u{ECA3}"),
+            ("quarter", "\u{ECA5}"),
+            ("eighth", "\u{ECA7}"),
+            ("16th", "\u{ECA9}"),
+            ("32nd", "\u{ECAB}"),
+            ("64th", "\u{ECAD}"),
+        ];
+        for (dur_name, expected_glyph) in expected_glyphs {
+            assert_eq!(
+                MnxEditorApp::duration_base_smufl_glyph(dur_name),
+                expected_glyph,
+                "Unexpected SMuFL glyph for {}",
+                dur_name
+            );
+        }
+
+        // Headless render of CreateTuplet dialog + Left Palette should succeed cleanly
+        let ctx = eframe::egui::Context::default();
+        crate::setup_custom_fonts(&ctx);
+        let mut out = ctx.run_ui(eframe::egui::RawInput::default(), |ui| {
+            let ui_ctx = ui.ctx().clone();
+            app.render_left_notation_palette(ui);
+            app.render_dialogs(&ui_ctx);
+        });
+        out.textures_delta.clear();
     }
 
     #[test]
@@ -9738,6 +9767,221 @@ parts:
             app.active_part_event_count() > before_events,
             "G hotkey should insert a grace note before selected event"
         );
+    }
+
+    #[test]
+    fn test_tuplet_overfill_validation_backspace_and_right_arrow_completion() {
+        let mut app = MnxEditorApp::new_with_optional_example(Some(MnxEditorApp::default_empty_yaml()));
+        app.active_dialog = ActiveDialog::None;
+
+        // 1. Create a 3:2 eighth-note tuplet on event 0 of a fresh project
+        app.mutate_doc(|doc| {
+            if crate::yaml_editor::create_tuplet_in_doc_part(doc, 0, 0, 3, 2, "eighth") {
+                Some(())
+            } else {
+                None
+            }
+        });
+        // Put a note on event 0 so it's a committed note followed by 2 eighth rests
+        app.mutate_doc(|doc| {
+            let pitch = doc.parts[0].get_string_tuning(1)?;
+            let ev = doc.parts[0].measures[0].sequences[0]
+                .events_mut()
+                .into_iter()
+                .next()?;
+            ev.notes.push(crate::mnx::Note {
+                pitch,
+                ext: crate::mnx::NoteExt {
+                    string: Some(1),
+                    fret: Some(0),
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+            ev.rest = None;
+            Some(())
+        });
+        assert_eq!(app.active_part_event_count(), 3);
+        assert!(
+            app.validation_errors.is_empty(),
+            "Valid 3:2 eighth tuplet should have 0 validation errors: {:?}",
+            app.validation_errors
+        );
+        {
+            let doc = app.parsed_mnx.as_ref().unwrap();
+            let beats = doc.parts[0].measures[0].sequences[0].total_beats();
+            assert!((beats - 1.0).abs() < 1e-6, "Expected 1.0 scaled beat, got {}", beats);
+        }
+
+        // 2. On the first note in the tuplet, choose quarter duration
+        app.selected_event_idx = Some(0);
+        app.change_selected_duration_base("quarter");
+
+        // Now tuplet has [quarter (1.0), eighth rest (0.5), eighth rest (0.5)] = 2.0 inner beats > 1.5 expected
+        // Scaled beats = 2.0 * (1.0 / 1.5) = 4/3 = 1.3333... (+1/3 beat = +1/12 of a 4/4 measure)
+        {
+            let doc = app.parsed_mnx.as_ref().unwrap();
+            let beats = doc.parts[0].measures[0].sequences[0].total_beats();
+            assert!(
+                (beats - (4.0 / 3.0)).abs() < 1e-6,
+                "Overfilled tuplet must report actual scaled beats (4/3), got {}",
+                beats
+            );
+        }
+        assert!(
+            app.validation_errors
+                .iter()
+                .any(|e| e.contains("Tuplet") && e.contains("exceeds")),
+            "Expected tuplet overflow validation error, got {:?}",
+            app.validation_errors
+        );
+
+        // 3. Backspace on the excess rest inside the overfilled tuplet removes the rest duration
+        app.selected_event_idx = Some(2);
+        app.is_editing_fret = false;
+        app.handle_single_event_backspace(false);
+        assert_eq!(
+            app.active_part_event_count(),
+            2,
+            "Backspace on excess rest in overfilled tuplet should delete the rest event"
+        );
+        assert!(
+            app.validation_errors.is_empty(),
+            "Removing one eighth rest leaves [quarter, eighth rest] = 1.5 inner beats (valid): {:?}",
+            app.validation_errors
+        );
+
+        // 4. Make tuplet incomplete: change event 1 (eighth rest) to quarter (overfills to 2.0),
+        // then Backspace it so only [quarter (1.0)] remains (< 1.5 expected inner beats).
+        app.selected_event_idx = Some(1);
+        app.change_selected_duration_base("quarter");
+        assert!(!app.validation_errors.is_empty());
+        app.handle_single_event_backspace(false);
+        assert_eq!(app.active_part_event_count(), 1);
+        assert!(
+            app.validation_errors
+                .iter()
+                .any(|e| e.contains("Tuplet") && e.contains("incomplete")),
+            "Incomplete tuplet ([quarter] in 3:2 eighth) must report validation error: {:?}",
+            app.validation_errors
+        );
+
+        // 5. Pressing Right Arrow on the final event of the incomplete tuplet creates a fitting blank note
+        // INSIDE the tuplet to complete it (0.5 remaining inner beats -> eighth note).
+        app.selected_event_idx = Some(0);
+        let total = app.active_part_event_count();
+        let next_idx = app.handle_tuplet_right_arrow(0, total);
+        assert_eq!(next_idx, Some(1));
+        assert_eq!(app.active_part_event_count(), 2);
+        {
+            let doc = app.parsed_mnx.as_ref().unwrap();
+            let info = doc
+                .find_event_tuplet_info(1)
+                .expect("Newly created completion note must be inside the tuplet");
+            assert_eq!(info.event_range, 0..2);
+            let ev1 = doc.parts[0].nth_event(1).unwrap();
+            assert_eq!(ev1.duration.base, "eighth");
+            assert!(ev1.is_blank());
+        }
+        assert!(
+            app.validation_errors.is_empty(),
+            "Completed tuplet ([quarter, blank eighth] = 1.5 inner beats) should be rhythmically valid: {:?}",
+            app.validation_errors
+        );
+    }
+
+    #[test]
+    fn test_overloaded_bar_backspace_removes_excess_rests_and_notes() {
+        let mut app = MnxEditorApp::new_with_optional_example(Some(MnxEditorApp::default_empty_yaml()));
+        app.active_dialog = ActiveDialog::None;
+
+        // Build an overloaded 4/4 measure: [half note (2.0), half note (2.0), eighth rest (0.5), quarter note (1.0)] = 5.5 beats
+        app.mutate_doc(|doc| {
+            let pitch = doc.parts[0].get_string_tuning(1)?;
+            let mk_note = |base: &str| {
+                crate::mnx::SequenceItem::Event(crate::mnx::Event {
+                    duration: crate::mnx::Duration {
+                        base: base.to_string(),
+                        dots: None,
+                        multiple: None,
+                    },
+                    notes: vec![crate::mnx::Note {
+                        pitch: pitch.clone(),
+                        ext: crate::mnx::NoteExt {
+                            string: Some(1),
+                            fret: Some(0),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                })
+            };
+            let mk_rest = |base: &str| {
+                crate::mnx::SequenceItem::Event(crate::mnx::Event {
+                    duration: crate::mnx::Duration {
+                        base: base.to_string(),
+                        dots: None,
+                        multiple: None,
+                    },
+                    rest: Some(crate::mnx::Rest::default()),
+                    ..Default::default()
+                })
+            };
+            doc.parts[0].measures[0].sequences[0].content = vec![
+                mk_note("half"),
+                mk_note("half"),
+                mk_rest("eighth"),
+                mk_note("quarter"),
+            ];
+            Some(())
+        });
+
+        assert_eq!(app.active_part_event_count(), 4);
+        assert!(
+            app.validation_errors
+                .iter()
+                .any(|e| e.contains("Measure duration") && e.contains("exceeds")),
+            "5.5-beat 4/4 measure should report measure overflow: {:?}",
+            app.validation_errors
+        );
+
+        // 1. Backspace on offending trailing quarter NOTE (event 3):
+        // First Backspace turns it into a quarter REST and keeps cursor on event 3 (still overloaded: 5.5 > 4.0)
+        app.selected_event_idx = Some(3);
+        app.is_editing_fret = false;
+        app.handle_single_event_backspace(false);
+        assert_eq!(app.active_part_event_count(), 4);
+        assert_eq!(
+            app.selected_event_idx,
+            Some(3),
+            "Cursor should stay on newly-created excess rest while measure is still overloaded"
+        );
+        assert!(app.parsed_mnx.as_ref().unwrap().parts[0].nth_event(3).unwrap().rest.is_some());
+
+        // 2. Second Backspace removes that excess quarter rest (5.5 -> 4.5 beats), stepping cursor to event 2
+        app.handle_single_event_backspace(false);
+        assert_eq!(app.active_part_event_count(), 3);
+        assert_eq!(app.selected_event_idx, Some(2));
+        assert!(!app.validation_errors.is_empty(), "Still 4.5 > 4.0 beats");
+
+        // 3. Third Backspace on event 2 (eighth rest) removes the remaining excess rest (4.5 -> 4.0 beats)!
+        app.handle_single_event_backspace(false);
+        assert_eq!(app.active_part_event_count(), 2);
+        assert_eq!(app.selected_event_idx, Some(1));
+        assert!(
+            app.validation_errors.is_empty(),
+            "Measure should now be exactly 4.0 beats with 0 validation errors: {:?}",
+            app.validation_errors
+        );
+
+        // 4. Fourth Backspace on event 1 (half note in a non-overfilled 4.0-beat bar) clears note -> rest
+        // without removing the duration!
+        app.handle_single_event_backspace(false);
+        assert_eq!(app.active_part_event_count(), 2);
+        let doc = app.parsed_mnx.as_ref().unwrap();
+        assert!((doc.parts[0].measures[0].sequences[0].total_beats() - 4.0).abs() < 1e-6);
+        assert!(doc.parts[0].nth_event(1).unwrap().rest.is_some());
     }
 }
 

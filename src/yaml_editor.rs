@@ -1160,6 +1160,209 @@ pub fn insert_blank_note_with_duration_after_tuplet_in_doc_part(
     Some(tuplet_end)
 }
 
+/// Appends a new blank note with duration `dur` inside the tuplet containing `event_idx`,
+/// returning the flattened event index of the newly appended event.
+pub fn append_blank_note_to_tuplet_in_doc_part(
+    doc: &mut crate::mnx::MnxDocument,
+    part_idx: usize,
+    event_idx: usize,
+    dur: &crate::mnx::Duration,
+) -> Option<usize> {
+    let info = doc.find_event_tuplet_info_for_part(part_idx, event_idx)?;
+    let new_flat_idx = info.event_range.end;
+    let paths = doc.get_flattened_event_paths_for_part(part_idx);
+    let crate::mnx::AstPath::InTuplet(m_idx, s_idx, i_idx, _) = *paths.get(event_idx)? else {
+        return None;
+    };
+
+    let item = doc
+        .parts
+        .get_mut(part_idx)?
+        .measures
+        .get_mut(m_idx)?
+        .sequences
+        .get_mut(s_idx)?
+        .content
+        .get_mut(i_idx)?;
+    if let crate::mnx::SequenceItem::Tuplet(t) = item {
+        t.content
+            .push(crate::mnx::SequenceItem::Event(new_blank_event(
+                dur.clone(),
+            )));
+        Some(new_flat_idx)
+    } else {
+        None
+    }
+}
+
+/// If `event_idx` is an uncommitted trailing blank event at the end of a multi-event tuplet,
+/// removes it from the tuplet and returns `true`.
+pub fn remove_trailing_blank_in_tuplet_in_doc_part(
+    doc: &mut crate::mnx::MnxDocument,
+    part_idx: usize,
+    event_idx: usize,
+) -> bool {
+    let paths = doc.get_flattened_event_paths_for_part(part_idx);
+    let Some(&crate::mnx::AstPath::InTuplet(m_idx, s_idx, i_idx, t_idx)) = paths.get(event_idx)
+    else {
+        return false;
+    };
+    let Some(crate::mnx::SequenceItem::Tuplet(t)) = doc
+        .parts
+        .get_mut(part_idx)
+        .and_then(|p| p.measures.get_mut(m_idx))
+        .and_then(|m| m.sequences.get_mut(s_idx))
+        .and_then(|s| s.content.get_mut(i_idx))
+    else {
+        return false;
+    };
+    if t.content.len() > 1 && t_idx + 1 == t.content.len() {
+        let is_blank = matches!(
+            t.content.get(t_idx),
+            Some(crate::mnx::SequenceItem::Event(ev)) if ev.is_blank()
+        );
+        if is_blank {
+            t.content.pop();
+            return true;
+        }
+    }
+    false
+}
+
+/// Returns `true` when `event_idx` belongs to an overfilled tuplet (`actual_inner > expected_inner`)
+/// or an overfilled measure (`seq.total_beats() > expected_measure_beats`).
+pub fn is_event_in_overfilled_container(
+    doc: &crate::mnx::MnxDocument,
+    part_idx: usize,
+    event_idx: usize,
+) -> bool {
+    let paths = doc.get_flattened_event_paths_for_part(part_idx);
+    let Some(&path) = paths.get(event_idx) else {
+        return false;
+    };
+    match path {
+        crate::mnx::AstPath::InTuplet(m_idx, s_idx, i_idx, _) => {
+            let expected_measure_beats =
+                crate::validate::get_time_signature_for_measure(doc, m_idx).expected_quarter_beats();
+            let Some(seq) = doc
+                .parts
+                .get(part_idx)
+                .and_then(|p| p.measures.get(m_idx))
+                .and_then(|m| m.sequences.get(s_idx))
+            else {
+                return false;
+            };
+            let tuplet_overfilled = matches!(
+                seq.content.get(i_idx),
+                Some(crate::mnx::SequenceItem::Tuplet(t))
+                    if t.actual_inner_beats() > t.expected_inner_beats() + 1e-4
+            );
+            tuplet_overfilled || seq.total_beats() > expected_measure_beats + 1e-4
+        }
+        crate::mnx::AstPath::TopLevel(m_idx, s_idx, _) => {
+            let expected_measure_beats =
+                crate::validate::get_time_signature_for_measure(doc, m_idx).expected_quarter_beats();
+            doc.parts
+                .get(part_idx)
+                .and_then(|p| p.measures.get(m_idx))
+                .and_then(|m| m.sequences.get(s_idx))
+                .is_some_and(|seq| seq.total_beats() > expected_measure_beats + 1e-4)
+        }
+        crate::mnx::AstPath::InGrace(..) => false,
+    }
+}
+
+/// If `event_idx` is a rest (or blank) inside an overfilled tuplet or an overfilled measure,
+/// removes that excess rest duration (or shrinks a single oversized rest to capacity) and returns
+/// `Some(cursor_ref_idx)` (where Backspace should step to `cursor_ref_idx.saturating_sub(1)`).
+pub fn remove_excess_rest_event_in_doc_part(
+    doc: &mut crate::mnx::MnxDocument,
+    part_idx: usize,
+    event_idx: usize,
+) -> Option<usize> {
+    let paths = doc.get_flattened_event_paths_for_part(part_idx);
+    let path = *paths.get(event_idx)?;
+
+    match path {
+        crate::mnx::AstPath::InTuplet(m_idx, s_idx, i_idx, t_idx) => {
+            let expected_measure_beats =
+                crate::validate::get_time_signature_for_measure(doc, m_idx).expected_quarter_beats();
+            let seq = doc
+                .parts
+                .get_mut(part_idx)?
+                .measures
+                .get_mut(m_idx)?
+                .sequences
+                .get_mut(s_idx)?;
+            let measure_overfilled = seq.total_beats() > expected_measure_beats + 1e-4;
+            let crate::mnx::SequenceItem::Tuplet(t) = seq.content.get_mut(i_idx)? else {
+                return None;
+            };
+            let expected_inner = t.expected_inner_beats();
+            let actual_inner = t.actual_inner_beats();
+            if actual_inner <= expected_inner + 1e-4 && !measure_overfilled {
+                return None;
+            }
+            let is_rest_or_blank = matches!(
+                t.content.get(t_idx),
+                Some(crate::mnx::SequenceItem::Event(ev)) if !ev.has_any_notes()
+            );
+            if !is_rest_or_blank {
+                return None;
+            }
+            if t.content.len() > 1 {
+                t.content.remove(t_idx);
+                Some(event_idx)
+            } else if actual_inner > expected_inner + 1e-4 {
+                let fit_dur = crate::validate::fitting_duration_for_remaining_beats(
+                    &t.inner.duration,
+                    expected_inner,
+                )?;
+                if let Some(crate::mnx::SequenceItem::Event(ev)) = t.content.get_mut(0) {
+                    ev.duration = fit_dur;
+                    ev.rest = Some(crate::mnx::Rest {});
+                }
+                Some(event_idx + 1)
+            } else if seq.content.len() > 1 {
+                // Single-rest tuplet inside an overfilled measure: drop the excess tuplet rest
+                seq.content.remove(i_idx);
+                Some(event_idx)
+            } else {
+                None
+            }
+        }
+        crate::mnx::AstPath::TopLevel(m_idx, s_idx, i_idx) => {
+            let expected_measure_beats =
+                crate::validate::get_time_signature_for_measure(doc, m_idx).expected_quarter_beats();
+            let seq = doc
+                .parts
+                .get_mut(part_idx)?
+                .measures
+                .get_mut(m_idx)?
+                .sequences
+                .get_mut(s_idx)?;
+            if seq.total_beats() <= expected_measure_beats + 1e-4 {
+                return None;
+            }
+            let is_rest_or_blank = matches!(
+                seq.content.get(i_idx),
+                Some(crate::mnx::SequenceItem::Event(ev)) if !ev.has_any_notes()
+            );
+            if !is_rest_or_blank {
+                return None;
+            }
+            if seq.content.len() > 1 {
+                seq.content.remove(i_idx);
+                Some(event_idx)
+            } else {
+                seq.content = make_rest_items_for_beats(expected_measure_beats);
+                Some(event_idx + 1)
+            }
+        }
+        crate::mnx::AstPath::InGrace(..) => None,
+    }
+}
+
 #[cfg(test)]
 pub fn insert_blank_note_after_tuplet(
     yaml: &str,

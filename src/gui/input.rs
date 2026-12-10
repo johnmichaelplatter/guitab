@@ -186,22 +186,56 @@ impl MnxEditorApp {
         _total_events: usize,
     ) -> Option<usize> {
         let p_idx = self.selected_part_idx;
+        let (range_end, final_note_base, incomplete_fit_dur) = {
+            let doc = self.parsed_mnx.as_ref()?;
+            let info = doc.find_event_tuplet_info_for_part(p_idx, e_idx)?;
+
+            // Must be the final event of the tuplet
+            if e_idx != info.event_range.end - 1 {
+                return None;
+            }
+
+            // Must fill the final rhythmic duration (has notes or is a rest)
+            let part = doc.parts.get(p_idx)?;
+            let cur_ev = part.nth_event(e_idx)?;
+            if cur_ev.is_blank() {
+                return Some(e_idx);
+            }
+
+            let expected_inner = info.tuplet.expected_inner_beats();
+            let actual_inner = info.tuplet.actual_inner_beats();
+            let remaining_inner = expected_inner - actual_inner;
+            let fit = if remaining_inner > 1e-4 {
+                let desired_dur = cur_ev.duration.clone();
+                let inner_base_dur = info.tuplet.inner.duration.clone();
+                crate::validate::fitting_duration_for_remaining_beats(&desired_dur, remaining_inner)
+                    .or_else(|| {
+                        crate::validate::fitting_duration_for_remaining_beats(
+                            &inner_base_dur,
+                            remaining_inner,
+                        )
+                    })
+            } else {
+                None
+            };
+
+            (info.event_range.end, cur_ev.duration.base.clone(), fit)
+        };
+
+        // If the tuplet itself is incomplete, append a fitting blank note INSIDE the tuplet
+        // to complete its inner duration (mirroring measure bar-completion behavior).
+        if let Some(fit_dur) = incomplete_fit_dur {
+            if let Some(new_idx) = self.mutate_doc(|doc| {
+                crate::yaml_editor::append_blank_note_to_tuplet_in_doc_part(
+                    doc, p_idx, e_idx, &fit_dur,
+                )
+            }) {
+                return Some(new_idx);
+            }
+        }
+
         let doc = self.parsed_mnx.as_ref()?;
-        let info = doc.find_event_tuplet_info_for_part(p_idx, e_idx)?;
-
-        // Must be the final event of the tuplet
-        if e_idx != info.event_range.end - 1 {
-            return None;
-        }
-
-        // Must fill the final rhythmic duration (has notes or is a rest)
         let part = doc.parts.get(p_idx)?;
-        let cur_ev = part.nth_event(e_idx)?;
-        if cur_ev.is_blank() {
-            return None;
-        }
-
-        let final_note_base = cur_ev.duration.base.clone();
 
         // Check if there is already an event after this tuplet in the same measure
         let mut cur_e = 0;
@@ -210,9 +244,9 @@ impl MnxEditorApp {
         for (m_i, measure) in part.measures.iter().enumerate() {
             if let Some(seq) = measure.sequences.first() {
                 let count = seq.event_count();
-                if info.event_range.end <= cur_e + count {
+                if range_end <= cur_e + count {
                     measure_idx = m_i;
-                    tuplet_is_last_in_measure = info.event_range.end == cur_e + count;
+                    tuplet_is_last_in_measure = range_end == cur_e + count;
                     break;
                 }
                 cur_e += count;
@@ -221,7 +255,7 @@ impl MnxEditorApp {
 
         if !tuplet_is_last_in_measure {
             // There is already an event in this measure after the tuplet, move to it
-            return Some(info.event_range.end);
+            return Some(range_end);
         }
 
         // Tuplet is the last item in this measure.
@@ -272,7 +306,7 @@ impl MnxEditorApp {
             // Measure is full, but next measure exists: if the next measure holds a default rest,
             // convert it to a blank note with the current note's duration before moving to it.
             let next_m_idx = measure_idx + 1;
-            let next_event_idx = info.event_range.end;
+            let next_event_idx = range_end;
             self.mutate_doc(|doc| {
                 if crate::yaml_editor::replace_default_rest_with_blank_note_in_doc_part(
                     doc, p_idx, next_m_idx, &dur,
@@ -404,6 +438,28 @@ impl MnxEditorApp {
                         }
                         return;
                     }
+                } else if info.is_blank
+                    && self
+                        .mutate_doc(|doc| {
+                            if crate::yaml_editor::remove_trailing_blank_in_tuplet_in_doc_part(
+                                doc, p_idx, e_idx,
+                            ) {
+                                Some(())
+                            } else {
+                                None
+                            }
+                        })
+                        .is_some()
+                {
+                    let prev_idx = e_idx.saturating_sub(1);
+                    self.selected_event_idx = Some(prev_idx);
+                    self.editing_string = cur_str;
+                    self.editing_fret_buf.clear();
+                    self.is_editing_fret = true;
+                    if let Some(s) = cur_str {
+                        self.select_note_on_string(prev_idx, s);
+                    }
+                    return;
                 }
             }
 
@@ -883,6 +939,16 @@ impl MnxEditorApp {
                     {
                         self.editing_fret_buf.clear();
                         self.selected_note_idx_in_event = None;
+                    } else if let Some(removed_at) = self.mutate_doc_and_clean_ties(|doc| {
+                        crate::yaml_editor::remove_excess_rest_event_in_doc_part(doc, p_idx, e_idx)
+                    }) {
+                        let new_total = self.active_part_event_count();
+                        if new_total > 0 {
+                            let next_idx = removed_at.min(new_total - 1);
+                            self.selected_event_idx = Some(next_idx);
+                            self.select_note_on_string(next_idx, cur_str);
+                        }
+                        self.editing_fret_buf.clear();
                     }
                 }
             } else {
@@ -1261,6 +1327,30 @@ impl MnxEditorApp {
                                 self.editing_string = None;
                                 self.preview_selected_sound();
                             }
+                        } else if end_info.as_ref().is_some_and(|i| i.is_blank)
+                            && cur_e_idx.is_some_and(|e_i| {
+                                self.mutate_doc(|doc| {
+                                    if crate::yaml_editor::remove_trailing_blank_in_tuplet_in_doc_part(
+                                        doc, p_idx, e_i,
+                                    ) {
+                                        Some(())
+                                    } else {
+                                        None
+                                    }
+                                })
+                                .is_some()
+                            })
+                        {
+                            let e_i = cur_e_idx.unwrap();
+                            let new_total = self.active_part_event_count();
+                            self.selected_event_idx = if new_total > 0 {
+                                Some(e_i.saturating_sub(1).min(new_total - 1))
+                            } else {
+                                None
+                            };
+                            self.selected_note_idx_in_event = None;
+                            self.editing_string = None;
+                            self.preview_selected_sound();
                         } else {
                             self.selected_event_idx = match self.selected_event_idx {
                                 Some(idx) => Some(idx.saturating_sub(1)),
@@ -1273,8 +1363,11 @@ impl MnxEditorApp {
                     }
                     if right_pressed {
                         let cur_e_idx = self.selected_event_idx;
-                        let tuplet_next = cur_e_idx
-                            .and_then(|e_i| self.handle_tuplet_right_arrow(e_i, total_events));
+                        let tuplet_next = if !shift_down {
+                            cur_e_idx.and_then(|e_i| self.handle_tuplet_right_arrow(e_i, total_events))
+                        } else {
+                            None
+                        };
 
                         if let Some(next_idx) = tuplet_next {
                             self.selected_event_idx = Some(next_idx);
@@ -1606,26 +1699,34 @@ impl MnxEditorApp {
             }
         }
 
-        // 2. Trailing uncommitted blank event at end of measure
+        // 2. Trailing uncommitted blank event at end of measure (or end of a tuplet)
         let end_info = self.find_event_measure_end_info(e_idx);
         let is_trailing_blank = end_info
             .as_ref()
             .is_some_and(|i| i.is_last_in_measure && i.is_blank);
-        if is_trailing_blank {
-            let m_idx = end_info.unwrap().measure_idx;
+        let is_tuplet_trailing_blank = !is_trailing_blank
+            && end_info.as_ref().is_some_and(|i| i.is_blank)
+            && self
+                .parsed_mnx
+                .as_ref()
+                .and_then(|d| d.find_event_tuplet_info_for_part(p_idx, e_idx))
+                .is_some_and(|ti| e_idx + 1 == ti.event_range.end && ti.tuplet.content.len() > 1);
+        if is_trailing_blank || is_tuplet_trailing_blank {
+            let m_idx = end_info.map(|i| i.measure_idx).unwrap_or(0);
             let cur_str = self.editing_string;
-            if self
-                .mutate_doc(|doc| {
-                    if crate::yaml_editor::remove_blank_event_at_end_of_measure_in_doc_part(
+            let removed = self.mutate_doc(|doc| {
+                let ok = if is_trailing_blank {
+                    crate::yaml_editor::remove_blank_event_at_end_of_measure_in_doc_part(
                         doc, p_idx, m_idx,
-                    ) {
-                        Some(())
-                    } else {
-                        None
-                    }
-                })
-                .is_some()
-            {
+                    )
+                } else {
+                    crate::yaml_editor::remove_trailing_blank_in_tuplet_in_doc_part(
+                        doc, p_idx, e_idx,
+                    )
+                };
+                if ok { Some(()) } else { None }
+            });
+            if removed.is_some() {
                 let new_total = self.active_part_event_count();
                 if new_total > 0 {
                     let prior_idx = e_idx.saturating_sub(1).min(new_total - 1);
@@ -1685,9 +1786,43 @@ impl MnxEditorApp {
             }
         }
 
-        // 4. Word-editor style event erase: erase current event to rest, populate full-measure
-        // rests once a measure has zero notes left, and step cursor backward by 1 event.
+        // 3.5. Excess rest (or blank) inside an overfilled tuplet or overfilled measure:
+        // remove the rest duration itself rather than leaving an undeletable excess rest.
         let cur_str = self.editing_string;
+        if let Some(removed_at) = self.mutate_doc_and_clean_ties(|doc| {
+            crate::yaml_editor::remove_excess_rest_event_in_doc_part(doc, p_idx, e_idx)
+        }) {
+            let new_total = self.active_part_event_count();
+            if new_total == 0 {
+                self.selected_event_idx = None;
+                self.is_editing_fret = false;
+                return;
+            }
+            let next_idx = removed_at.saturating_sub(1).min(new_total - 1);
+            self.selection_anchor = None;
+            self.selection_anchor_part = None;
+            self.selected_event_idx = Some(next_idx);
+            self.selected_note_idx_in_event = None;
+            self.editing_fret_buf.clear();
+            if keep_edit_mode {
+                let s = cur_str
+                    .or_else(|| self.find_primary_string_for_event(next_idx))
+                    .unwrap_or(1);
+                self.editing_string = Some(s);
+                self.select_note_on_string(next_idx, s);
+                self.is_editing_fret = true;
+            } else {
+                self.editing_string = None;
+                self.is_editing_fret = false;
+            }
+            self.needs_scroll = true;
+            return;
+        }
+
+        // 4. Word-editor style event erase: erase current event to rest, populate full-measure
+        // rests once a measure has zero notes left, and step cursor backward by 1 event
+        // (or stay on the newly-created rest if its tuplet/measure is still overfilled so
+        // repeated Backspace immediately removes the excess rest duration).
         let post_idx_opt = self.mutate_doc_and_clean_ties(|doc| {
             Self::erase_part_events_to_rests(doc, p_idx, e_idx, e_idx).map(|(_, post_idx)| post_idx)
         });
@@ -1699,7 +1834,14 @@ impl MnxEditorApp {
             return;
         }
         let anchor_after = post_idx_opt.unwrap_or(e_idx).min(new_total - 1);
-        let next_idx = anchor_after.saturating_sub(1).min(new_total - 1);
+        let still_overfilled = self.parsed_mnx.as_ref().is_some_and(|doc| {
+            crate::yaml_editor::is_event_in_overfilled_container(doc, p_idx, anchor_after)
+        });
+        let next_idx = if still_overfilled {
+            anchor_after
+        } else {
+            anchor_after.saturating_sub(1).min(new_total - 1)
+        };
 
         self.selection_anchor = None;
         self.selection_anchor_part = None;
@@ -1784,6 +1926,19 @@ impl MnxEditorApp {
                     }
                 }
             }
+        }
+
+        if let Some(removed_at) = self.mutate_doc_and_clean_ties(|doc| {
+            crate::yaml_editor::remove_excess_rest_event_in_doc_part(doc, p_idx, e_idx)
+        }) {
+            let new_total = self.active_part_event_count();
+            if new_total > 0 {
+                self.selected_event_idx = Some(removed_at.min(new_total - 1));
+            } else {
+                self.selected_event_idx = None;
+            }
+            self.selected_note_idx_in_event = None;
+            return;
         }
 
         let post_idx_opt = self.mutate_doc_and_clean_ties(|doc| {
