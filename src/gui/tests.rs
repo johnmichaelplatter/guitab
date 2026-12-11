@@ -7301,7 +7301,7 @@ parts:
         let p1 = app2.get_part_synth_preset(1);
         assert_eq!(p1.name, "Heavy Lead");
         assert!((p1.string_params.t60_decay_sec - 6.25).abs() < 1e-4);
-        assert!((p1.body_params.pre_drive - 3.8).abs() < 1e-4, "Factory Heavy Lead pre_drive preserved");
+        assert!((p1.body_params.pre_drive - 5.0).abs() < 1e-4, "Factory Heavy Lead pre_drive preserved");
 
         let p2 = app2.get_part_synth_preset(2);
         assert_eq!(p2.name, "FM DX Electric Piano");

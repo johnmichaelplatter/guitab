@@ -2183,26 +2183,86 @@ impl SynthPreset {
             engine: PitchedEngine::PhysicalString,
             is_percussion: false,
             string_params: StringSynthParams {
-                pluck_pos: 0.18,
-                pick_hardness: 8_500.0,
-                noise_mix: 0.65,
-                t60_decay_sec: 4.2,
-                brightness_s: 0.15,
-                inharmonicity_dispersion: 0.15,
+                pluck_pos: 0.30,
+                pick_hardness: 11_000.0,
+                noise_mix: 1.0,
+                t60_decay_sec: 10.0,
+                brightness_s: 0.90,
+                inharmonicity_dispersion: 0.13,
                 palm_mute_damping: 0.22,
                 harmonic_damping_ms: 30.0,
-                polarization_detune_cents: 0.75,
-                polarization_coupling: 0.013,
-                tension_mod_amount: 0.30,
-                fret_buzz_sizzle: 0.22,
-                sympathetic_coupling: 0.0030,
+                polarization_detune_cents: 0.532,
+                polarization_coupling: 0.00912,
+                tension_mod_amount: 0.26,
+                fret_buzz_sizzle: 0.88,
+                sympathetic_coupling: 0.01000,
             },
             body_params: BodyResonatorParams {
                 profile_base: InstrumentProfile::AcousticGuitar,
-                body_wet_mix: 0.35,
+                body_wet_mix: 0.75,
                 pre_drive: 1.0,
                 post_gain_db: 0.0,
-                modal_knock_air: 0.72,
+                modal_knock_air: 1.0,
+                bands: [
+                    BiquadBandParams {
+                        freq_hz: 98.0,
+                        q: 6.0,
+                        gain_db: 3.5,
+                        enabled: true,
+                    },
+                    BiquadBandParams {
+                        freq_hz: 205.0,
+                        q: 5.2,
+                        gain_db: 5.2,
+                        enabled: true,
+                    },
+                    BiquadBandParams {
+                        freq_hz: 410.0,
+                        q: 4.5,
+                        gain_db: 1.8,
+                        enabled: false,
+                    },
+                    BiquadBandParams {
+                        freq_hz: 5200.0,
+                        q: 0.85,
+                        gain_db: -4.0,
+                        enabled: false,
+                    },
+                ],
+            },
+            drum_params: DrumKitParams::default(),
+            fm_params: FmVoiceParams::default(),
+        }
+    }
+
+    /// Factory preset: Warm, expressive nylon-string classical guitar.
+    pub fn nylon_classical_guitar() -> Self {
+        Self {
+            name: "Nylon Classical Guitar".to_string(),
+            author: "guitab".to_string(),
+            engine: PitchedEngine::PhysicalString,
+            is_percussion: false,
+            string_params: StringSynthParams {
+                pluck_pos: 0.17,
+                pick_hardness: 3_500.0,
+                noise_mix: 0.68,
+                t60_decay_sec: 10.0,
+                brightness_s: 0.11,
+                inharmonicity_dispersion: 0.15,
+                palm_mute_damping: 0.22,
+                harmonic_damping_ms: 10.0,
+                polarization_detune_cents: 0.84,
+                polarization_coupling: 0.01440,
+                tension_mod_amount: 0.33,
+                fret_buzz_sizzle: 0.38,
+                sympathetic_coupling: 0.00940,
+            },
+            body_params: BodyResonatorParams {
+                profile_base: InstrumentProfile::HarpOrLute,
+                body_wet_mix: 1.0,
+                pre_drive: 1.0,
+                post_gain_db: 2.8,
+                modal_knock_air: 1.0,
                 bands: [
                     BiquadBandParams {
                         freq_hz: 98.0,
@@ -2220,7 +2280,7 @@ impl SynthPreset {
                         freq_hz: 410.0,
                         q: 4.5,
                         gain_db: 1.8,
-                        enabled: true,
+                        enabled: false,
                     },
                     BiquadBandParams {
                         freq_hz: 5200.0,
@@ -2243,26 +2303,26 @@ impl SynthPreset {
             engine: PitchedEngine::PhysicalString,
             is_percussion: false,
             string_params: StringSynthParams {
-                pluck_pos: 0.14,
-                pick_hardness: 11_000.0,
-                noise_mix: 0.50,
-                t60_decay_sec: 5.0,
-                brightness_s: 0.09,
+                pluck_pos: 0.205,
+                pick_hardness: 13_000.0,
+                noise_mix: 0.72,
+                t60_decay_sec: 7.5,
+                brightness_s: 0.61,
                 inharmonicity_dispersion: 0.10,
                 palm_mute_damping: 0.25,
-                harmonic_damping_ms: 25.0,
-                polarization_detune_cents: 0.60,
-                polarization_coupling: 0.010,
+                harmonic_damping_ms: 10.0,
+                polarization_detune_cents: 0.224,
+                polarization_coupling: 0.00384,
                 tension_mod_amount: 0.25,
-                fret_buzz_sizzle: 0.18,
-                sympathetic_coupling: 0.0020,
+                fret_buzz_sizzle: 0.56,
+                sympathetic_coupling: 0.00290,
             },
             body_params: BodyResonatorParams {
                 profile_base: InstrumentProfile::ElectricClean,
                 body_wet_mix: 1.0,
-                pre_drive: 1.35,
-                post_gain_db: -1.0,
-                modal_knock_air: 0.38,
+                pre_drive: 2.1,
+                post_gain_db: -5.5,
+                modal_knock_air: 0.46,
                 bands: [
                     BiquadBandParams {
                         freq_hz: 85.0,
@@ -2303,26 +2363,26 @@ impl SynthPreset {
             engine: PitchedEngine::PhysicalString,
             is_percussion: false,
             string_params: StringSynthParams {
-                pluck_pos: 0.12,
-                pick_hardness: 12_500.0,
-                noise_mix: 0.45,
-                t60_decay_sec: 6.5,
-                brightness_s: 0.08,
+                pluck_pos: 0.245,
+                pick_hardness: 6_500.0,
+                noise_mix: 0.90,
+                t60_decay_sec: 8.0,
+                brightness_s: 0.95,
                 inharmonicity_dispersion: 0.08,
                 palm_mute_damping: 0.32,
                 harmonic_damping_ms: 20.0,
-                polarization_detune_cents: 0.50,
-                polarization_coupling: 0.009,
-                tension_mod_amount: 0.35,
-                fret_buzz_sizzle: 0.15,
-                sympathetic_coupling: 0.0018,
+                polarization_detune_cents: 0.294,
+                polarization_coupling: 0.00504,
+                tension_mod_amount: 0.11,
+                fret_buzz_sizzle: 0.0,
+                sympathetic_coupling: 0.00560,
             },
             body_params: BodyResonatorParams {
                 profile_base: InstrumentProfile::ElectricOverdrive,
                 body_wet_mix: 1.0,
-                pre_drive: 3.8,
-                post_gain_db: -2.5,
-                modal_knock_air: 0.42,
+                pre_drive: 5.0,
+                post_gain_db: -18.0,
+                modal_knock_air: 0.62,
                 bands: [
                     BiquadBandParams {
                         freq_hz: 85.0,
@@ -2337,15 +2397,15 @@ impl SynthPreset {
                         enabled: true,
                     },
                     BiquadBandParams {
-                        freq_hz: 2850.0,
+                        freq_hz: 2040.0,
                         q: 2.2,
-                        gain_db: 5.5,
+                        gain_db: 4.7,
                         enabled: true,
                     },
                     BiquadBandParams {
                         freq_hz: 5000.0,
                         q: 0.90,
-                        gain_db: -12.0,
+                        gain_db: -17.5,
                         enabled: true,
                     },
                 ],
@@ -2363,26 +2423,26 @@ impl SynthPreset {
             engine: PitchedEngine::PhysicalString,
             is_percussion: false,
             string_params: StringSynthParams {
-                pluck_pos: 0.28,
-                pick_hardness: 4_200.0,
-                noise_mix: 0.40,
-                t60_decay_sec: 5.5,
-                brightness_s: 0.28,
-                inharmonicity_dispersion: 0.35,
-                palm_mute_damping: 0.18,
-                harmonic_damping_ms: 35.0,
-                polarization_detune_cents: 0.85,
-                polarization_coupling: 0.015,
-                tension_mod_amount: 0.45,
-                fret_buzz_sizzle: 0.30,
-                sympathetic_coupling: 0.0025,
+                pluck_pos: 0.19,
+                pick_hardness: 2_600.0,
+                noise_mix: 0.67,
+                t60_decay_sec: 4.5,
+                brightness_s: 0.85,
+                inharmonicity_dispersion: 0.45,
+                palm_mute_damping: 0.155,
+                harmonic_damping_ms: 60.0,
+                polarization_detune_cents: 1.33,
+                polarization_coupling: 0.02280,
+                tension_mod_amount: 0.50,
+                fret_buzz_sizzle: 0.75,
+                sympathetic_coupling: 0.00800,
             },
             body_params: BodyResonatorParams {
                 profile_base: InstrumentProfile::FingeredBass,
-                body_wet_mix: 0.90,
-                pre_drive: 1.2,
-                post_gain_db: 1.5,
-                modal_knock_air: 0.68,
+                body_wet_mix: 1.0,
+                pre_drive: 1.25,
+                post_gain_db: 3.5,
+                modal_knock_air: 1.0,
                 bands: [
                     BiquadBandParams {
                         freq_hz: 38.0,
@@ -2406,7 +2466,67 @@ impl SynthPreset {
                         freq_hz: 3200.0,
                         q: 0.75,
                         gain_db: -8.0,
+                        enabled: false,
+                    },
+                ],
+            },
+            drum_params: DrumKitParams::default(),
+            fm_params: FmVoiceParams::default(),
+        }
+    }
+
+    /// Factory preset: Punchy, driven picked electric bass guitar.
+    pub fn electric_bass() -> Self {
+        Self {
+            name: "Electric Bass".to_string(),
+            author: "guitab".to_string(),
+            engine: PitchedEngine::PhysicalString,
+            is_percussion: false,
+            string_params: StringSynthParams {
+                pluck_pos: 0.175,
+                pick_hardness: 13_000.0,
+                noise_mix: 0.83,
+                t60_decay_sec: 8.0,
+                brightness_s: 0.78,
+                inharmonicity_dispersion: 0.10,
+                palm_mute_damping: 0.12,
+                harmonic_damping_ms: 60.0,
+                polarization_detune_cents: 0.98,
+                polarization_coupling: 0.01680,
+                tension_mod_amount: 0.0,
+                fret_buzz_sizzle: 0.75,
+                sympathetic_coupling: 0.00270,
+            },
+            body_params: BodyResonatorParams {
+                profile_base: InstrumentProfile::PickedBass,
+                body_wet_mix: 0.95,
+                pre_drive: 5.0,
+                post_gain_db: 0.0,
+                modal_knock_air: 1.0,
+                bands: [
+                    BiquadBandParams {
+                        freq_hz: 38.0,
+                        q: 0.707,
+                        gain_db: -1.0,
                         enabled: true,
+                    },
+                    BiquadBandParams {
+                        freq_hz: 100.0,
+                        q: 1.1,
+                        gain_db: 6.0,
+                        enabled: true,
+                    },
+                    BiquadBandParams {
+                        freq_hz: 320.0,
+                        q: 1.2,
+                        gain_db: -8.0,
+                        enabled: true,
+                    },
+                    BiquadBandParams {
+                        freq_hz: 3750.0,
+                        q: 0.75,
+                        gain_db: 11.3,
+                        enabled: false,
                     },
                 ],
             },
@@ -2493,9 +2613,11 @@ impl SynthPreset {
     pub fn factory_presets() -> Vec<Self> {
         vec![
             Self::acoustic_dreadnought(),
+            Self::nylon_classical_guitar(),
             Self::tele_clean(),
             Self::heavy_lead(),
             Self::upright_bass(),
+            Self::electric_bass(),
             Self::linn_808_kit(),
             Self::fm_dx_electric_piano(),
             Self::analog_brass(),
@@ -2812,9 +2934,11 @@ impl SynthPreset {
     pub fn baseline_for_name(name: &str, fallback_engine: PitchedEngine) -> Self {
         match name.trim() {
             "Acoustic Dreadnought" => Self::acoustic_dreadnought(),
+            "Nylon Classical Guitar" => Self::nylon_classical_guitar(),
             "Tele Clean" => Self::tele_clean(),
             "Heavy Lead" => Self::heavy_lead(),
             "Upright Bass" => Self::upright_bass(),
+            "Electric Bass" => Self::electric_bass(),
             "Linn-808 Kit" => Self::linn_808_kit(),
             "FM DX Electric Piano" => Self::fm_dx_electric_piano(),
             "Analog Brass" => Self::analog_brass(),
@@ -3791,7 +3915,7 @@ mod tests {
     #[test]
     fn test_factory_presets_and_json_roundtrip() {
         let presets = SynthPreset::factory_presets();
-        assert_eq!(presets.len(), 7);
+        assert_eq!(presets.len(), 9);
 
         for p in presets {
             let json = p.to_json_string().expect("JSON serialization failed");
@@ -4195,6 +4319,46 @@ mod tests {
                     role
                 );
             }
+        }
+    }
+
+    #[test]
+    fn test_guitar_and_bass_factory_presets_match_context_json() {
+        let cases: &[(&str, SynthPreset)] = &[
+            ("context/acoustic_dreadnought_change.json", SynthPreset::acoustic_dreadnought()),
+            ("context/nylon_classical_add.json", SynthPreset::nylon_classical_guitar()),
+            ("context/tele_clean_change.json", SynthPreset::tele_clean()),
+            ("context/heavy_lead_change.json", SynthPreset::heavy_lead()),
+            ("context/upright_bass_change.json", SynthPreset::upright_bass()),
+            ("context/Electric_Bass_add.json", SynthPreset::electric_bass()),
+        ];
+        for (path, preset) in cases {
+            if let Ok(json_str) = std::fs::read_to_string(path) {
+                let parsed = SynthPreset::from_json_string(&json_str)
+                    .unwrap_or_else(|e| panic!("{} failed to deserialize: {}", path, e));
+                assert_eq!(
+                    preset.engine, parsed.engine,
+                    "Engine mismatch for {}", path
+                );
+                assert_eq!(
+                    preset.is_percussion, parsed.is_percussion,
+                    "is_percussion mismatch for {}", path
+                );
+                assert_eq!(
+                    preset.string_params, parsed.string_params,
+                    "string_params mismatch for {} ({})", path, preset.name
+                );
+                assert_eq!(
+                    preset.body_params, parsed.body_params,
+                    "body_params mismatch for {} ({})", path, preset.name
+                );
+            }
+            // Verify baseline_for_name resolves every stock guitar & bass preset cleanly
+            assert_eq!(
+                SynthPreset::baseline_for_name(&preset.name, PitchedEngine::PhysicalString),
+                *preset,
+                "baseline_for_name must resolve stock preset {}", preset.name
+            );
         }
     }
 
