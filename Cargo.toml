@@ -1,6 +1,6 @@
 [package]
 name = "guitab"
-version = "0.8.5"
+version = "0.9.0"
 edition = "2024"
 repository = "https://github.com/johnmichaelplatter/guitab"
 homepage = "https://github.com/johnmichaelplatter/guitab"

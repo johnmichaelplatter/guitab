@@ -2,6 +2,15 @@
 
 **guitab** is a microtonal-ready guitar, fretted instrument, and percussion tablature editor built on the W3C MNX specification, featuring a built-in physical-modeling and percussion synthesizer, real-time YAML editing, MPE and multi-timbral MIDI playback, MIDI grid controller input, custom fretboard & Just Intonation fretlet editing, offline WAV audio export, and print-ready PDF/MNX export.
 
+![Dark Mode](<assets/gifs/Dark Mode.gif>)
+
+*Dark Mode*
+
+![Light Mode](<assets/gifs/Light Mode.gif>)
+
+*Light Mode*
+
+
 ---
 
 ## How to Install
@@ -74,7 +83,9 @@ cargo install --git https://github.com/johnmichaelplatter/guitab
   - `T`: Tap
   - `L`: Slide to the next note on the same string
   - `B`: Add or edit a bend. Opens the interactive **Bend Curve Editor** with beat/sub-beat gridlines and EDO step lines (double-click the curve to add a point; double-click an existing point to remove it).
+![Bend Editor](<assets/gifs/Bend Editor.gif>)
   - `H`: Natural Harmonic (`<N.H.>`), with nearest-harmonic guidance and EDO note naming for invalid fret positions.
+![Nearby harmonic suggestions will pop up if no harmonic is found at that fret](<assets/gifs/String Harmonics.gif>)
   - `>` (`Shift+.`): Toggle Accent (`>`)
   - `C` / `Shift+C`: Toggle Chord Roll (`low-to-high` / `high-to-low`)
   - `Shift+M`: Insert Time Signature
@@ -90,6 +101,7 @@ cargo install --git https://github.com/johnmichaelplatter/guitab
 ## Percussion & Drum Tablature
 
 `guitab` includes full support for multi-line drum and percussion tablature with General MIDI note mapping and customizable tab letter symbols.
+![Percussion Tab](<assets/gifs/Drumset Tab.gif>)
 
 ### Creating & Configuring a Percussion Instrument
 - When starting a new tab or clicking **+ Add Instrument** in **Setup** mode, select **Drum / Percussion** as the instrument type.
@@ -128,6 +140,7 @@ Each pitched instrument supports full microtonal frequencies (EDO, custom fretbo
   - Harmonic ratio, modulation index, and independent **Carrier** and **Modulator** ADSR envelopes for keyboard, mallet, and melodic backing tones.
 
 ### Physical-Modeling Percussion & Cymbal Engine
+![Various Percussion Physical Model Synths](<assets/gifs/Synth Lab.gif>)
 Percussion tracks use dedicated physical models for drums, cymbals, bells, and various hand percussion covering the 28 General MIDI percussion roles.
 
 The individual percussion models have a wide variety of parameters you can use to dial in sounds for any GM perucussion type sound. (Or just use the defaults, I think they sound pretty good!)
@@ -160,6 +173,7 @@ The individual percussion models have a wide variety of parameters you can use t
 You can now render your complete multi-instrument score directly to an audio file using the built-in synthesizer via **File → Export → WAV...**!
 
 ## Grid Controller Input
+![Adding grid controller, calibrating, and Just Play mode](<assets/gifs/Grid Controller.gif>)
 
 `guitab` supports hardware MIDI grid controllers (such as Novation Launchpads, LinnStrument, Ableton Push, or generic multi-row pad controllers) for fast tablature entry and live auditioning.
 
@@ -208,6 +222,7 @@ The open string tuning of a stringed instrument can be changed at any time, and 
 If no acceptable fit can be found, `guitab` highlights "impossible" notes. `Ctrl`/`⌘`+`Z` can always undo any conversion.
 
 ### Custom Fretboard & Fretlet Editor
+![Custom Fretboard Editor](<assets/gifs/Custom Fret Editor.gif>)
 Click **Custom Fretboard Editor** in instrument setup to build non-EDO fretboards:
 - Type a valid interval into the **Dotted Guide Grid** box:
   - a **JI ratio**, like `5/4` (contains `/`)
@@ -236,6 +251,9 @@ The score's underlying data structure is based on W3C's evolving MNX standard. O
 ## Changelog
 
 ### Current release: v0.9
+- **Major UI Updates**:
+  - Removed clutter, streamlined color schemes and unified dialogues more
+  - Added Custom theme editor to change fonts and colors
 - **Percussion & Drum Tablature**:
   - Added full **Drum / Percussion** instrument type with customizable staff line count, line names/labels, main hit symbols, GM MIDI note assignments, and per-line **Tab Letter Mappings** (`a`–`z`).
   - Added 5 built-in drum kit presets (`6-Line Standard`, `8-Line Full`, `5-Line Compact`, `4-Line Minimal / Jazz`, `Latin / Aux Percussion`) with local preset saving and YAML import/export.
