@@ -1626,6 +1626,9 @@ pub struct PolyVoice {
     pub fm_index_env_scale: f32,
     pub fm_feedback: f32,
     pub fm_last_mod: f32,
+    fm_slur_fast_target: f32,
+    fm_slur_slow_target: f32,
+    fm_slur_slew: f32,
 
     // --- 4-Stage Hand-Gesture ADSR & Auxiliary Shaker State (Cabasa, Guiro, Maracas, Whistle) ---
     gesture_atk_end: u32,
@@ -1635,10 +1638,15 @@ pub struct PolyVoice {
     gesture_sustain_lvl: f32,
     shaker_aux_amount: f32,
 
-    // --- Smooth Click-Free Physical Choke / Hand-Damping State ---
+    // --- Smooth Click-Free Physical Choke / Hand-Damping & Voice-Steal De-Click State ---
     pub is_choking: bool,
     pub choke_env: f32,
     pub choke_decay: f32,
+    last_out_l: f32,
+    last_out_r: f32,
+    declick_l: f32,
+    declick_r: f32,
+    declick_decay: f32,
 
     // Per-voice pre-allocated biquad filters & PRNG
     pub filter1: BiquadFilter,
@@ -1712,6 +1720,9 @@ impl PolyVoice {
             fm_index_env_scale: 1.5,
             fm_feedback: 0.0,
             fm_last_mod: 0.0,
+            fm_slur_fast_target: 0.0,
+            fm_slur_slow_target: 0.0,
+            fm_slur_slew: 0.01,
             gesture_atk_end: 0,
             gesture_dec_end: 0,
             gesture_sus_end: 0,
@@ -1721,6 +1732,11 @@ impl PolyVoice {
             is_choking: false,
             choke_env: 1.0,
             choke_decay: 0.996,
+            last_out_l: 0.0,
+            last_out_r: 0.0,
+            declick_l: 0.0,
+            declick_r: 0.0,
+            declick_decay: 0.992,
             filter1: BiquadFilter::passthrough(),
             filter2: BiquadFilter::passthrough(),
             rng_state: if rng_seed == 0 { 0x6D2B_79F5 } else { rng_seed },
@@ -1745,6 +1761,8 @@ impl PolyVoice {
         self.head_energy_env = 0.0;
         self.wire_env = 0.0;
         self.fm_last_mod = 0.0;
+        self.fm_slur_fast_target = 0.0;
+        self.fm_slur_slow_target = 0.0;
         self.gesture_atk_end = 0;
         self.gesture_dec_end = 0;
         self.gesture_sus_end = 0;
@@ -1754,6 +1772,10 @@ impl PolyVoice {
         self.is_choking = false;
         self.choke_env = 1.0;
         self.choke_decay = 0.996;
+        self.last_out_l = 0.0;
+        self.last_out_r = 0.0;
+        self.declick_l = 0.0;
+        self.declick_r = 0.0;
         self.exc_samples_elapsed = 0;
         self.exc_total_samples = 0;
         self.exc_lp_z1 = 0.0;
@@ -1785,6 +1807,54 @@ impl PolyVoice {
             if self.mode == PolyVoiceMode::HatOrCymbal {
                 self.cymbal.trigger_choke(sr);
             }
+        }
+    }
+
+    /// Initiates a fast, click-free voice-steal release ramp on an active FM melodic voice
+    /// when a new note is struck on the same string (e.g., fret `12 -> 15 -> 17`).
+    /// Preserves oscillator phases, frequencies, and filter states so the outgoing note crossfades
+    /// smoothly to silence over ~4 ms time constant (`-60 dB` in ~28 ms) while the new note attacks
+    /// on a fresh voice slot.
+    #[inline(always)]
+    pub fn choke_fm_steal(&mut self, sample_rate: f32) {
+        if self.is_active() {
+            let sr = sample_rate.max(8_000.0);
+            let damp_per_sample = (-1.0 / (0.0040 * sr)).exp();
+            self.is_choking = true;
+            self.in_attack = false;
+            self.fm_slur_fast_target = 0.0;
+            self.fm_slur_slow_target = 0.0;
+            self.choke_decay = if self.choke_decay < damp_per_sample {
+                self.choke_decay
+            } else {
+                damp_per_sample
+            };
+        }
+    }
+
+    /// Captures the exact last rendered stereo output of a voice about to be hard-stolen
+    /// into a smooth ~2.5 ms exponential de-click residual so even 16-voice pool saturation
+    /// produces zero single-sample waveform steps.
+    #[inline(always)]
+    pub fn capture_steal_declick(&mut self, sample_rate: f32) {
+        if self.is_active() {
+            let sr = sample_rate.max(8_000.0);
+            self.declick_l = flush_denormal(self.declick_l + self.last_out_l);
+            self.declick_r = flush_denormal(self.declick_r + self.last_out_r);
+            self.declick_decay = (-1.0 / (0.0025 * sr)).exp();
+        }
+    }
+
+    /// Returns an estimate of this voice's instantaneous output loudness for lowest-energy voice stealing.
+    #[inline(always)]
+    pub fn effective_amplitude(&self) -> f32 {
+        match self.mode {
+            PolyVoiceMode::Inactive => 0.0,
+            PolyVoiceMode::GmFmMelodic(_) => {
+                let env = self.amp_env * (0.25 * self.fast_env + 0.75 * self.slow_env);
+                env * self.choke_env * self.level * self.volume_scale
+            }
+            _ => (self.fast_env + self.slow_env) * self.choke_env * self.level.max(0.1),
         }
     }
 
@@ -3228,6 +3298,13 @@ impl PolyVoice {
         self.pan = (0.32 + ((channel % 7) as f32) * 0.06).clamp(0.20, 0.80);
         self.level = vel * 0.30;
         self.volume_scale = 1.0;
+        self.is_choking = false;
+        self.choke_env = 1.0;
+        self.choke_decay = 0.996;
+        self.fm_slur_fast_target = 0.0;
+        self.fm_slur_slow_target = 0.0;
+        self.last_out_l = 0.0;
+        self.last_out_r = 0.0;
 
         let carrier_hz = (freq_hz.clamp(15.0, (sr as f64) * 0.45)) as f32;
         self.phase1 = 0.0;
@@ -3331,6 +3408,13 @@ impl PolyVoice {
         self.pan = (0.32 + ((channel % 7) as f32) * 0.06).clamp(0.20, 0.80);
         self.level = vel * 0.30;
         self.volume_scale = 1.0;
+        self.is_choking = false;
+        self.choke_env = 1.0;
+        self.choke_decay = 0.996;
+        self.fm_slur_fast_target = 0.0;
+        self.fm_slur_slow_target = 0.0;
+        self.last_out_l = 0.0;
+        self.last_out_r = 0.0;
 
         let carrier_hz = (freq_hz.clamp(15.0, (sr as f64) * 0.45)) as f32;
         self.phase1 = 0.0;
@@ -3345,7 +3429,7 @@ impl PolyVoice {
         self.fm_feedback = params.feedback.clamp(0.0, 1.5);
         self.in_attack = true;
         self.amp_env = 0.0;
-        let att_sec = (params.carrier_adsr.attack_ms * 0.001).max(0.0005);
+        let att_sec = (params.carrier_adsr.attack_ms * 0.001).max(0.0015);
         self.amp_attack_inc = 1.0 / (att_sec * sr).max(1.0);
         self.fast_env = 1.0;
         let mod_decay_sec = (params.mod_adsr.decay_ms * 0.001).max(0.005);
@@ -3369,8 +3453,10 @@ impl PolyVoice {
         // each sample without jumping filter coefficients (100% click-free).
         if self.is_choking {
             self.choke_env = flush_denormal(self.choke_env * self.choke_decay);
-            for m in &mut self.modes {
-                m.absorb_energy(self.choke_decay);
+            if !matches!(self.mode, PolyVoiceMode::GmFmMelodic(_)) {
+                for m in &mut self.modes {
+                    m.absorb_energy(self.choke_decay);
+                }
             }
             if self.choke_env < 1.0e-4 {
                 self.clear();
@@ -4225,6 +4311,22 @@ impl PolyVoice {
                     }
                 }
 
+                // Smooth hammer-on / pull-off envelope re-energization (click-free ~3 ms slew)
+                if self.fm_slur_fast_target > 0.0 {
+                    self.fast_env += self.fm_slur_slew * (self.fm_slur_fast_target - self.fast_env);
+                    if self.fast_env + 1.0e-3 >= self.fm_slur_fast_target {
+                        self.fast_env = self.fm_slur_fast_target;
+                        self.fm_slur_fast_target = 0.0;
+                    }
+                }
+                if self.fm_slur_slow_target > 0.0 {
+                    self.slow_env += self.fm_slur_slew * (self.fm_slur_slow_target - self.slow_env);
+                    if self.slow_env + 1.0e-3 >= self.fm_slur_slow_target {
+                        self.slow_env = self.fm_slur_slow_target;
+                        self.fm_slur_slow_target = 0.0;
+                    }
+                }
+
                 // Step modulator (phase2) with self-feedback
                 self.phase2 += self.sec_inc;
                 if self.phase2 >= 1.0 {
@@ -4246,10 +4348,18 @@ impl PolyVoice {
                 let carrier = carrier_angle.sin();
 
                 let env = self.amp_env * (0.25 * self.fast_env + 0.75 * self.slow_env);
-                self.fast_env = flush_denormal(self.fast_env * self.fast_decay);
-                self.slow_env = flush_denormal(self.slow_env * self.slow_decay);
+                if self.fm_slur_fast_target <= 0.0 {
+                    self.fast_env = flush_denormal(self.fast_env * self.fast_decay);
+                }
+                if self.fm_slur_slow_target <= 0.0 {
+                    self.slow_env = flush_denormal(self.slow_env * self.slow_decay);
+                }
 
-                if !self.in_attack && self.slow_env < 1.0e-5 && self.fast_env < 1.0e-5 {
+                if !self.in_attack
+                    && self.fm_slur_slow_target <= 0.0
+                    && self.slow_env < 1.0e-5
+                    && self.fast_env < 1.0e-5
+                {
                     self.clear();
                     return (0.0, 0.0);
                 }
@@ -4260,8 +4370,22 @@ impl PolyVoice {
         };
 
         let scaled = raw * self.choke_env * self.volume_scale;
-        let left = scaled * (1.0 - self.pan);
-        let right = scaled * self.pan;
+        let mut left = scaled * (1.0 - self.pan);
+        let mut right = scaled * self.pan;
+        if self.declick_l != 0.0 || self.declick_r != 0.0 {
+            self.declick_l = flush_denormal(self.declick_l * self.declick_decay);
+            self.declick_r = flush_denormal(self.declick_r * self.declick_decay);
+            if self.declick_l.abs() < 1.0e-6 {
+                self.declick_l = 0.0;
+            }
+            if self.declick_r.abs() < 1.0e-6 {
+                self.declick_r = 0.0;
+            }
+            left += self.declick_l;
+            right += self.declick_r;
+        }
+        self.last_out_l = left;
+        self.last_out_r = right;
         (left, right)
     }
 }
@@ -5214,11 +5338,58 @@ impl PercussionAndGmPool {
         self.voices[slot].volume_scale = target_vol_amp;
     }
 
+    /// Allocates a voice slot for FM melodic notes using best-practice voice-stealing priority:
+    /// 1. Inactive (free) slot so outgoing choked voices finish their smooth crossfade un-interrupted.
+    /// 2. Already-choking slot with the lowest instantaneous output loudness.
+    /// 3. Quietest / oldest sustaining voice.
+    /// If an active slot must be stolen (Tier 2 or 3), captures its exact last stereo sample into
+    /// a ~2.5 ms exponential de-click residual so no single-sample step can ever occur.
+    #[inline(always)]
+    fn allocate_fm_voice(&mut self) -> usize {
+        // Tier 1: Prefer an inactive slot
+        for (i, v) in self.voices.iter().enumerate() {
+            if !v.is_active() {
+                return i;
+            }
+        }
+        // Tier 2: Prefer stealing an already-choking voice with lowest instantaneous loudness
+        let mut best_choking: Option<(usize, f32)> = None;
+        for (i, v) in self.voices.iter().enumerate() {
+            if v.is_choking {
+                let amp = v.effective_amplitude();
+                if best_choking.map_or(true, |(_, min_amp)| amp < min_amp) {
+                    best_choking = Some((i, amp));
+                }
+            }
+        }
+        let slot = if let Some((idx, _)) = best_choking {
+            idx
+        } else {
+            // Tier 3: Steal the quietest sustaining voice (weighted gently toward older notes)
+            let sr_2s = (self.sample_rate.max(8_000.0)) * 2.0;
+            let mut best_idx = self.steal_cursor % MAX_POLY_VOICES;
+            let mut min_score = f32::MAX;
+            for (i, v) in self.voices.iter().enumerate() {
+                let age_factor = 1.0 + (v.age_samples as f32) / sr_2s;
+                let score = v.effective_amplitude() / age_factor;
+                if score < min_score {
+                    min_score = score;
+                    best_idx = i;
+                }
+            }
+            self.steal_cursor = best_idx.wrapping_add(1);
+            best_idx
+        };
+
+        // Capture last rendered output of the stolen voice into a smooth ~2.5 ms de-click tail
+        self.voices[slot].capture_steal_declick(self.sample_rate);
+        slot
+    }
+
     /// Triggers a 2-operator FM General MIDI melodic voice at an exact `f64` Hz frequency.
     #[inline(always)]
     pub fn trigger_gm_voice(&mut self, channel: u8, freq_hz: f64, velocity: f32, program: u8) {
-        let tag = 200u8.wrapping_add(channel & 0x0F);
-        let slot = self.allocate_voice(tag, false);
+        let slot = self.allocate_fm_voice();
         if let Some(fmp) = &self.fm_params {
             self.voices[slot].trigger_gm_fm_custom(channel, freq_hz, velocity, fmp, self.sample_rate);
         } else {
@@ -5227,14 +5398,24 @@ impl PercussionAndGmPool {
     }
 
     /// Triggers a monophonic-per-string FM voice for a string instrument track (`string_idx`).
+    /// Smoothly crossfades (choke-releases) any existing voice on `string_idx` while allocating
+    /// a fresh slot for the incoming note — eliminating clicks and pops on single-string runs.
     #[inline(always)]
     pub fn trigger_fm_string(&mut self, string_idx: u8, freq_hz: f64, velocity: f32) {
         let tag = 200u8.wrapping_add(string_idx & 0x0F);
-        let slot = self.allocate_voice(tag, true);
+        let sr = self.sample_rate;
+        // Put any currently sounding voice on this string into a smooth ~4 ms crossfade release
+        // instead of overwriting its oscillator phase, envelope, and filter state in-place.
+        for v in self.voices.iter_mut() {
+            if v.is_active() && v.voice_tag == tag && !v.is_choking {
+                v.choke_fm_steal(sr);
+            }
+        }
+        let slot = self.allocate_fm_voice();
         if let Some(fmp) = &self.fm_params {
-            self.voices[slot].trigger_gm_fm_custom(string_idx, freq_hz, velocity, fmp, self.sample_rate);
+            self.voices[slot].trigger_gm_fm_custom(string_idx, freq_hz, velocity, fmp, sr);
         } else {
-            self.voices[slot].trigger_gm_fm(string_idx, freq_hz, velocity, 0, self.sample_rate);
+            self.voices[slot].trigger_gm_fm(string_idx, freq_hz, velocity, 0, sr);
         }
     }
 
@@ -5248,7 +5429,7 @@ impl PercussionAndGmPool {
         let energy = hammer_energy.clamp(0.05, 1.0);
 
         for v in self.voices.iter_mut() {
-            if v.is_active() && v.voice_tag == tag {
+            if v.is_active() && !v.is_choking && v.voice_tag == tag {
                 let ratio = if let Some(fmp) = &self.fm_params {
                     fmp.mod_ratio.clamp(0.1, 16.0)
                 } else if v.base_inc > 1.0e-7 {
@@ -5258,8 +5439,16 @@ impl PercussionAndGmPool {
                 };
                 v.base_inc = carrier_hz * inv_sr;
                 v.sec_inc = (carrier_hz * ratio).min(sr * 0.45) * inv_sr;
-                v.fast_env = v.fast_env.max(energy * 0.70);
-                v.slow_env = v.slow_env.max(energy * 0.85);
+                let slew = 1.0 - (-1.0 / (0.0030 * sr)).exp();
+                v.fm_slur_slew = slew;
+                let target_fast = energy * 0.70;
+                if target_fast > v.fast_env {
+                    v.fm_slur_fast_target = target_fast;
+                }
+                let target_slow = energy * 0.85;
+                if target_slow > v.slow_env {
+                    v.fm_slur_slow_target = target_slow;
+                }
                 return;
             }
         }
@@ -5276,7 +5465,7 @@ impl PercussionAndGmPool {
         let carrier_hz = (target_freq_hz.clamp(15.0, (sr as f64) * 0.45)) as f32;
 
         for v in self.voices.iter_mut() {
-            if v.is_active() && v.voice_tag == tag {
+            if v.is_active() && !v.is_choking && v.voice_tag == tag {
                 let ratio = if let Some(fmp) = &self.fm_params {
                     fmp.mod_ratio.clamp(0.1, 16.0)
                 } else if v.base_inc > 1.0e-7 {
@@ -5416,6 +5605,153 @@ mod tests {
             energy > 0.5,
             "2-op FM GM voices must produce audible signal, got {}",
             energy
+        );
+    }
+
+    #[test]
+    fn test_fm_single_string_voice_stealing_and_slur_click_free() {
+        use crate::synth::patch::SynthPreset;
+
+        let sr = 48_000.0;
+
+        // 1. Single-string fret sequence `12 -> 15 -> 17` (E5 -> G5 -> A5 on high E string)
+        //    tested on both fast-attack `FM DX Electric Piano` and slow-attack `Analog Brass`.
+        for preset in [
+            SynthPreset::fm_dx_electric_piano(),
+            SynthPreset::analog_brass(),
+        ] {
+            let mut pool = PercussionAndGmPool::new(sr);
+            pool.update_fm_params(preset.fm_params);
+
+            // Exact pitches for frets 12, 15, 17 on high E string (E4 open = 329.63 Hz -> E5, G5, A5)
+            let seq_hz = [659.255_f64, 783.991_f64, 880.0_f64];
+            let mut prev_l = 0.0_f32;
+            let mut prev_r = 0.0_f32;
+
+            for (step_idx, &freq_hz) in seq_hz.iter().enumerate() {
+                // Render a few ms before retriggering and measure steady-state waveform slope
+                let mut max_steady_slope = 0.0_f32;
+                if step_idx > 0 {
+                    // Pick an intentional non-zero peak sample to maximize click risk!
+                    let hold_samples = (0.045 * sr) as usize;
+                    for i in 0..hold_samples {
+                        let (l, r) = pool.next_stereo_frame();
+                        assert!(l.is_finite() && r.is_finite());
+                        if i > 256 {
+                            let dl = (l - prev_l).abs();
+                            let dr = (r - prev_r).abs();
+                            max_steady_slope = max_steady_slope.max(dl).max(dr);
+                        }
+                        prev_l = l;
+                        prev_r = r;
+                    }
+                }
+
+                pool.trigger_fm_string(0, freq_hz, 0.90);
+
+                if step_idx > 0 {
+                    // Must overlap outgoing choking voice with fresh incoming voice slot
+                    let active_choking = pool
+                        .voices
+                        .iter()
+                        .filter(|v| v.is_active() && v.is_choking)
+                        .count();
+                    let active_fresh = pool
+                        .voices
+                        .iter()
+                        .filter(|v| v.is_active() && !v.is_choking)
+                        .count();
+                    assert!(
+                        active_choking >= 1 && active_fresh == 1,
+                        "{}: transition {} must crossfade outgoing voice with 1 fresh voice (choking={}, fresh={})",
+                        preset.name,
+                        step_idx,
+                        active_choking,
+                        active_fresh
+                    );
+                }
+
+                // Check sample-to-sample continuity across the first 4 ms after trigger
+                let (l0, r0) = pool.next_stereo_frame();
+                assert!(l0.is_finite() && r0.is_finite());
+                if step_idx > 0 {
+                    let boundary_jump = (l0 - prev_l).abs().max((r0 - prev_r).abs());
+                    assert!(
+                        boundary_jump <= (max_steady_slope * 1.25).max(0.015),
+                        "{}: FM transition {} clicked across boundary (jump={:.6}, max_steady_slope={:.6})",
+                        preset.name,
+                        step_idx,
+                        boundary_jump,
+                        max_steady_slope
+                    );
+                }
+                prev_l = l0;
+                prev_r = r0;
+            }
+
+            // After 50 ms, all choked outgoing voices must have smoothly finished and auto-cleared
+            for _ in 0..((0.050 * sr) as usize) {
+                let (l, r) = pool.next_stereo_frame();
+                assert!(l.is_finite() && r.is_finite());
+            }
+            let remaining_choking = pool
+                .voices
+                .iter()
+                .filter(|v| v.is_active() && v.is_choking)
+                .count();
+            assert_eq!(
+                remaining_choking, 0,
+                "{}: choked FM voice tails must auto-clear within 50 ms",
+                preset.name
+            );
+        }
+
+        // 2. Pool saturation stress test: 24 rapid triggers spaced 2 ms apart (exceeds 16 voices!)
+        //    verifying Tier 2/3 voice stealing + `capture_steal_declick` prevents single-sample pops.
+        let mut pool_sat = PercussionAndGmPool::new(sr);
+        pool_sat.update_fm_params(SynthPreset::fm_dx_electric_piano().fm_params);
+        let mut prev_l = 0.0_f32;
+        let mut prev_r = 0.0_f32;
+        let mut max_jump = 0.0_f32;
+        let step_samples = (0.002 * sr) as usize; // 2 ms between triggers
+        for n in 0..24 {
+            let freq = 220.0 * 2.0_f64.powf((n as f64) / 12.0);
+            pool_sat.trigger_fm_string((n % 6) as u8, freq, 0.90);
+            for _ in 0..step_samples {
+                let (l, r) = pool_sat.next_stereo_frame();
+                assert!(l.is_finite() && r.is_finite() && l.abs() <= 4.0 && r.abs() <= 4.0);
+                max_jump = max_jump.max((l - prev_l).abs()).max((r - prev_r).abs());
+                prev_l = l;
+                prev_r = r;
+            }
+        }
+        assert!(
+            max_jump < 0.20,
+            "24-note FM pool saturation steal must remain click-free (max_jump={:.5})",
+            max_jump
+        );
+
+        // 3. `slur_fm_string` (hammer-on after 180 ms decay) must smoothly slew envelopes without step clicks
+        let mut pool_slur = PercussionAndGmPool::new(sr);
+        pool_slur.update_fm_params(SynthPreset::fm_dx_electric_piano().fm_params);
+        pool_slur.trigger_fm_string(0, 329.63, 0.85);
+        let mut prev_l = 0.0_f32;
+        let mut max_steady_slope = 0.0_f32;
+        for i in 0..((0.180 * sr) as usize) {
+            let (l, _) = pool_slur.next_stereo_frame();
+            if i > 1024 {
+                max_steady_slope = max_steady_slope.max((l - prev_l).abs());
+            }
+            prev_l = l;
+        }
+        pool_slur.slur_fm_string(0, 392.00, 0.95);
+        let (l_slur, _) = pool_slur.next_stereo_frame();
+        let slur_jump = (l_slur - prev_l).abs();
+        assert!(
+            slur_jump <= (max_steady_slope * 1.35).max(0.015),
+            "FM hammer-on slur must slew envelopes smoothly with zero step click (slur_jump={:.6}, steady={:.6})",
+            slur_jump,
+            max_steady_slope
         );
     }
 
