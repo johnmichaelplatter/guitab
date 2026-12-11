@@ -2041,6 +2041,43 @@ impl MnxEditorApp {
         let external_ready = part_external && port_idx_opt.is_some() && !notes_to_play.is_empty();
         let internal_ready = part_internal && !synth_cmds.is_empty();
 
+        // For FM Synth single-click previews, schedule a matching MuteString after `duration_ms`
+        // so the note enters its configured ADSR `release_ms` phase instead of sustaining indefinitely.
+        if internal_ready
+            && self.get_part_synth_preset(self.selected_part_idx).engine
+                == crate::synth::PitchedEngine::FmSynth
+        {
+            let active_p = self.selected_part_idx as u8;
+            let extra_delay_ms = if external_ready {
+                let port_idx = port_idx_opt.unwrap();
+                self.get_midi_port_sync_offset_ms(port_idx).max(0) as u64
+            } else {
+                0
+            };
+            let release_at = std::time::Instant::now()
+                + std::time::Duration::from_millis(duration_ms.saturating_add(extra_delay_ms));
+            for cmd in &synth_cmds {
+                if let crate::synth::SynthCommand::TriggerString { string_idx, .. } = *cmd {
+                    self.synth_lab.pending_strum_notes.retain(|(_, p, c)| {
+                        !(*p == active_p
+                            && matches!(
+                                c,
+                                crate::synth::SynthCommand::MuteString { string_idx: s, .. }
+                                if *s == string_idx
+                            ))
+                    });
+                    self.synth_lab.pending_strum_notes.push((
+                        release_at,
+                        active_p,
+                        crate::synth::SynthCommand::MuteString {
+                            string_idx,
+                            release_rate: 0.9965,
+                        },
+                    ));
+                }
+            }
+        }
+
         if internal_ready && external_ready {
             let port_idx = port_idx_opt.unwrap();
             let offset_ms = self.get_midi_port_sync_offset_ms(port_idx);

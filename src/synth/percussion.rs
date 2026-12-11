@@ -50,8 +50,8 @@
 use crate::synth::backend::flush_denormal;
 use crate::synth::body::{tanh_pade, BiquadFilter};
 use crate::synth::patch::{
-    DrumKitParams, DrumRole, DrumVoiceParams, FmVoiceParams, HiHatParams, RideCymbalParams,
-    ShakerAndEffectParams, SingleCymbalParams, TomParams,
+    AdsrEnvelopeParams, DrumKitParams, DrumRole, DrumVoiceParams, FmVoiceParams, HiHatParams,
+    RideCymbalParams, ShakerAndEffectParams, SingleCymbalParams, TomParams,
 };
 use std::f32::consts::{PI, TAU};
 
@@ -1532,6 +1532,141 @@ impl GmFmPreset {
 }
 
 /// Active synthesis mode for a single [`PolyVoice`] slot.
+/// Active stage of a 4-stage ADSR envelope for 2-operator FM voices.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FmAdsrStage {
+    Idle,
+    Attack,
+    Decay,
+    Sustain,
+    Release,
+}
+
+/// Pre-allocated, zero-allocation 4-stage ADSR envelope generator (`Attack -> Decay -> Sustain -> Release`).
+///
+/// Uses a smooth linear attack ramp, exponential decay toward `sustain_level`, steady hold during
+/// `Sustain`, and RT60-calibrated exponential release reaching `-60 dB` (`0.001`) at `release_ms`
+/// and cleanly silencing (`Idle`) below `-80 dB` (`1e-4`).
+#[derive(Clone, Copy, Debug)]
+pub struct FmAdsrEnv {
+    pub stage: FmAdsrStage,
+    pub level: f32,
+    attack_inc: f32,
+    decay_coeff: f32,
+    sustain_level: f32,
+    release_coeff: f32,
+}
+
+impl Default for FmAdsrEnv {
+    fn default() -> Self {
+        Self {
+            stage: FmAdsrStage::Idle,
+            level: 0.0,
+            attack_inc: 0.01,
+            decay_coeff: 0.999,
+            sustain_level: 0.5,
+            release_coeff: 0.999,
+        }
+    }
+}
+
+impl FmAdsrEnv {
+    #[inline(always)]
+    pub fn reset(&mut self) {
+        self.stage = FmAdsrStage::Idle;
+        self.level = 0.0;
+    }
+
+    #[inline(always)]
+    pub fn update_params(
+        &mut self,
+        adsr: &AdsrEnvelopeParams,
+        sample_rate: f32,
+        min_attack_sec: f32,
+    ) {
+        let sr = sample_rate.max(8_000.0);
+        let att_sec = (adsr.attack_ms * 0.001).max(min_attack_sec);
+        let dec_sec = (adsr.decay_ms * 0.001).max(0.005);
+        let rel_sec = (adsr.release_ms * 0.001).max(0.005);
+        let sus = adsr.sustain.clamp(0.0, 1.0);
+
+        self.attack_inc = 1.0 / (att_sec * sr).max(1.0);
+        self.sustain_level = sus;
+        // When sustain == 0 (percussive), reach -60 dB at decay_ms; otherwise reach ~97% of drop in decay_ms
+        let decay_k = if sus <= 1.0e-4 { 6.907_755 } else { 3.5 };
+        self.decay_coeff = (-decay_k / (dec_sec * sr)).exp();
+        // Exact RT60 (-60 dB = 0.001) at release_ms; auto-clears to Idle at -80 dB (1e-4)
+        self.release_coeff = (-6.907_755 / (rel_sec * sr)).exp();
+
+        if self.stage == FmAdsrStage::Sustain && (self.level - sus).abs() > 1.0e-4 {
+            self.stage = FmAdsrStage::Decay;
+        }
+    }
+
+    #[inline(always)]
+    pub fn trigger(
+        &mut self,
+        adsr: &AdsrEnvelopeParams,
+        sample_rate: f32,
+        min_attack_sec: f32,
+    ) {
+        self.update_params(adsr, sample_rate, min_attack_sec);
+        self.stage = FmAdsrStage::Attack;
+        self.level = 0.0;
+    }
+
+    #[inline(always)]
+    pub fn note_off(&mut self) {
+        if self.stage != FmAdsrStage::Idle && self.stage != FmAdsrStage::Release {
+            if self.level < 1.0e-5 {
+                self.level = 0.0;
+                self.stage = FmAdsrStage::Idle;
+            } else {
+                self.stage = FmAdsrStage::Release;
+            }
+        }
+    }
+
+    #[inline(always)]
+    pub fn step(&mut self) -> f32 {
+        match self.stage {
+            FmAdsrStage::Idle => 0.0,
+            FmAdsrStage::Attack => {
+                self.level += self.attack_inc;
+                if self.level >= 1.0 {
+                    self.level = 1.0;
+                    self.stage = FmAdsrStage::Decay;
+                }
+                self.level
+            }
+            FmAdsrStage::Decay => {
+                self.level = flush_denormal(
+                    self.sustain_level + (self.level - self.sustain_level) * self.decay_coeff,
+                );
+                if self.sustain_level <= 1.0e-4 {
+                    if self.level < 1.0e-4 {
+                        self.level = 0.0;
+                        self.stage = FmAdsrStage::Idle;
+                    }
+                } else if (self.level - self.sustain_level).abs() < 1.0e-4 {
+                    self.level = self.sustain_level;
+                    self.stage = FmAdsrStage::Sustain;
+                }
+                self.level
+            }
+            FmAdsrStage::Sustain => self.level,
+            FmAdsrStage::Release => {
+                self.level = flush_denormal(self.level * self.release_coeff);
+                if self.level < 1.0e-4 {
+                    self.level = 0.0;
+                    self.stage = FmAdsrStage::Idle;
+                }
+                self.level
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum PolyVoiceMode {
     #[default]
@@ -1626,6 +1761,8 @@ pub struct PolyVoice {
     pub fm_index_env_scale: f32,
     pub fm_feedback: f32,
     pub fm_last_mod: f32,
+    pub fm_car_env: FmAdsrEnv,
+    pub fm_mod_env: FmAdsrEnv,
     fm_slur_fast_target: f32,
     fm_slur_slow_target: f32,
     fm_slur_slew: f32,
@@ -1720,6 +1857,8 @@ impl PolyVoice {
             fm_index_env_scale: 1.5,
             fm_feedback: 0.0,
             fm_last_mod: 0.0,
+            fm_car_env: FmAdsrEnv::default(),
+            fm_mod_env: FmAdsrEnv::default(),
             fm_slur_fast_target: 0.0,
             fm_slur_slow_target: 0.0,
             fm_slur_slew: 0.01,
@@ -1761,6 +1900,8 @@ impl PolyVoice {
         self.head_energy_env = 0.0;
         self.wire_env = 0.0;
         self.fm_last_mod = 0.0;
+        self.fm_car_env.reset();
+        self.fm_mod_env.reset();
         self.fm_slur_fast_target = 0.0;
         self.fm_slur_slow_target = 0.0;
         self.gesture_atk_end = 0;
@@ -1845,14 +1986,31 @@ impl PolyVoice {
         }
     }
 
+    /// Transitions an active FM melodic voice cleanly into its configured ADSR Release phase.
+    #[inline(always)]
+    pub fn release_fm(&mut self) {
+        if matches!(self.mode, PolyVoiceMode::GmFmMelodic(_)) {
+            self.fm_slur_fast_target = 0.0;
+            self.fm_slur_slow_target = 0.0;
+            self.fm_car_env.note_off();
+            self.fm_mod_env.note_off();
+        }
+    }
+
+    /// Returns `true` if this voice is an FM melodic voice currently in its ADSR Release phase.
+    #[inline(always)]
+    pub fn is_fm_releasing(&self) -> bool {
+        matches!(self.mode, PolyVoiceMode::GmFmMelodic(_))
+            && self.fm_car_env.stage == FmAdsrStage::Release
+    }
+
     /// Returns an estimate of this voice's instantaneous output loudness for lowest-energy voice stealing.
     #[inline(always)]
     pub fn effective_amplitude(&self) -> f32 {
         match self.mode {
             PolyVoiceMode::Inactive => 0.0,
             PolyVoiceMode::GmFmMelodic(_) => {
-                let env = self.amp_env * (0.25 * self.fast_env + 0.75 * self.slow_env);
-                env * self.choke_env * self.level * self.volume_scale
+                self.fm_car_env.level * self.choke_env * self.level * self.volume_scale
             }
             _ => (self.fast_env + self.slow_env) * self.choke_env * self.level.max(0.1),
         }
@@ -3312,78 +3470,64 @@ impl PolyVoice {
         self.fm_last_mod = 0.0;
         self.base_inc = carrier_hz * inv_sr;
 
-        match preset {
-            GmFmPreset::EPiano => {
-                self.sec_inc = (carrier_hz * 1.0) * inv_sr;
-                self.fm_index_base = 0.35;
-                self.fm_index_env_scale = 2.1 * (0.5 + 0.5 * vel);
-                self.fm_feedback = 0.12;
-                self.in_attack = true;
-                self.amp_env = 0.0;
-                self.amp_attack_inc = 1.0 / (0.002 * sr).max(1.0);
-                self.fast_env = 1.0;
-                self.fast_decay = (-inv_sr / 0.18).exp();
-                self.slow_env = 1.0;
-                self.slow_decay = (-inv_sr / 1.65).exp();
-                self.filter1 = BiquadFilter::lowpass(sr, 6_500.0, 0.707);
-            }
-            GmFmPreset::Organ => {
-                self.sec_inc = (carrier_hz * 2.0).min(sr * 0.45) * inv_sr;
-                self.fm_index_base = 0.85;
-                self.fm_index_env_scale = 0.45;
-                self.fm_feedback = 0.25;
-                self.in_attack = true;
-                self.amp_env = 0.0;
-                self.amp_attack_inc = 1.0 / (0.004 * sr).max(1.0);
-                self.fast_env = 1.0;
-                self.fast_decay = (-inv_sr / 0.035).exp();
-                self.slow_env = 1.0;
-                self.slow_decay = (-inv_sr / 2.20).exp();
-                self.filter1 = BiquadFilter::lowpass(sr, 5_200.0, 0.707);
-            }
-            GmFmPreset::Pad => {
-                self.sec_inc = (carrier_hz * 1.003).min(sr * 0.45) * inv_sr;
-                self.fm_index_base = 0.75;
-                self.fm_index_env_scale = 0.60;
-                self.fm_feedback = 0.30;
-                self.in_attack = true;
-                self.amp_env = 0.0;
-                self.amp_attack_inc = 1.0 / (0.065 * sr).max(1.0);
-                self.fast_env = 1.0;
-                self.fast_decay = (-inv_sr / 0.90).exp();
-                self.slow_env = 1.0;
-                self.slow_decay = (-inv_sr / 2.60).exp();
-                self.filter1 = BiquadFilter::lowpass(sr, 3_600.0, 0.80);
-            }
-            GmFmPreset::Brass => {
-                self.sec_inc = carrier_hz * inv_sr;
-                self.fm_index_base = 0.60;
-                self.fm_index_env_scale = 2.6 * (0.4 + 0.6 * vel);
-                self.fm_feedback = 0.35;
-                self.in_attack = true;
-                self.amp_env = 0.0;
-                self.amp_attack_inc = 1.0 / (0.022 * sr).max(1.0);
-                self.fast_env = 1.0;
-                self.fast_decay = (-inv_sr / 0.45).exp();
-                self.slow_env = 1.0;
-                self.slow_decay = (-inv_sr / 1.50).exp();
-                self.filter1 = BiquadFilter::lowpass(sr, 4_400.0, 0.95);
-            }
-            GmFmPreset::SynthBass => {
-                self.sec_inc = (carrier_hz * 2.0).min(sr * 0.45) * inv_sr;
-                self.fm_index_base = 0.40;
-                self.fm_index_env_scale = 2.8 * (0.5 + 0.5 * vel);
-                self.fm_feedback = 0.28;
-                self.in_attack = true;
-                self.amp_env = 0.0;
-                self.amp_attack_inc = 1.0 / (0.0015 * sr).max(1.0);
-                self.fast_env = 1.0;
-                self.fast_decay = (-inv_sr / 0.095).exp();
-                self.slow_env = 1.0;
-                self.slow_decay = (-inv_sr / 0.85).exp();
-                self.filter1 = BiquadFilter::lowpass(sr, 2_800.0, 1.05);
-            }
-        }
+        let (ratio, idx_peak, fb, car_adsr, mod_adsr, lp_hz, lp_q) = match preset {
+            GmFmPreset::EPiano => (
+                1.0,
+                0.35 + 2.1 * (0.5 + 0.5 * vel),
+                0.12,
+                AdsrEnvelopeParams { attack_ms: 2.0, decay_ms: 1650.0, sustain: 0.0, release_ms: 350.0 },
+                AdsrEnvelopeParams { attack_ms: 1.0, decay_ms: 180.0, sustain: 0.14, release_ms: 220.0 },
+                6_500.0,
+                0.707,
+            ),
+            GmFmPreset::Organ => (
+                2.0,
+                1.30,
+                0.25,
+                AdsrEnvelopeParams { attack_ms: 4.0, decay_ms: 2200.0, sustain: 0.0, release_ms: 350.0 },
+                AdsrEnvelopeParams { attack_ms: 2.0, decay_ms: 35.0, sustain: 0.65, release_ms: 250.0 },
+                5_200.0,
+                0.707,
+            ),
+            GmFmPreset::Pad => (
+                1.003,
+                1.35,
+                0.30,
+                AdsrEnvelopeParams { attack_ms: 65.0, decay_ms: 2600.0, sustain: 0.0, release_ms: 600.0 },
+                AdsrEnvelopeParams { attack_ms: 50.0, decay_ms: 900.0, sustain: 0.55, release_ms: 500.0 },
+                3_600.0,
+                0.80,
+            ),
+            GmFmPreset::Brass => (
+                1.0,
+                0.60 + 2.6 * (0.4 + 0.6 * vel),
+                0.35,
+                AdsrEnvelopeParams { attack_ms: 22.0, decay_ms: 1500.0, sustain: 0.0, release_ms: 450.0 },
+                AdsrEnvelopeParams { attack_ms: 30.0, decay_ms: 450.0, sustain: 0.25, release_ms: 320.0 },
+                4_400.0,
+                0.95,
+            ),
+            GmFmPreset::SynthBass => (
+                2.0,
+                0.40 + 2.8 * (0.5 + 0.5 * vel),
+                0.28,
+                AdsrEnvelopeParams { attack_ms: 1.5, decay_ms: 850.0, sustain: 0.0, release_ms: 220.0 },
+                AdsrEnvelopeParams { attack_ms: 1.0, decay_ms: 95.0, sustain: 0.14, release_ms: 160.0 },
+                2_800.0,
+                1.05,
+            ),
+        };
+        self.sec_inc = (carrier_hz * ratio).min(sr * 0.45) * inv_sr;
+        self.fm_index_base = idx_peak;
+        self.fm_index_env_scale = 0.0;
+        self.fm_feedback = fb;
+        self.fm_car_env.trigger(&car_adsr, sr, 0.0015);
+        self.fm_mod_env.trigger(&mod_adsr, sr, 0.0005);
+        self.in_attack = true;
+        self.amp_env = 0.0;
+        self.fast_env = 0.0;
+        self.slow_env = 0.0;
+        self.filter1 = BiquadFilter::lowpass(sr, lp_hz, lp_q);
     }
 
     /// Triggers a 2-operator FM melodic voice with custom parameters from the Patch Editor.
@@ -3424,19 +3568,15 @@ impl PolyVoice {
 
         let mod_ratio = params.mod_ratio.clamp(0.1, 16.0);
         self.sec_inc = (carrier_hz * mod_ratio).min(sr * 0.45) * inv_sr;
-        self.fm_index_base = params.mod_index * params.mod_adsr.sustain;
-        self.fm_index_env_scale = params.mod_index * (1.0 - params.mod_adsr.sustain).max(0.0) * vel;
+        self.fm_index_base = params.mod_index * (0.45 + 0.55 * vel);
+        self.fm_index_env_scale = 0.0;
         self.fm_feedback = params.feedback.clamp(0.0, 1.5);
+        self.fm_car_env.trigger(&params.carrier_adsr, sr, 0.0015);
+        self.fm_mod_env.trigger(&params.mod_adsr, sr, 0.0005);
         self.in_attack = true;
         self.amp_env = 0.0;
-        let att_sec = (params.carrier_adsr.attack_ms * 0.001).max(0.0015);
-        self.amp_attack_inc = 1.0 / (att_sec * sr).max(1.0);
-        self.fast_env = 1.0;
-        let mod_decay_sec = (params.mod_adsr.decay_ms * 0.001).max(0.005);
-        self.fast_decay = (-inv_sr / mod_decay_sec).exp();
-        self.slow_env = 1.0;
-        let car_decay_sec = (params.carrier_adsr.decay_ms * 0.001).max(0.01);
-        self.slow_decay = (-inv_sr / car_decay_sec).exp();
+        self.fast_env = 0.0;
+        self.slow_env = 0.0;
         self.filter1 = BiquadFilter::lowpass(sr, 6_500.0, 0.707);
     }
 
@@ -4303,28 +4443,41 @@ impl PolyVoice {
             }
 
             PolyVoiceMode::GmFmMelodic(_preset) => {
-                if self.in_attack {
-                    self.amp_env += self.amp_attack_inc;
-                    if self.amp_env >= 1.0 {
-                        self.amp_env = 1.0;
-                        self.in_attack = false;
-                    }
-                }
-
-                // Smooth hammer-on / pull-off envelope re-energization (click-free ~3 ms slew)
-                if self.fm_slur_fast_target > 0.0 {
-                    self.fast_env += self.fm_slur_slew * (self.fm_slur_fast_target - self.fast_env);
-                    if self.fast_env + 1.0e-3 >= self.fm_slur_fast_target {
-                        self.fast_env = self.fm_slur_fast_target;
+                // Advance Modulator & Carrier 4-stage ADSR envelopes (with click-free ~3 ms hammer-on slur slew)
+                let mod_env = if self.fm_slur_fast_target > 0.0 {
+                    self.fm_mod_env.level +=
+                        self.fm_slur_slew * (self.fm_slur_fast_target - self.fm_mod_env.level);
+                    if self.fm_mod_env.level + 1.0e-3 >= self.fm_slur_fast_target {
+                        self.fm_mod_env.level = self.fm_slur_fast_target;
                         self.fm_slur_fast_target = 0.0;
+                        self.fm_mod_env.stage = FmAdsrStage::Decay;
                     }
-                }
-                if self.fm_slur_slow_target > 0.0 {
-                    self.slow_env += self.fm_slur_slew * (self.fm_slur_slow_target - self.slow_env);
-                    if self.slow_env + 1.0e-3 >= self.fm_slur_slow_target {
-                        self.slow_env = self.fm_slur_slow_target;
+                    self.fm_mod_env.level
+                } else {
+                    self.fm_mod_env.step()
+                };
+
+                let car_env = if self.fm_slur_slow_target > 0.0 {
+                    self.fm_car_env.level +=
+                        self.fm_slur_slew * (self.fm_slur_slow_target - self.fm_car_env.level);
+                    if self.fm_car_env.level + 1.0e-3 >= self.fm_slur_slow_target {
+                        self.fm_car_env.level = self.fm_slur_slow_target;
                         self.fm_slur_slow_target = 0.0;
+                        self.fm_car_env.stage = FmAdsrStage::Decay;
                     }
+                    self.fm_car_env.level
+                } else {
+                    self.fm_car_env.step()
+                };
+
+                self.amp_env = car_env;
+                self.slow_env = car_env;
+                self.fast_env = mod_env;
+                self.in_attack = self.fm_car_env.stage == FmAdsrStage::Attack;
+
+                if self.fm_car_env.stage == FmAdsrStage::Idle && self.fm_slur_slow_target <= 0.0 {
+                    self.clear();
+                    return (0.0, 0.0);
                 }
 
                 // Step modulator (phase2) with self-feedback
@@ -4336,8 +4489,8 @@ impl PolyVoice {
                 let mod_out = mod_angle.sin();
                 self.fm_last_mod = flush_denormal(mod_out);
 
-                // Dynamic modulation index shaped by fast envelope
-                let mod_index = self.fm_index_base + self.fm_index_env_scale * self.fast_env;
+                // Dynamic modulation index shaped by the Modulator ADSR envelope
+                let mod_index = self.fm_index_base * mod_env;
 
                 // Step carrier (phase1) phase-modulated by modulator
                 self.phase1 += self.base_inc;
@@ -4347,24 +4500,7 @@ impl PolyVoice {
                 let carrier_angle = self.phase1 * TAU + mod_out * mod_index;
                 let carrier = carrier_angle.sin();
 
-                let env = self.amp_env * (0.25 * self.fast_env + 0.75 * self.slow_env);
-                if self.fm_slur_fast_target <= 0.0 {
-                    self.fast_env = flush_denormal(self.fast_env * self.fast_decay);
-                }
-                if self.fm_slur_slow_target <= 0.0 {
-                    self.slow_env = flush_denormal(self.slow_env * self.slow_decay);
-                }
-
-                if !self.in_attack
-                    && self.fm_slur_slow_target <= 0.0
-                    && self.slow_env < 1.0e-5
-                    && self.fast_env < 1.0e-5
-                {
-                    self.clear();
-                    return (0.0, 0.0);
-                }
-
-                let shaped = self.filter1.process(carrier * env);
+                let shaped = self.filter1.process(carrier * car_env);
                 shaped * self.level
             }
         };
@@ -4689,9 +4825,18 @@ impl PercussionAndGmPool {
         }
     }
 
-    /// Updates live 2-operator FM melodic synthesis parameters.
+    /// Updates live 2-operator FM melodic synthesis parameters and refreshes ADSR release/sustain
+    /// curves on any active FM voices without clicking.
     pub fn update_fm_params(&mut self, params: FmVoiceParams) {
         self.fm_params = Some(params);
+        let sr = self.sample_rate.max(8_000.0);
+        for v in self.voices.iter_mut() {
+            if v.is_active() && matches!(v.mode, PolyVoiceMode::GmFmMelodic(_)) {
+                v.fm_car_env.update_params(&params.carrier_adsr, sr, 0.0015);
+                v.fm_mod_env.update_params(&params.mod_adsr, sr, 0.0005);
+                v.fm_feedback = params.feedback.clamp(0.0, 1.5);
+            }
+        }
     }
 
     /// Selects an available voice slot or steals the quietest/oldest active voice.
@@ -5352,17 +5497,17 @@ impl PercussionAndGmPool {
                 return i;
             }
         }
-        // Tier 2: Prefer stealing an already-choking voice with lowest instantaneous loudness
-        let mut best_choking: Option<(usize, f32)> = None;
+        // Tier 2: Prefer stealing an already-choking or releasing voice with lowest instantaneous loudness
+        let mut best_releasing: Option<(usize, f32)> = None;
         for (i, v) in self.voices.iter().enumerate() {
-            if v.is_choking {
+            if v.is_choking || v.is_fm_releasing() {
                 let amp = v.effective_amplitude();
-                if best_choking.map_or(true, |(_, min_amp)| amp < min_amp) {
-                    best_choking = Some((i, amp));
+                if best_releasing.map_or(true, |(_, min_amp)| amp < min_amp) {
+                    best_releasing = Some((i, amp));
                 }
             }
         }
-        let slot = if let Some((idx, _)) = best_choking {
+        let slot = if let Some((idx, _)) = best_releasing {
             idx
         } else {
             // Tier 3: Steal the quietest sustaining voice (weighted gently toward older notes)
@@ -5398,25 +5543,23 @@ impl PercussionAndGmPool {
     }
 
     /// Triggers a monophonic-per-string FM voice for a string instrument track (`string_idx`).
-    /// Smoothly crossfades (choke-releases) any existing voice on `string_idx` while allocating
-    /// a fresh slot for the incoming note — eliminating clicks and pops on single-string runs.
+    /// Smoothly crossfades (choke-releases) any still-held voice on `string_idx` while allowing
+    /// already-released voices to finish their configured ADSR `release_ms` tail polyphonically
+    /// across the 16-voice pool — eliminating clicks and preserving authentic synth release tails.
     #[inline(always)]
     pub fn trigger_fm_string(&mut self, string_idx: u8, freq_hz: f64, velocity: f32) {
         let tag = 200u8.wrapping_add(string_idx & 0x0F);
         let sr = self.sample_rate;
-        // Put any currently sounding voice on this string into a smooth ~4 ms crossfade release
-        // instead of overwriting its oscillator phase, envelope, and filter state in-place.
+        // Put any currently HELD (non-releasing, non-choking) voice on this string into a smooth ~4 ms
+        // crossfade release; voices already in ADSR Release keep ringing naturally to -inf dB!
         for v in self.voices.iter_mut() {
-            if v.is_active() && v.voice_tag == tag && !v.is_choking {
+            if v.is_active() && v.voice_tag == tag && !v.is_choking && !v.is_fm_releasing() {
                 v.choke_fm_steal(sr);
             }
         }
         let slot = self.allocate_fm_voice();
-        if let Some(fmp) = &self.fm_params {
-            self.voices[slot].trigger_gm_fm_custom(string_idx, freq_hz, velocity, fmp, sr);
-        } else {
-            self.voices[slot].trigger_gm_fm(string_idx, freq_hz, velocity, 0, sr);
-        }
+        let fmp = self.fm_params.unwrap_or_default();
+        self.voices[slot].trigger_gm_fm_custom(string_idx, freq_hz, velocity, &fmp, sr);
     }
 
     /// Hammer-on / pull-off (`SlurString`) on an FM voice for `string_idx`.
@@ -5429,7 +5572,7 @@ impl PercussionAndGmPool {
         let energy = hammer_energy.clamp(0.05, 1.0);
 
         for v in self.voices.iter_mut() {
-            if v.is_active() && !v.is_choking && v.voice_tag == tag {
+            if v.is_active() && !v.is_choking && !v.is_fm_releasing() && v.voice_tag == tag {
                 let ratio = if let Some(fmp) = &self.fm_params {
                     fmp.mod_ratio.clamp(0.1, 16.0)
                 } else if v.base_inc > 1.0e-7 {
@@ -5442,11 +5585,11 @@ impl PercussionAndGmPool {
                 let slew = 1.0 - (-1.0 / (0.0030 * sr)).exp();
                 v.fm_slur_slew = slew;
                 let target_fast = energy * 0.70;
-                if target_fast > v.fast_env {
+                if target_fast > v.fm_mod_env.level {
                     v.fm_slur_fast_target = target_fast;
                 }
                 let target_slow = energy * 0.85;
-                if target_slow > v.slow_env {
+                if target_slow > v.fm_car_env.level {
                     v.fm_slur_slow_target = target_slow;
                 }
                 return;
@@ -5465,7 +5608,7 @@ impl PercussionAndGmPool {
         let carrier_hz = (target_freq_hz.clamp(15.0, (sr as f64) * 0.45)) as f32;
 
         for v in self.voices.iter_mut() {
-            if v.is_active() && !v.is_choking && v.voice_tag == tag {
+            if v.is_active() && !v.is_choking && !v.is_fm_releasing() && v.voice_tag == tag {
                 let ratio = if let Some(fmp) = &self.fm_params {
                     fmp.mod_ratio.clamp(0.1, 16.0)
                 } else if v.base_inc > 1.0e-7 {
@@ -5479,16 +5622,14 @@ impl PercussionAndGmPool {
         }
     }
 
-    /// Releases / mutes (`MuteString`) any active FM voice on `string_idx`.
+    /// Releases (`MuteString`) any active held FM voice on `string_idx` into its configured
+    /// ADSR `release_ms` tail (rather than hard-damping with the physical-string waveguide rate).
     #[inline(always)]
-    pub fn mute_fm_string(&mut self, string_idx: u8, release_rate: f32) {
+    pub fn mute_fm_string(&mut self, string_idx: u8, _release_rate: f32) {
         let tag = 200u8.wrapping_add(string_idx & 0x0F);
-        let rel = release_rate.clamp(0.90, 0.9995);
         for v in self.voices.iter_mut() {
-            if v.is_active() && v.voice_tag == tag {
-                v.in_attack = false;
-                v.fast_decay = v.fast_decay.min(rel);
-                v.slow_decay = v.slow_decay.min(rel);
+            if v.is_active() && !v.is_choking && v.voice_tag == tag {
+                v.release_fm();
             }
         }
     }
@@ -5752,6 +5893,126 @@ mod tests {
             "FM hammer-on slur must slew envelopes smoothly with zero step click (slur_jump={:.6}, steady={:.6})",
             slur_jump,
             max_steady_slope
+        );
+    }
+
+    #[test]
+    fn test_fm_adsr_sustain_and_release_time_honored_on_note_off() {
+        let sr = 48_000.0;
+        let mut short_params = FmVoiceParams::default();
+        short_params.carrier_adsr.attack_ms = 5.0;
+        short_params.carrier_adsr.decay_ms = 80.0;
+        short_params.carrier_adsr.sustain = 0.70;
+        short_params.carrier_adsr.release_ms = 80.0;
+
+        let mut long_params = short_params;
+        long_params.carrier_adsr.release_ms = 1_200.0;
+        long_params.mod_adsr.release_ms = 900.0;
+
+        let mut p_short = PercussionAndGmPool::new(sr);
+        let mut p_long = PercussionAndGmPool::new(sr);
+        p_short.update_fm_params(short_params);
+        p_long.update_fm_params(long_params);
+
+        p_short.trigger_fm_string(1, 329.63, 0.90);
+        p_long.trigger_fm_string(1, 329.63, 0.90);
+
+        // 1. Hold note for 350 ms (well past 80 ms decay): must stay steady in Sustain!
+        let hold_frames = (0.350 * sr) as usize;
+        let mut sustain_sq = 0.0_f32;
+        let sustain_win = (0.050 * sr) as usize;
+        for i in 0..hold_frames {
+            let _ = p_short.next_stereo_frame();
+            let (l, r) = p_long.next_stereo_frame();
+            if i >= hold_frames - sustain_win {
+                sustain_sq += l * l + r * r;
+            }
+        }
+        let sustain_rms = (sustain_sq / (sustain_win as f32)).sqrt();
+        assert!(
+            sustain_rms > 0.05,
+            "FM ADSR must hold steady in Sustain while note is held (sustain_rms={:.5})",
+            sustain_rms
+        );
+
+        // 2. Release note with MuteString (even with waveguide release_rate = 0.995!)
+        //    Configured `release_ms` (80 ms vs 1200 ms) must control the tail to -inf dB!
+        p_short.mute_fm_string(1, 0.995);
+        p_long.mute_fm_string(1, 0.995);
+
+        let win_400_start = (0.380 * sr) as usize;
+        let win_400_end = (0.420 * sr) as usize;
+        let win_1150_start = (1.130 * sr) as usize;
+        let win_1150_end = (1.170 * sr) as usize;
+        let total_rel_frames = (1.750 * sr) as usize;
+
+        let mut short_400_sq = 0.0_f32;
+        let mut long_400_sq = 0.0_f32;
+        let mut long_1150_sq = 0.0_f32;
+
+        for i in 0..total_rel_frames {
+            let (ls, rs) = p_short.next_stereo_frame();
+            let (ll, rl) = p_long.next_stereo_frame();
+            assert!(ls.is_finite() && ll.is_finite());
+            if i >= win_400_start && i < win_400_end {
+                short_400_sq += ls * ls + rs * rs;
+                long_400_sq += ll * ll + rl * rl;
+            } else if i >= win_1150_start && i < win_1150_end {
+                long_1150_sq += ll * ll + rl * rl;
+            }
+        }
+        let n_win = (win_400_end - win_400_start) as f32;
+        let short_400_rms = (short_400_sq / n_win).sqrt();
+        let long_400_rms = (long_400_sq / n_win).sqrt();
+        let long_1150_rms = (long_1150_sq / n_win).sqrt();
+
+        assert!(
+            short_400_rms < 1.0e-5,
+            "80 ms release must be silent by t=400 ms (got {:.6})",
+            short_400_rms
+        );
+        assert!(
+            long_400_rms > sustain_rms * 0.05 && long_400_rms < sustain_rms * 0.45,
+            "1200 ms release must ring cleanly at t=400 ms (~-20 dB) (sustain={:.5}, t400={:.5})",
+            sustain_rms,
+            long_400_rms
+        );
+        assert!(
+            long_1150_rms < long_400_rms * 0.05 && long_1150_rms < sustain_rms * 0.005,
+            "1200 ms release must approach -60 dB near t=1200 ms (t1150={:.6}, sustain={:.5})",
+            long_1150_rms,
+            sustain_rms
+        );
+        assert!(
+            !p_long.has_active_voices(),
+            "1200 ms release voice must auto-clear to Idle by t=1750 ms"
+        );
+
+        // 3. Sequential tab notes (`MuteString` -> immediate `TriggerString` on same string):
+        //    Note 1's ADSR Release tail must keep ringing polyphonically underneath Note 2!
+        let mut p_seq = PercussionAndGmPool::new(sr);
+        p_seq.update_fm_params(long_params);
+        p_seq.trigger_fm_string(1, 329.63, 0.85);
+        for _ in 0..((0.120 * sr) as usize) {
+            let _ = p_seq.next_stereo_frame();
+        }
+        p_seq.mute_fm_string(1, 0.9965);
+        p_seq.trigger_fm_string(1, 440.0, 0.85);
+
+        let releasing_count = p_seq
+            .voices
+            .iter()
+            .filter(|v| v.is_active() && v.is_fm_releasing() && !v.is_choking)
+            .count();
+        let held_count = p_seq
+            .voices
+            .iter()
+            .filter(|v| v.is_active() && !v.is_fm_releasing() && !v.is_choking)
+            .count();
+        assert_eq!(
+            (releasing_count, held_count),
+            (1, 1),
+            "Released Note 1 must continue its ADSR release tail polyphonically when Note 2 starts"
         );
     }
 

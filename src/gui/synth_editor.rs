@@ -463,13 +463,39 @@ pub fn render_synth_editor_window(app: &mut MnxEditorApp, ctx: &egui::Context) {
         let _ = app.ensure_synth_engine();
         let target_p = app.synth_lab.target_part_idx as u8;
         let active_p = app.selected_part_idx as u8;
+        let is_fm_part = app.synth_lab.preset.engine == PitchedEngine::FmSynth;
+        let mut fm_audition_strings: Vec<u8> = Vec::new();
         if let Some(engine) = &mut app.synth_engine {
             engine.send(SynthCommand::SetActivePart(target_p));
             for cmd in commands_to_send {
+                if is_fm_part {
+                    if let SynthCommand::TriggerString { string_idx, .. } = cmd {
+                        fm_audition_strings.push(string_idx);
+                    }
+                }
                 engine.send(cmd);
             }
             if target_p != active_p {
                 engine.send(SynthCommand::SetActivePart(active_p));
+            }
+        }
+        // Schedule automatic note-off (ADSR Release) for one-shot FM audition buttons so
+        // the user hears the full A->D->S->R contour including `release_ms` without droning.
+        if !fm_audition_strings.is_empty() {
+            let release_at = std::time::Instant::now() + std::time::Duration::from_millis(350);
+            for s_idx in fm_audition_strings {
+                app.synth_lab.pending_strum_notes.retain(|(_, p, c)| {
+                    !(*p == target_p
+                        && matches!(c, SynthCommand::MuteString { string_idx, .. } if *string_idx == s_idx))
+                });
+                app.synth_lab.pending_strum_notes.push((
+                    release_at,
+                    target_p,
+                    SynthCommand::MuteString {
+                        string_idx: s_idx,
+                        release_rate: 0.9965,
+                    },
+                ));
             }
         }
     }
@@ -4257,6 +4283,7 @@ pub(crate) fn strum_current_part_open_strings(app: &mut MnxEditorApp) {
             }
         }
 
+        let is_fm_strum = app.synth_lab.preset.engine == PitchedEngine::FmSynth;
         if let Some((_, first_cmd)) = cmds.first().cloned() {
             if let Some(engine) = &mut app.synth_engine {
                 engine.send(SynthCommand::SetActivePart(target_p));
@@ -4265,12 +4292,27 @@ pub(crate) fn strum_current_part_open_strings(app: &mut MnxEditorApp) {
                     engine.send(SynthCommand::SetActivePart(active_p));
                 }
             }
-            for (delay_ms, cmd) in cmds.into_iter().skip(1) {
+            for (delay_ms, cmd) in cmds.iter().skip(1) {
                 app.synth_lab.pending_strum_notes.push((
-                    now + std::time::Duration::from_millis(delay_ms),
+                    now + std::time::Duration::from_millis(*delay_ms),
                     target_p,
-                    cmd,
+                    *cmd,
                 ));
+            }
+            // For FM Synth open-string strums, schedule matching note-offs so each voice enters ADSR Release
+            if is_fm_strum {
+                for (delay_ms, cmd) in &cmds {
+                    if let SynthCommand::TriggerString { string_idx, .. } = cmd {
+                        app.synth_lab.pending_strum_notes.push((
+                            now + std::time::Duration::from_millis(*delay_ms + 380),
+                            target_p,
+                            SynthCommand::MuteString {
+                                string_idx: *string_idx,
+                                release_rate: 0.9965,
+                            },
+                        ));
+                    }
+                }
             }
         }
     }
