@@ -115,6 +115,7 @@ pub struct MnxEditorApp {
     pub(crate) live_play_dirty: bool,
     pub(crate) last_live_play_just_play: bool,
     pub(crate) last_live_play_controller_count: usize,
+    pub(crate) last_live_play_fret_offsets: [i32; crate::grid_input::MAX_GRID_CONTROLLERS],
     pub(crate) parsed_mnx: Option<MnxDocument>,
     pub(crate) parsed_errors: Vec<validate::ValidationError>,
     pub(crate) validation_errors: Vec<String>,
@@ -575,6 +576,7 @@ impl MnxEditorApp {
             live_play_dirty: true,
             last_live_play_just_play: false,
             last_live_play_controller_count: 0,
+            last_live_play_fret_offsets: [0; crate::grid_input::MAX_GRID_CONTROLLERS],
             parsed_mnx: None,
             parsed_errors: Vec::new(),
             needs_scroll: true,
@@ -2176,6 +2178,9 @@ impl MnxEditorApp {
         self.live_play_dirty = false;
         self.last_live_play_just_play = self.grid_input.just_play_mode;
         self.last_live_play_controller_count = self.grid_input.active_controller_count();
+        for (i, slot) in self.grid_input.slots.iter().enumerate() {
+            self.last_live_play_fret_offsets[i] = slot.fret_offset;
+        }
     }
 
     /// Handles live note-on/note-off events from grid controllers in "Just Play" mode,
@@ -4167,9 +4172,16 @@ impl eframe::App for MnxEditorApp {
         let editor_focused = self.show_yaml_panel && ui.memory(|m| m.has_focus(text_edit_id));
 
         let any_grid_connected = self.grid_input.active_controller_count() > 0;
+        let fret_offsets_changed = self
+            .grid_input
+            .slots
+            .iter()
+            .enumerate()
+            .any(|(i, s)| s.fret_offset != self.last_live_play_fret_offsets[i]);
         if self.live_play_dirty
             || self.last_live_play_just_play != self.grid_input.just_play_mode
             || self.last_live_play_controller_count != self.grid_input.active_controller_count()
+            || fret_offsets_changed
         {
             self.sync_live_play_config();
         }
@@ -4188,8 +4200,11 @@ impl eframe::App for MnxEditorApp {
         }
 
         let was_grid_mode = self.grid_input.is_grid_input_mode;
-        let (latest_chord, should_finalize, _cal_done, live_events) =
+        let (latest_chord, should_finalize, cal_done, live_events) =
             self.grid_input.poll(num_strings, std::time::Instant::now());
+        if cal_done.is_some() {
+            self.live_play_dirty = true;
+        }
         if !live_events.is_empty() {
             self.handle_grid_live_play_events(live_events);
         }

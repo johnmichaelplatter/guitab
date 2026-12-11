@@ -993,17 +993,22 @@ impl MnxEditorApp {
                     });
 
                 ui.label("Fret Offset:");
-                let slot_cfg = &mut self.grid_input.slots[slot_idx];
+                let mut fret_offset = self.grid_input.slots[slot_idx].fret_offset;
+                let prev_offset = fret_offset;
                 if ui.small_button("-").clicked() {
-                    slot_cfg.fret_offset = (slot_cfg.fret_offset - 1).max(0);
+                    fret_offset = (fret_offset - 1).max(0);
                 }
                 ui.add(
-                    egui::DragValue::new(&mut slot_cfg.fret_offset)
+                    egui::DragValue::new(&mut fret_offset)
                         .range(0..=48)
                         .speed(0.2),
                 );
                 if ui.small_button("+").clicked() {
-                    slot_cfg.fret_offset = (slot_cfg.fret_offset + 1).min(48);
+                    fret_offset = (fret_offset + 1).min(48);
+                }
+                if fret_offset != prev_offset {
+                    self.grid_input.set_fret_offset(slot_idx, fret_offset);
+                    self.live_play_dirty = true;
                 }
             });
             row_width = row_width.max(row_resp.response.rect.width());

@@ -747,8 +747,24 @@ impl GridInputManager {
         self.just_play_mode = active;
         if let Ok(mut state) = self.live_play_state.lock() {
             state.just_play_mode = active;
+            if active {
+                state.slots = self.slots.clone();
+            }
         }
         note_offs
+    }
+
+    /// Updates a controller slot's `fret_offset` (`0..=48`) and immediately pushes it into the
+    /// thread-safe `live_play_state` so "Just Play" MIDI callbacks apply the new offset on the
+    /// very next pad press without requiring "Just Play" to be toggled off.
+    pub fn set_fret_offset(&mut self, slot_idx: usize, fret_offset: i32) {
+        if slot_idx < MAX_GRID_CONTROLLERS {
+            let clamped = fret_offset.clamp(0, 48);
+            self.slots[slot_idx].fret_offset = clamped;
+            if let Ok(mut state) = self.live_play_state.lock() {
+                state.slots[slot_idx].fret_offset = clamped;
+            }
+        }
     }
 
     pub fn refresh_ports(&mut self) {
@@ -958,6 +974,9 @@ impl GridInputManager {
                         self.slots[cal_slot].calibration = cal;
                         self.slots[cal_slot].is_calibrated = true;
                         self.active_calibration = None;
+                        if let Ok(mut state) = self.live_play_state.lock() {
+                            state.slots[cal_slot] = self.slots[cal_slot].clone();
+                        }
                         return (None, Some(cal_slot), None);
                     }
                 }
@@ -1711,5 +1730,86 @@ mod tests {
             other => panic!("Unexpected command: {:?}", other),
         }
         assert!(mixer.pop_command().is_none());
+    }
+
+    #[test]
+    fn test_just_play_fret_offset_updates_live_play_state_immediately() {
+        use crate::synth::{SynthCommand, SynthEngine};
+
+        let mut mgr = GridInputManager::new();
+        mgr.slots[0].enabled = true;
+        mgr.slots[0].is_calibrated = true;
+        mgr.slots[0].calibration = GridCalibration::new_corners(76, 36, 83, 43);
+        mgr.set_fret_offset(0, 0);
+
+        let mut tunings = Vec::new();
+        for (idx, (step, oct)) in [("E", 4), ("B", 3), ("G", 3), ("D", 3), ("A", 2), ("E", 2)]
+            .iter()
+            .enumerate()
+        {
+            tunings.push(crate::mnx::StringTuning {
+                string: (idx + 1) as u8,
+                pitch: crate::mnx::Pitch {
+                    step: step.to_string(),
+                    alter: None,
+                    octave: *oct,
+                    ext: Default::default(),
+                },
+            });
+        }
+        let mut app = crate::gui::MnxEditorApp::default();
+        app.start_new_tab(6, 12, 1, tunings);
+        let doc = app.parsed_mnx.clone().unwrap();
+        let part = doc.parts[0].clone();
+        let table = crate::tuning_table::FretboardFrequencyTable::from_doc_part(&doc, &part);
+        let (engine, mut mixer) = SynthEngine::new_headless(48_000.0, 2);
+
+        {
+            let mut state = mgr.live_play_state.lock().unwrap();
+            state.just_play_mode = true;
+            state.num_strings = 6;
+            state.freq_table = Some(table);
+            state.part_copy = Some(part);
+            state.synth_sender = Some(engine.sender());
+            state.slots = mgr.slots.clone();
+        }
+        mgr.just_play_mode = true;
+
+        // 1. At fret_offset = 0, top-left pad (note 76 -> string 1, col 0) plays open E4 (~329.63 Hz)
+        {
+            let mut state = mgr.live_play_state.lock().unwrap();
+            assert!(state.handle_midi_event(0, 0x90, 76, 100));
+            assert!(state.handle_midi_event(0, 0x80, 76, 0));
+        }
+        match mixer.pop_command().expect("Expected TriggerString at offset 0") {
+            SynthCommand::TriggerString { string_idx, freq_hz, .. } => {
+                assert_eq!(string_idx, 1);
+                assert!((freq_hz - 329.63).abs() < 1.0, "Expected E4 (~329.63 Hz), got {}", freq_hz);
+            }
+            other => panic!("Unexpected command: {:?}", other),
+        }
+        let _ = mixer.pop_command(); // MuteString
+
+        // 2. While Just Play remains ACTIVE (never toggled off!), change fret_offset to 5 (A4 ~440 Hz)
+        mgr.set_fret_offset(0, 5);
+        assert!(mgr.just_play_mode);
+
+        // 3. Pressing the exact same pad (note 76) must immediately play fret 5 (A4 ~440.0 Hz)!
+        {
+            let mut state = mgr.live_play_state.lock().unwrap();
+            assert!(state.handle_midi_event(0, 0x90, 76, 100));
+            assert!(state.handle_midi_event(0, 0x80, 76, 0));
+        }
+        match mixer.pop_command().expect("Expected TriggerString at offset 5") {
+            SynthCommand::TriggerString { string_idx, freq_hz, .. } => {
+                assert_eq!(string_idx, 1);
+                assert!(
+                    (freq_hz - 440.0).abs() < 1.0,
+                    "Expected A4 (~440.0 Hz) immediately after set_fret_offset(0, 5), got {}",
+                    freq_hz
+                );
+            }
+            other => panic!("Unexpected command: {:?}", other),
+        }
     }
 }
