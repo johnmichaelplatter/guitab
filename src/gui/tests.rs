@@ -8722,6 +8722,36 @@ parts:
         out.textures_delta.clear();
         assert!(app.show_hotkeys_popup, "'?' shortcut should open Keyboard Shortcuts popup");
 
+        // Trigger Ctrl/Cmd+L shortcut -> toggles Synth Lab open and closed
+        assert!(!app.synth_lab.open);
+        let cmd_l_input = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 700.0),
+            )),
+            events: vec![
+                egui::Event::ModifiersChanged(egui::Modifiers::COMMAND),
+                egui::Event::Key {
+                    key: egui::Key::L,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::COMMAND,
+                },
+            ],
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(cmd_l_input(), |ui| {
+            app.handle_global_overlay_hotkeys(ui.ctx());
+        });
+        out.textures_delta.clear();
+        assert!(app.synth_lab.open, "Ctrl/Cmd+L shortcut should open Synth Lab");
+        let mut out = ctx.run_ui(cmd_l_input(), |ui| {
+            app.handle_global_overlay_hotkeys(ui.ctx());
+        });
+        out.textures_delta.clear();
+        assert!(!app.synth_lab.open, "Ctrl/Cmd+L shortcut should toggle Synth Lab closed");
+
         // Setup workspace + Shortcuts popup + Synth Lab (pitched & percussion)
         for (target_part, is_perc_dialog, tuning_mode, custom_fb) in [
             (0usize, false, InstrumentTuningMode::Edo, false),

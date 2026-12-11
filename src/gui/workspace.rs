@@ -3440,6 +3440,7 @@ impl MnxEditorApp {
                                 row(ui, &format!("{cmd}+V / {cmd}+Shift+V"), "Paste / Paste insert");
                                 row(ui, &format!("{cmd}+D / {cmd}+Shift+D"), "Duplicate / Duplicate insert");
                                 row(ui, "Del", "Delete selected note(s)");
+                                row(ui, &format!("{cmd}+L"), "Open / toggle Synth Lab");
                                 row(ui, "?", "Open Keyboard Shortcuts");
                                 row(ui, "F12", "Open Theme & Font Studio");
                             });

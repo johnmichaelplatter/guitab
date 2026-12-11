@@ -1097,25 +1097,17 @@ impl MnxEditorApp {
                                     .fill(fill)
                                     .stroke(active_border),
                                 )
-                                .on_hover_text("Open the Internal Synth Lab test bench")
+                                .on_hover_text("Open the Internal Synth Lab test bench (Ctrl/Cmd+L)")
                                 .clicked()
                             },
                         )
                     } else {
                         ui.add(egui::Button::new("Synth Lab"))
-                            .on_hover_text("Open the Internal Synth Lab test bench")
+                            .on_hover_text("Open the Internal Synth Lab test bench (Ctrl/Cmd+L)")
                             .clicked()
                     };
                     if synth_clicked {
-                        self.synth_lab.open = !self.synth_lab.open;
-                        if self.synth_lab.open {
-                            self.synth_lab.target_part_idx = self.selected_part_idx;
-                            let target_preset =
-                                self.get_part_synth_preset(self.synth_lab.target_part_idx);
-                            self.synth_lab.preset = target_preset.clone();
-                            self.synth_lab.profile = target_preset.body_params.profile_base;
-                            let _ = self.ensure_synth_engine();
-                        }
+                        self.toggle_synth_lab();
                     }
                 });
             });

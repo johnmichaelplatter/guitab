@@ -67,6 +67,7 @@ cargo install --git https://github.com/johnmichaelplatter/guitab
   - `Alt`/`⌥` + `Left` / `Right`: Nudge selected notes earlier or later in time by the **Current Grid** division.
   - `Shift` + `Alt`/`⌥` + `Up` / `Down`: Nudge note durations up (longer) or down (shorter) through standard rhythmic values (`64th` ↔ `32nd` ↔ `16th` ↔ `8th` ↔ `quarter` ↔ `half` ↔ `whole`).
   - `Ctrl`/`⌘` + `Up` / `Down`: In multi-instrument scores, jump the selection cursor up or down instruments while keeping your rhythmic position.
+  - `Ctrl`/`⌘` + `L`: Open or toggle **Synth Lab** (Internal Synthesizer & Patch Editor).
 - **Techniques & Markings**:
   - `Shift+T`: Tie to the next note on the same string
   - `S`: Hammer-on / Pull-off (slur)
@@ -110,7 +111,7 @@ cargo install --git https://github.com/johnmichaelplatter/guitab
 
 In addition to external MIDI playback,  `guitab` includes a built-in, zero-dependency, microtonal-native audio synthesizer so you can compose and audition scores without the need for a DAW. Both the physical modeling and FM synth models require very little CPU overhead. 
 
-Open **Synth Lab** from the top bar (or click an instrument's gear icon in **Setup** mode) to configure audio output and shape each instrument's patch independently.
+Open **Synth Lab** from the top bar, press `Ctrl`/`⌘`+`L` at any time, or click an instrument's gear icon in **Setup** mode to configure audio output and shape each instrument's patch independently.
 
 ### Audio Output, Buffer Sizes & Routing
 - **Audio Output Device & Buffer Size**: Select your preferred system audio output device and choose a buffer size (lower = less latency, higher = fewer pops and cracks). Includes a **Panic** button to immediately silence all voices.

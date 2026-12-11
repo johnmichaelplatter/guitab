@@ -4137,9 +4137,31 @@ impl MnxEditorApp {
             has_existing,
         };
     }
+    pub(crate) fn toggle_synth_lab(&mut self) {
+        self.synth_lab.open = !self.synth_lab.open;
+        if self.synth_lab.open {
+            self.synth_lab.target_part_idx = self.selected_part_idx;
+            let target_preset = self.get_part_synth_preset(self.synth_lab.target_part_idx);
+            self.synth_lab.preset = target_preset.clone();
+            self.synth_lab.profile = target_preset.body_params.profile_base;
+            let _ = self.ensure_synth_engine();
+        }
+    }
+
     pub(crate) fn handle_global_overlay_hotkeys(&mut self, ctx: &egui::Context) {
         if ctx.input(|i| i.key_pressed(egui::Key::F12)) {
             self.theme.studio_open = !self.theme.studio_open;
+        }
+        let cmd_l_pressed = ctx.input(|i| {
+            (i.modifiers.command || i.modifiers.ctrl)
+                && !i.modifiers.shift
+                && !i.modifiers.alt
+                && i.key_pressed(egui::Key::L)
+        });
+        if cmd_l_pressed {
+            self.toggle_synth_lab();
+            ctx.input_mut(|i| i.events.clear());
+            return;
         }
         if self.active_dialog == ActiveDialog::None
             && !self.is_editing_lyric
